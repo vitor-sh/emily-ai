@@ -18,6 +18,7 @@ SALVAS = [
 class HistoricoSemTagsFish(unittest.TestCase):
     def test_abrir_conversa_esconde_tags_e_preserva_contexto(self):
         conversas = types.SimpleNamespace(abrir=lambda cid: [dict(m) for m in SALVAS],
+                                          versoes=lambda cid: {},
                                           para_o_modelo=lambda cid: list(SALVAS))
         historico = []
         modelo = types.SimpleNamespace(web_turno_ativo=lambda cid=None: False,

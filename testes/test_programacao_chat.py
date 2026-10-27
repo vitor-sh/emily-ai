@@ -84,7 +84,7 @@ def test_source_conflict_and_undo_conflict(project):
     project.joinpath('sample.py').write_text('value = 99\n', newline='\n')
     assert not call('aplicar',sid)['ok']
     assert project.joinpath('sample.py').read_text()=='value = 99\n'
-    project.joinpath('sample.py').write_text('value = 1\n');assert call('aplicar',sid)['ok']
+    project.joinpath('sample.py').write_text('value = 1\n', newline='\n');assert call('aplicar',sid)['ok']
     project.joinpath('sample.py').write_text('value = 100\n', newline='\n')
     assert not call('desfazer',sid)['ok']
     assert project.joinpath('sample.py').read_text()=='value = 100\n'
