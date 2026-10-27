@@ -4,3 +4,7 @@ pystray>=0.19,<1
 pyinstaller>=6.21,<7
 SoundCard==0.4.6
 google-auth>=2,<3
+winrt-runtime>=2,<4
+winrt-Windows.Foundation>=2,<4
+winrt-Windows.Foundation.Collections>=2,<4
+winrt-Windows.Media.Control>=2,<4

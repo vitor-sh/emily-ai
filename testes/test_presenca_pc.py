@@ -141,3 +141,30 @@ def test_rota_de_aviso_no_pc(monkeypatch):
     r = cliente.post("/aviso/pc", json={"texto": "oi"}).get_json()
     assert r["falou"] is True and falados == ["oi"]
     assert cliente.post("/aviso/pc", json={"texto": ""}).status_code == 400
+
+
+def test_windows_midia_usa_smtc_e_nao_playerctl(monkeypatch):
+    import presenca_pc as p
+    monkeypatch.setattr(p.os, "name", "nt")
+    monkeypatch.setattr(p, "_midia_tocando_windows", lambda: True)
+    monkeypatch.setattr(p.shutil, "which", lambda nome: None)
+    assert p.midia_tocando() is True
+    monkeypatch.setattr(p, "_midia_tocando_windows", lambda: None)
+    assert p.midia_tocando() is False
+
+
+def test_windows_entrada_registra_hora_da_ultima_mexida(monkeypatch):
+    import presenca_pc as p
+    monkeypatch.setattr(p, "_ms_desde_ultima_entrada_windows", lambda: 3000.0)
+    registros = []
+    monkeypatch.setattr(p, "registrar_entrada", lambda quando=None: registros.append(quando))
+
+    def _parar(_):
+        raise StopIteration
+    monkeypatch.setattr(p.time, "sleep", _parar)
+    try:
+        p._laco_entrada_windows()
+    except StopIteration:
+        pass
+    assert p._entrada_disponivel is True
+    assert len(registros) == 1 and abs(p.time.time() - 3.0 - registros[0]) < 1.0

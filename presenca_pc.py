@@ -123,6 +123,9 @@ def _abrir_dispositivos(evdev) -> dict:
 
 def _laco_entrada() -> None:
     global _entrada_disponivel
+    if os.name == "nt":
+        _laco_entrada_windows()
+        return
     try:
         import evdev
         import select
@@ -166,7 +169,68 @@ def _laco_entrada() -> None:
 
 # ── Mídia tocando ─────────────────────────────────────────────────────
 
+def _ms_desde_ultima_entrada_windows() -> Optional[float]:
+    """Milissegundos desde a última entrada de teclado/mouse (GetLastInputInfo)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        info = _LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        agora = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+        return float((agora - info.dwTime) & 0xFFFFFFFF)
+    except (AttributeError, OSError, ImportError):
+        return None
+
+
+def _laco_entrada_windows() -> None:
+    """No Windows não tem evdev: usa o relógio da última entrada do sistema.
+    Limite: entrada injetada pelo agente visual (SendInput) também conta."""
+    global _entrada_disponivel
+    _entrada_disponivel = _ms_desde_ultima_entrada_windows() is not None
+    if not _entrada_disponivel:
+        print("[PRESENCA] GetLastInputInfo indisponível: só mídia e uso da Emily contam")
+        return
+    while True:
+        ms = _ms_desde_ultima_entrada_windows()
+        if ms is not None and ms < 60 * 60 * 1000:
+            registrar_entrada(time.time() - ms / 1000.0)
+        time.sleep(2.0)
+
+
+def _midia_tocando_windows() -> Optional[bool]:
+    """Sessões de mídia do Windows (SMTC). None quando o pacote winrt não existe."""
+    try:
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager as _Gerente,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as _Status,
+        )
+    except ImportError:
+        return None
+    try:
+        import asyncio
+
+        async def _consulta() -> bool:
+            gerente = await _Gerente.request_async()
+            for sessao in gerente.get_sessions():
+                info = sessao.get_playback_info()
+                if info is not None and info.playback_status == _Status.PLAYING:
+                    return True
+            return False
+
+        return asyncio.run(_consulta())
+    except Exception:
+        return False
+
+
 def midia_tocando(rodar: Optional[Callable[..., subprocess.CompletedProcess]] = None) -> bool:
+    if os.name == "nt" and rodar is None:
+        return bool(_midia_tocando_windows())
     if not shutil.which("playerctl") and rodar is None:
         return False
     try:
@@ -179,7 +243,10 @@ def midia_tocando(rodar: Optional[Callable[..., subprocess.CompletedProcess]] = 
 
 def _laco_midia() -> None:
     global _midia_disponivel
-    _midia_disponivel = bool(shutil.which("playerctl"))
+    if os.name == "nt":
+        _midia_disponivel = _midia_tocando_windows() is not None
+    else:
+        _midia_disponivel = bool(shutil.which("playerctl"))
     if not _midia_disponivel:
         return
     while True:
