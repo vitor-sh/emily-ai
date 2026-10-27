@@ -63,6 +63,9 @@ def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[st
             "--noconfirm", "--clean", f"--paths={RAIZ}",
             f"--icon={RAIZ / 'installer' / 'emily.ico'}",
             f"--runtime-hook={RAIZ / 'pyi_rhook_emily.py'}",
+            # Modo UTF-8 do Python no app congelado: open()/write_text sem
+            # encoding deixam de usar cp1252 e não estouram com emoji/acento.
+            "--python-option=X utf8_mode=1",
             "--hidden-import=webview.platforms.edgechromium",
             "--hidden-import=mss.windows",
             "--hidden-import=pynput._util.win32",

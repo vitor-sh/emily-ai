@@ -20,11 +20,14 @@ def _config() -> dict:
     try:
         dados = json.loads(caminho.read_text(encoding="utf-8"))
         if os.name == "nt":
-            from emily_remote import gateway_fedora
-            salvo = gateway_fedora()
-            if salvo:
-                dados["sync_url"] = salvo
-                dados["update_url"] = salvo + "/windows/update"
+            # A Oracle fica sempre ligada e guarda instalador e código do
+            # Windows; o gateway do Fedora só serve de reserva quando a Oracle
+            # não está configurada (com o Fedora desligado ele nem responde).
+            from emily_remote import gateway_fedora, oracle_url
+            origem = oracle_url() or gateway_fedora()
+            if origem:
+                dados["sync_url"] = origem
+                dados["update_url"] = origem + "/windows/update"
         return dados
     except (OSError, ValueError):
         return {}

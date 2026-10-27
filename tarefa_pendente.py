@@ -56,8 +56,20 @@ def _resumo_acoes(lista):
 
 
 def save(key, history, messages, meta=None):
+    """Checkpoint de retomada. Nunca derruba a tarefa: se o disco recusar
+    (arquivo em uso, permissão, codificação), avisa no log e devolve False."""
     if not key:
-        return
+        return False
+    try:
+        _save(key, history, messages, meta)
+        return True
+    except Exception as erro:  # noqa: BLE001
+        print(f'[TAREFA-PENDENTE] checkpoint não gravado ({type(erro).__name__}: {erro}); '
+              'a tarefa continua sem ele.', flush=True)
+        return False
+
+
+def _save(key, history, messages, meta=None):
     # Arquivo integral recuperável; a prévia é só evidência, nunca uma ordem.
     archive = contexto_chat.archive(messages)
     excerpt = []
@@ -69,12 +81,7 @@ def save(key, history, messages, meta=None):
     if meta:
         data['meta'] = meta
     with _lock:
-        ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = _path(key)
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        tmp.chmod(0o600)
-        tmp.replace(path)
+        contexto_chat.gravar_json_atomico(_path(key), data)
 
 
 def restore(key, history):
@@ -118,4 +125,9 @@ def _orientacao(meta):
 def clear(key):
     if key:
         with _lock:
-            _path(key).unlink(missing_ok=True)
+            try:
+                _path(key).unlink(missing_ok=True)
+            except OSError as erro:
+                # Apagar o checkpoint de uma tarefa já concluída nunca pode
+                # derrubar a resposta pronta.
+                print(f'[TAREFA-PENDENTE] não consegui apagar o checkpoint: {erro}', flush=True)

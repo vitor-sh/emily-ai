@@ -218,3 +218,43 @@ class AndroidEventsTests(unittest.TestCase):
                 self.c.post('/android/eventos',json={'lote_id':f'lote-000{i}','linhas':[json.dumps({'tipo':'x','i':i})]},headers=self.h)
         assert (self.arquivo().parent/'eventos.1.jsonl').exists()
         assert len(self.arquivo().read_text().splitlines())==1
+
+
+class WindowsUpdateOracleTest(unittest.TestCase):
+    """O Windows se atualiza pela Oracle, sem depender do Fedora ligado."""
+    def setUp(self):
+        import hashlib as _h
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.cfg=dict(data_dir=self.tmp.name,public_base='https://example.com/bridge',pc_url='http://127.0.0.1:9',pc_token='pc-secret',omni_url='http://127.0.0.1:9/v1',omni_key='k')
+        self.c=create_app(self.cfg).test_client()
+        self.pc={'Authorization':'Bearer pc-secret'}
+        pasta=Path(self.tmp.name)/'windows-updates';pasta.mkdir()
+        self.exe=b'MZ'+b'x'*100
+        (pasta/'Emily-Setup-0.0.99.exe').write_bytes(self.exe)
+        (pasta/'latest.json').write_text(json.dumps({'version':'0.0.99','size':len(self.exe),'sha256':_h.sha256(self.exe).hexdigest()}))
+        cod=Path(self.tmp.name)/'windows-code-updates';cod.mkdir()
+        (cod/'Emily-Code-7.zip').write_bytes(b'PK'+b'z'*10)
+        (cod/'latest.json').write_text(json.dumps({'version':7,'installer':'0.0.99','size':12,'sha256':'0'*64,'files':{}}))
+    def test_manifesto_e_instalador_sem_o_fedora(self):
+        with patch('relay.requests.get',side_effect=AssertionError('não pode chamar o PC')),\
+             patch('relay.requests.request',side_effect=AssertionError('não pode chamar o PC')):
+            r=self.c.get('/windows/update',headers=self.pc)
+            self.assertEqual(r.status_code,200);self.assertTrue(r.get_json()['ok'])
+            self.assertEqual(r.get_json()['version'],'0.0.99')
+            self.assertEqual(r.headers['Cache-Control'],'no-store')
+            r=self.c.get('/windows/update/installer',headers=self.pc)
+            self.assertEqual(r.status_code,200);self.assertEqual(r.data,self.exe);r.close()
+            r=self.c.get('/windows/code-update',headers=self.pc)
+            self.assertEqual(r.get_json()['version'],7)
+            r=self.c.get('/windows/code-update/archive',headers=self.pc)
+            self.assertEqual(r.status_code,200);self.assertEqual(r.data[:2],b'PK');r.close()
+    def test_exige_token_do_pc(self):
+        self.assertEqual(self.c.get('/windows/update').status_code,401)
+        self.assertEqual(self.c.get('/windows/update',headers={'Authorization':'Bearer errado'}).status_code,401)
+        code=make_pair(self.cfg)
+        tok=self.c.post('/pair/claim',json=dict(code=code,label='Cel')).get_json()['token']
+        self.assertEqual(self.c.get('/windows/update/installer',headers={'Authorization':'Bearer '+tok}).status_code,403)
+    def test_arquivo_incompleto_nao_e_oferecido(self):
+        (Path(self.tmp.name)/'windows-updates'/'Emily-Setup-0.0.99.exe').write_bytes(b'MZ')
+        self.assertFalse(self.c.get('/windows/update',headers=self.pc).get_json()['ok'])
+        self.assertEqual(self.c.get('/windows/update/installer',headers=self.pc).status_code,404)

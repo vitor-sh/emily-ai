@@ -5441,9 +5441,9 @@ def conversar_com_ferramentas(
                     pedido_cru, texto_da_volta, turno, rota_nome,
                     execucoes=motor.execucoes, pendente=bool(pendente_anterior))
                 texto_da_volta = revisao["texto"]
-                if revisao["continuar"]:
-                    texto_da_volta += "\n\nA execução foi interrompida por falta de avanço confirmado. A tarefa continua pendente, com as evidências preservadas para retomada."
-                elif revisao.get("tarefa_encerrada", usou_ferramenta):
+                # Sem avanço confirmado: a tarefa fica pendente (checkpoint já
+                # gravado), mas a resposta sai inteira, sem aviso fixo colado.
+                if not revisao["continuar"] and revisao.get("tarefa_encerrada", usou_ferramenta):
                     tarefa_pendente.clear(chave_tarefa)
                 _transmitir(texto_da_volta, iter(()), acumulador)
                 resposta_final += texto_da_volta
@@ -5546,9 +5546,12 @@ def conversar_com_ferramentas(
                     if not revisao["continuar"] or forcadas >= MAX_FORCADAS or ultima:
                         if revisao["continuar"] or revisao.get("revisao_indisponivel"):
                             parada_sem_conclusao = True
-                        if revisao["continuar"]:
-                            revisao["texto"] += "\n\nA execução ficou interrompida após tentativas consecutivas sem avanço; a tarefa continua pendente e suas evidências foram preservadas."
-                        elif revisao.get("tarefa_encerrada", usou_ferramenta):
+                        # Esgotou as voltas com a revisão ainda pedindo mais:
+                        # a tarefa fica pendente (parada_sem_conclusao), mas o
+                        # texto da Emily já relata o estado. Não se cola aviso
+                        # do sistema no fim: no chat ele parecia erro e cobria
+                        # o final da resposta.
+                        if not revisao["continuar"] and revisao.get("tarefa_encerrada", usou_ferramenta):
                             tarefa_pendente.clear(chave_tarefa)
                         if descartavel:
                             _transmitir(revisao["texto"], iter(()), acumulador)

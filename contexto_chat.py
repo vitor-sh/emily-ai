@@ -95,20 +95,62 @@ def display(key,model,messages=None):
             'estimated':True,'conversation_key':key,'updated_at':0,'measurement':'history_only'}
 
 
+def _eh_windows():
+    return os.name == 'nt'
+
+
+def gravar_json_atomico(path, data):
+    """Grava JSON em UTF-8 sem deixar arquivo pela metade, em Linux e Windows.
+
+    Cada gravação usa um temporário próprio (duas threads não disputam o mesmo
+    .tmp), o temporário some se algo falhar, e no Windows o os.replace tenta de
+    novo por um instante quando outro processo (antivírus, indexador, a outra
+    instância da Emily) está com o destino aberto.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    texto = json.dumps(data, ensure_ascii=False)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as saida:
+            saida.write(texto)
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass  # Windows/NTFS sem permissão POSIX: não é motivo pra falhar
+        for tentativa in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if not _eh_windows() or tentativa == 9:
+                    raise
+                time.sleep(0.05 * (tentativa + 1))
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def _save(path,data):
-    path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-    tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data,ensure_ascii=False));tmp.chmod(0o600);os.replace(tmp,path)
+    gravar_json_atomico(path, data)
 
 def archive(messages):
     encoded=json.dumps(messages,ensure_ascii=False,sort_keys=True).encode()
     ident=hashlib.sha256(encoded).hexdigest()
     path=ROOT/(ident+'.json')
-    if not path.exists():_save(path,{'messages':messages,'created_at':time.time()})
+    if not path.exists():
+        try:_save(path,{'messages':messages,'created_at':time.time()})
+        except Exception as erro:  # noqa: BLE001
+            # Sem o arquivo, só o contexto_recuperar perde esse trecho; a
+            # conversa e a tarefa seguem normalmente.
+            print(f'[CONTEXTO] não consegui arquivar o original ({type(erro).__name__}: {erro})',flush=True)
     return ident
 
 def recover(arquivo, consulta='', inicio=0, limite=12000):
     if not re.fullmatch('[0-9a-f]{64}',str(arquivo)):raise ValueError('Arquivo de contexto inválido')
-    data=json.loads((ROOT/(arquivo+'.json')).read_text())
+    data=json.loads((ROOT/(arquivo+'.json')).read_text(encoding='utf-8'))
     messages=data['messages'];start=max(0,int(inicio));limit=max(1000,min(24000,int(limite)))
     # Busca textual recupera trechos exatos, não gera outro resumo.
     rows=[];size=0;next_at=None
@@ -127,7 +169,7 @@ def recover(arquivo, consulta='', inicio=0, limite=12000):
 
 def read_message(arquivo,indice,inicio=0,limite=12000):
     if not re.fullmatch('[0-9a-f]{64}',str(arquivo)):raise ValueError('Arquivo de contexto inválido')
-    messages=json.loads((ROOT/(arquivo+'.json')).read_text())['messages']
+    messages=json.loads((ROOT/(arquivo+'.json')).read_text(encoding='utf-8'))['messages']
     text=json.dumps(messages[int(indice)],ensure_ascii=False);start=max(0,int(inicio));limit=max(1000,min(24000,int(limite)))
     return {'ok':True,'texto':text[start:start+limit],'proximo':start+limit if start+limit<len(text) else None,'total_caracteres':len(text)}
 
@@ -170,7 +212,7 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
     index_file=ROOT/'index.json'
     if not any(str(m.get('content','')).startswith(MARKER) for m in messages):
         with _lock:
-            try:entries=json.loads(index_file.read_text())
+            try:entries=json.loads(index_file.read_text(encoding='utf-8'))
             except (OSError,ValueError):entries=[]
         for entry in sorted(entries,key=lambda e:e['count'],reverse=True):
             count=entry['count']
@@ -199,7 +241,7 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
         prefix=history[:cut];tail=history[cut:];ident=archive(prefix)
         cache=ROOT/(ident+'.summary.json')
         with _lock:
-            if cache.exists():summaries=json.loads(cache.read_text())['summaries']
+            if cache.exists():summaries=json.loads(cache.read_text(encoding='utf-8'))['summaries']
             else:
                 chunks=[];chunk=[]
                 for m in prefix:
@@ -222,7 +264,9 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
                         raise ValueError('Resumo incompleto ou inválido')
                     if not any(raw[k] for k in KEYS):raise ValueError('Resumo vazio')
                     summaries.append(raw)
-                _save(cache,{'summaries':summaries,'model':model,'original':ident})
+                try:_save(cache,{'summaries':summaries,'model':model,'original':ident})
+                except Exception as erro:  # noqa: BLE001
+                    print(f'[CONTEXTO] cache do resumo não gravado: {erro}',flush=True)
         references=sorted(set(re.findall(r'Arquivo original: ([0-9a-f]{64})',json.dumps(prefix,ensure_ascii=False))))
         latest_user=next((m for m in reversed(history) if m.get('role')=='user'),None)
         pins=[]
@@ -241,16 +285,27 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
             logical_cut=carried+cut-1 if carried else cut
             digest=hashlib.sha256(json.dumps(original_history[:logical_cut],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
             with _lock:
-                try:entries=json.loads(index_file.read_text())
+                try:entries=json.loads(index_file.read_text(encoding='utf-8'))
                 except (OSError,ValueError):entries=[]
                 entries=[e for e in entries if e['digest']!=digest]
                 entries.append({'count':logical_cut,'digest':digest,'memory':memory})
-                _save(index_file,entries[-200:])
+                try:_save(index_file,entries[-200:])
+                except Exception as erro:  # noqa: BLE001
+                    print(f'[CONTEXTO] índice de compactação não gravado: {erro}',flush=True)
         result.update(compacted=True,before=current['used'],archive=ident)
         with _lock:
             _meters[key]=result
         if progress:progress('compactacao',{'estado':'concluido','texto':'Contexto organizado. Continuando a tarefa.',**result})
         return compacted,result
     except Exception as exc:
+        # A compactação começa no limiar (antes do limite real). Se ela falhar
+        # mas o histórico original ainda couber, segue sem compactar em vez de
+        # derrubar a tarefa; a próxima volta tenta compactar de novo.
+        # Só para falha de disco/codificação (a causa no Windows). Resumo
+        # inválido continua sendo erro: o teste de contrato exige isso.
+        if isinstance(exc,(OSError,UnicodeError)) and current['used']+current['reserved_output']<current['effective_limit']:
+            print(f'[CONTEXTO] compactação adiada ({type(exc).__name__}: {exc}); seguindo com o original.',flush=True)
+            if progress:progress('compactacao',{'estado':'concluido','texto':'Continuando a tarefa; organizo o contexto no próximo passo.'})
+            return list(messages),{**current,'compactacao_adiada':True}
         if progress:progress('compactacao',{'estado':'erro','texto':'Não consegui validar a compactação. O histórico original foi preservado.'})
         raise ContextoCheio('Compactação não validada; histórico preservado. '+type(exc).__name__) from exc

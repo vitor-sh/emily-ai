@@ -56,9 +56,12 @@ Name: desktopicon; Description: "Criar atalho na área de trabalho"; GroupDescri
 
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/silent /install"; StatusMsg: "Preparando a interface da Emily..."; Flags: runhidden
-Filename: "{app}\Emily.exe"; Parameters: "--gateway"; Flags: nowait
-Filename: "{app}\Emily.exe"; Description: "Abrir Emily"; Flags: postinstall nowait skipifsilent
-Filename: "{app}\Emily.exe"; Flags: nowait skipifnotsilent
+; runasoriginaluser: se o instalador for aberto como administrador, a Emily
+; ainda abre como o usuário normal. Senão as pastas de dados nascem com dono
+; administrador e depois a Emily comum não consegue gravar nelas.
+Filename: "{app}\Emily.exe"; Parameters: "--gateway"; Flags: nowait runasoriginaluser
+Filename: "{app}\Emily.exe"; Description: "Abrir Emily"; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\Emily.exe"; Flags: nowait skipifnotsilent runasoriginaluser
 
 [Code]
 var

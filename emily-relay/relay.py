@@ -71,7 +71,7 @@ def create_app(cfg=None):
             return jsonify(erro='Publicação não autorizada'),401
         if request.path == '/pair/claim' and request.method == 'POST': return
         # Desktops (Fedora e Windows) usam o token do dono para o acervo e os modelos.
-        if (request.path.startswith(('/acervo/','/v1/')) or request.path=='/programacao/nuvem') and cfg.get('pc_token') and \
+        if (request.path.startswith(('/acervo/','/v1/','/windows/')) or request.path=='/programacao/nuvem') and cfg.get('pc_token') and \
                 secrets.compare_digest(request.headers.get('Authorization',''), 'Bearer '+cfg['pc_token']):
             g.device_id = 'desktop'; return
         # Pareamento da TV: o código aparece na tela dela e o PC aprova.
@@ -218,6 +218,71 @@ def create_app(cfg=None):
             if not path.is_file() or path.is_symlink(): raise ValueError()
             return send_file(path,mimetype='application/vnd.android.package-archive',conditional=True,download_name='emily-update.apk')
         except (OSError,ValueError,KeyError,TypeError): return jsonify(ok=False,erro='Versão não disponível.'),404
+
+    # Atualizações do Windows guardadas na própria Oracle: o PC no Windows se
+    # atualiza mesmo com o Fedora desligado (antes isso caía no proxy pro PC).
+    def windows_desktop_only():
+        if getattr(g,'device_id',None)!='desktop':
+            return jsonify(ok=False,erro='Rota exclusiva do PC.'),403
+
+    def windows_manifest(folder,name):
+        meta=json.loads((folder/'latest.json').read_text(encoding='utf-8'))
+        path=folder/name(meta)
+        if not path.is_file() or path.is_symlink() or path.stat().st_size!=int(meta['size']):
+            raise ValueError('arquivo publicado ausente ou incompleto')
+        return meta,path
+
+    def windows_installer_name(meta):
+        version=str(meta['version'])
+        if not re.fullmatch(r'\d+(\.\d+){1,3}',version): raise ValueError('versão inválida')
+        return f'Emily-Setup-{version}.exe'
+
+    def windows_code_name(meta):
+        return f"Emily-Code-{int(meta['version'])}.zip"
+
+    def windows_no_store(response):
+        response.headers['Cache-Control']='no-store'
+        return response
+
+    @app.get('/windows/update')
+    def windows_update():
+        negado=windows_desktop_only()
+        if negado: return negado
+        try:
+            meta,_=windows_manifest(Path(cfg['data_dir'])/'windows-updates',windows_installer_name)
+            return windows_no_store(jsonify(ok=True,version=meta['version'],size=meta['size'],sha256=meta['sha256']))
+        except (OSError,ValueError,KeyError,TypeError):
+            return windows_no_store(jsonify(ok=False,erro='nenhuma atualização Windows publicada'))
+
+    @app.get('/windows/update/installer')
+    def windows_update_installer():
+        negado=windows_desktop_only()
+        if negado: return negado
+        try:
+            _,path=windows_manifest(Path(cfg['data_dir'])/'windows-updates',windows_installer_name)
+            return windows_no_store(send_file(path,as_attachment=True,download_name=path.name,conditional=True))
+        except (OSError,ValueError,KeyError,TypeError):
+            return jsonify(ok=False,erro='instalador indisponível'),404
+
+    @app.get('/windows/code-update')
+    def windows_code_update():
+        negado=windows_desktop_only()
+        if negado: return negado
+        try:
+            meta,_=windows_manifest(Path(cfg['data_dir'])/'windows-code-updates',windows_code_name)
+            return windows_no_store(jsonify(ok=True,**meta))
+        except (OSError,ValueError,KeyError,TypeError):
+            return windows_no_store(jsonify(ok=False,erro='nenhuma atualização de código Windows publicada'))
+
+    @app.get('/windows/code-update/archive')
+    def windows_code_update_archive():
+        negado=windows_desktop_only()
+        if negado: return negado
+        try:
+            _,path=windows_manifest(Path(cfg['data_dir'])/'windows-code-updates',windows_code_name)
+            return windows_no_store(send_file(path,as_attachment=True,download_name=path.name))
+        except (OSError,ValueError,KeyError,TypeError):
+            return jsonify(ok=False,erro='atualização de código indisponível'),404
 
     def runtime_proxy(route):
         if not cfg.get('runtime_url'):

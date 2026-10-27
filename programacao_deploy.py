@@ -30,6 +30,14 @@ def deploy(session_file):
         if selected:
             path=publicar(int(old['version'])+1,old['installer'],root=root,selecionar=selected,retirar=removed)
             print('Código PC publicado:',path.name,flush=True)
+            # O Windows busca atualização na Oracle (o Fedora está desligado
+            # quando ele roda). Sem o espelho, a correção nunca chega lá.
+            try:
+                from publicar_windows_oracle import publicar_codigo
+                print('Código Windows na Oracle:',publicar_codigo()['version'],flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f'AVISO: código Windows não chegou à Oracle ({type(exc).__name__}: {exc}). '
+                      'Rode python3 publicar_windows_oracle.py --so-codigo.',flush=True)
         elif removed:
             raise ValueError('Publicação só de remoções exige incluir um arquivo de código existente.')
         else:
