@@ -7,12 +7,13 @@ dentro de uma janela curta. Vale entre processos (arquivo com trava).
 """
 from __future__ import annotations
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import time
+
+from trava_arquivo import travar_arquivo
 
 ARQUIVO = Path(os.getenv('EMILY_PROGRAMACAO_DEDUPE',
                          str(Path.home() / '.local/share/emily/programacao-dedupe.json')))
@@ -30,13 +31,8 @@ def _chave(args: dict) -> str:
 
 @contextmanager
 def _travado():
-    ARQUIVO.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(ARQUIVO) + '.lock', 'w') as trava:
-        fcntl.flock(trava, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(trava, fcntl.LOCK_UN)
+    with travar_arquivo(str(ARQUIVO) + '.lock'):
+        yield
 
 
 def _ler(agora: float) -> dict:

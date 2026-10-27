@@ -26,6 +26,14 @@ if _ISOLAR:
         (_HOME_TESTE / _sub).mkdir(parents=True, exist_ok=True)
     os.environ["EMILY_HOME_REAL"] = str(_HOME_REAL)
     os.environ["HOME"] = str(_HOME_TESTE)
+    if os.name == "nt":
+        # No Windows o Path.home() lê USERPROFILE, não HOME; e os dados de
+        # app ficam em APPDATA/LOCALAPPDATA.
+        for _sub in ("AppData/Roaming", "AppData/Local"):
+            (_HOME_TESTE / _sub).mkdir(parents=True, exist_ok=True)
+        os.environ["USERPROFILE"] = str(_HOME_TESTE)
+        os.environ["APPDATA"] = str(_HOME_TESTE / "AppData/Roaming")
+        os.environ["LOCALAPPDATA"] = str(_HOME_TESTE / "AppData/Local")
     os.environ["XDG_CONFIG_HOME"] = str(_HOME_TESTE / ".config")
     os.environ["XDG_CACHE_HOME"] = str(_HOME_TESTE / ".cache")
     os.environ["XDG_DATA_HOME"] = str(_HOME_TESTE / ".local/share")

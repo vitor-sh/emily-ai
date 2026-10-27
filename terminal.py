@@ -311,6 +311,10 @@ def _parece_windows_no_linux(cmd: str) -> bool:
             partes = shlex.split(trecho)
         except ValueError:
             partes = trecho.split()
+        # 'VAR=$(ls C:/.../x.exe)' só guarda texto numa variável: o shlex
+        # quebra a substituição em pedaços e o '.exe' parecia o programa.
+        if partes and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\$\(", partes[0]):
+            continue
         i = 0
         while i < len(partes) and (
             os.path.basename(partes[i]).lower() in _PREFIXOS_SHELL

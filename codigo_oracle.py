@@ -7,12 +7,13 @@ mudou só de um lado é copiado; mudou dos dois lados é conflito, e então nada
 """
 from __future__ import annotations
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import time
+
+from trava_arquivo import travar_arquivo
 
 PASTA = Path(os.getenv('EMILY_CODIGO_ORACLE', str(Path.home()/'emily-src/work')))
 ESPELHO = Path(os.getenv('EMILY_CODIGO_ESPELHO', str(Path.home()/'.local/share/emily/codigo-oracle-espelho')))
@@ -36,8 +37,7 @@ def _texto(pasta, *args): return _git(pasta, *args).stdout.decode().strip()
 
 @contextmanager
 def _trava(pasta):
-    with open(Path(pasta)/'.git'/'emily-sincronia.lock', 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with travar_arquivo(Path(pasta)/'.git'/'emily-sincronia.lock'):
         yield
 
 # ── Oracle ──────────────────────────────────────────────────────────
