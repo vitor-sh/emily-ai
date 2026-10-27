@@ -8,7 +8,7 @@ on:
 jobs:
   checagem:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
@@ -28,6 +28,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-windows.txt pytest-timeout *>&1 | Tee-Object pip.log
           exit 0
+      - name: Ferramentas externas (ffmpeg e Chromium do Playwright)
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
+          ffmpeg -version | Select-Object -First 1
+          python -m playwright install chromium
       - name: Importa todos os modulos
         shell: pwsh
         continue-on-error: true
