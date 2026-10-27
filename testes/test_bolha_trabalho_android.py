@@ -1,6 +1,9 @@
 from pathlib import Path
 
+import pytest
+
 TELA = Path(__file__).resolve().parents[1] / "EmilyAPP2/app/src/main/java/com/example/emilyapp/ChatConversationScreen.kt"
+pytestmark = pytest.mark.skipif(not TELA.is_file(), reason="EmilyAPP2 fora deste checkout")
 
 
 def test_bolha_de_passos_nao_some_com_preambulo_em_streaming():

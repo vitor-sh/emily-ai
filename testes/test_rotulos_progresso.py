@@ -37,6 +37,7 @@ def test_pc_toda_ferramenta_tem_icone_proprio():
     assert not cru, f"ferramentas com rótulo cru no PC: {cru}"
 
 
+@pytest.mark.skipif(not (Path(__file__).resolve().parents[1] / "EmilyAPP2").is_dir(), reason="EmilyAPP2 fora deste checkout")
 def test_celular_toda_ferramenta_registrada_tem_rotulo():
     fonte = (RAIZ / "EmilyAPP2/app/src/main/java/com/example/emilyapp/EmilyAgent.kt").read_text(encoding="utf-8")
     registradas = set(re.findall(r'ferramenta\("([a-z0-9_]+)"', fonte))

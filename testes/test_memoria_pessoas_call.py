@@ -45,6 +45,7 @@ def test_nome_preferido_id_mesma_ficha_na_call_chat_e_pc(fichas, monkeypatch):
     assert fichas.fatos_de(456) == ["estuda física"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no Windows a ficha fica sempre em LOCALAPPDATA (arquivo_dados)")
 def test_executavel_usa_ficha_do_projeto_e_fallback_local(fichas, monkeypatch, tmp_path):
     pasta = tmp_path / "Emily"
     interno = pasta / "_internal"
