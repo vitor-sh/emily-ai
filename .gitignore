@@ -262,3 +262,5 @@ android-editor-draft.json
 !extensao_emily/icon.png
 !extensao_emily/icons/*.png
 !assets/desktop_pet_v2/**/*.png
+!installer/emily-welcome.png
+!installer/emily-app-icon.png
