@@ -7,6 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+_SO_EVDEV = pytest.mark.skipif(
+    __import__("os").name == "nt",
+    reason="usa o caminho evdev do Linux; no Windows o PTT espera a tecla de verdade")
+
 import preferencias
 import tecla_ptt
 
@@ -28,6 +32,7 @@ def test_tecla_ptt_valida_e_permanece_local(monkeypatch, tmp_path):
         preferencias.recarregar()
 
 
+@_SO_EVDEV
 def test_ptt_esperando_tecla_reconfigura_sem_reiniciar(monkeypatch, tmp_path):
     import voz
 
@@ -79,6 +84,7 @@ def test_api_ptt_expoe_preferencia_local(monkeypatch, tmp_path):
         preferencias.recarregar()
 
 
+@_SO_EVDEV
 def test_falha_ao_abrir_microfone_nao_prende_estado_ptt(monkeypatch, tmp_path):
     import voz
 
@@ -105,6 +111,7 @@ def test_falha_ao_abrir_microfone_nao_prende_estado_ptt(monkeypatch, tmp_path):
         preferencias.recarregar()
 
 
+@_SO_EVDEV
 @pytest.mark.parametrize("eventos,esperado,rotulo", [
     ([(13, "down"), (13, "up")], "scan:13", "= / +"),
     ([(12, "down"), (12, "up")], "scan:12", "- / _"),
@@ -149,6 +156,7 @@ def test_captura_tecla_fisica_aceita_simbolos_modificadores_e_numeros(
         preferencias.recarregar()
 
 
+@_SO_EVDEV
 def test_codigo_fisico_aciona_ptt_e_reconfiguracao(monkeypatch, tmp_path):
     import voz
     monkeypatch.setattr(preferencias, "ARQUIVO", tmp_path / "prefs.json")
@@ -204,6 +212,7 @@ def test_captura_windows_usa_scan_code_e_aceita_alt_e_simbolos(monkeypatch, tmp_
         preferencias.recarregar()
 
 
+@_SO_EVDEV
 @pytest.mark.parametrize("codigo,rotulo", [
     (272, "Botão esquerdo"), (273, "Botão direito"),
     (274, "Botão do meio"), (275, "Botão lateral 1"), (276, "Botão lateral 2")])

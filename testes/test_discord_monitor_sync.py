@@ -18,6 +18,8 @@ def _isolado(monkeypatch, tmp_path):
     preferencias.recarregar()
     monkeypatch.setattr(discord_monitor, "_ID_FILE", tmp_path / "id.txt")
     monkeypatch.setattr(discord_monitor, "_id_cache", None)
+    # caminho local por padrão; o teste do Windows liga _windows e falsifica o gateway
+    monkeypatch.setattr(discord_monitor, "_windows", lambda: False)
     evento = threading.Event()
     monkeypatch.setitem(sys.modules, "discord_bot", SimpleNamespace(
         _escuta_discord_ativa=evento))

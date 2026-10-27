@@ -43,7 +43,9 @@ def _extracao_fake_para(fato_por_pool):
         ids = list(dict.fromkeys(re.findall(r"(?:evt_)?[0-9a-f]{28,32}", prompt)))
         if not ids:
             return '{"facts": []}'
-        pool = ("code" if "SQLite" in prompt or "refator" in prompt.lower()
+        # só as linhas dos eventos: o texto fixo do prompt cita "refatorar"
+        eventos = "\n".join(l for l in prompt.splitlines() if l.startswith("[evt_"))
+        pool = ("code" if "SQLite" in eventos or "refator" in eventos.lower()
                 else "general")
         spec = fato_por_pool.get(pool)
         if not spec:
