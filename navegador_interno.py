@@ -194,6 +194,16 @@ def _user_agent_limpo(executavel: str) -> str | None:
         return None
     versao = re.search(r"(\d+)\.\d+\.\d+\.\d+", saida or "")
     if not versao:
+        # No Windows o chrome.exe --version não imprime nada (é app de janela);
+        # a versão fica ao lado do executável: "<versão>.manifest" ou a pasta dela.
+        try:
+            for item in os.listdir(os.path.dirname(executavel)):
+                versao = re.fullmatch(r"(\d+)\.\d+\.\d+\.\d+(?:\.manifest)?", item)
+                if versao:
+                    break
+        except OSError:
+            versao = None
+    if not versao:
         return None
     # Chrome real reduz a versão para MAJOR.0.0.0 no User-Agent.
     plataforma = ("Windows NT 10.0; Win64; x64" if os.name == "nt"
