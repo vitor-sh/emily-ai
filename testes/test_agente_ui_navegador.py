@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
@@ -42,6 +45,7 @@ def test_brave_flatpak_e_navegador_padrao_sem_executavel_nativo(monkeypatch):
     assert not desktop_backend._abrir_app_portatil("chrome")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="XDG_DATA_DIRS separa por dois-pontos, que colide com a letra do drive no Windows")
 def test_app_linux_instalado_so_com_atalho_desktop(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_backend.platform, "system", lambda: "Linux")
     monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path))
