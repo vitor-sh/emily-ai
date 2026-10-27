@@ -31,6 +31,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import llm  # noqa: E402
 
+# Sem as seções [PROVEDOR:*] do .env real (cópia de envio, Actions), o llm
+# cai na tabela legada só com claude; os testes abaixo exercitam os provedores
+# configurados e só fazem sentido com eles.
+_SEM_SECOES_ENV = not llm.PROVEDORES_CONFIG
+_EXIGE_SECOES_ENV = pytest.mark.skipif(
+    _SEM_SECOES_ENV, reason="sem seções [PROVEDOR:*] no .env")
+
+
 
 ROTAS_ESPERADAS = {
     "conversa", "classificador", "comando", "extracao",
@@ -183,12 +191,12 @@ def test_property5_nao_sobrou_tabela_de_provedor_removido():
 
 @pytest.mark.parametrize("valor,esperado", [
     ("claude", "claude"),
-    ("openai", "openai"),
-    ("omniroute", "omniroute"),
+    pytest.param("openai", "openai", marks=_EXIGE_SECOES_ENV),
+    pytest.param("omniroute", "omniroute", marks=_EXIGE_SECOES_ENV),
     ("CLAUDE", "claude"),
-    ("OPENAI", "openai"),
+    pytest.param("OPENAI", "openai", marks=_EXIGE_SECOES_ENV),
     ("  claude  ", "claude"),
-    ("\tomniroute\n", "omniroute"),
+    pytest.param("\tomniroute\n", "omniroute", marks=_EXIGE_SECOES_ENV),
     ("ClAuDe", "claude"),
 ])
 def test_property6_normalizacao_do_valor(valor, esperado):
@@ -226,6 +234,7 @@ def test_property6_valor_desconhecido_levanta_com_os_aceitos(valor):
         assert aceito in mensagem, "a mensagem tem que citar os valores aceitos"
 
 
+@_EXIGE_SECOES_ENV
 def test_property6_erro_de_digitacao_comum():
     with pytest.raises(llm.ErroConfiguracao) as capturado:
         llm._resolver_tabela("claudee")
@@ -374,6 +383,7 @@ def test_property7_sem_variavel_usa_o_default_documentado():
         assert novo.ROTAS_CLAUDE["conversa"].modelo == "claude-sonnet-5"
 
 
+@_EXIGE_SECOES_ENV
 def test_property7_plano_b_por_uma_linha_de_env():
     """
     Uma variável troca o cérebro. Desde 10/10/2026 o OmniRoute (Kiro na
@@ -510,6 +520,7 @@ def test_property12_diagnostico_nao_fala_mais_de_gateway(monkeypatch):
 # ═════════════════════════════════════════════════════════════════
 
 
+@_EXIGE_SECOES_ENV
 def test_property13_provedores_e_config_alinhados():
     """O dict de instâncias e o dict de configs têm as mesmas chaves."""
     assert set(llm.PROVEDORES) == set(llm.PROVEDORES_CONFIG), (
