@@ -11,7 +11,11 @@ RAIZ = Path(__file__).resolve().parents[1]
 
 def funcoes(arquivo='voz.py'):
     nomes = {'_backend_fish','_abrir_tts_http','_erro_tts_permanente','_aviso_tts_permanente','_gerar_audio_pacote','gerar_audio_stream'}
-    arvore = ast.parse((RAIZ / arquivo).read_text())
+    alvo = RAIZ / arquivo
+    # dist/Emily é o pacote instalado localmente; não existe num checkout limpo (Actions).
+    if arquivo != 'voz.py' and not alvo.exists():
+        pytest.skip(f'{arquivo} ausente (pacote não gerado aqui)')
+    arvore = ast.parse(alvo.read_text(encoding='utf-8'))
     ns = {'os':os,'TTSRequest':object,'Session':object,'Iterator':list,'time':__import__('time')}
     exec(compile(ast.Module(body=[n for n in arvore.body if isinstance(n,ast.FunctionDef) and n.name in nomes],type_ignores=[]),arquivo,'exec'),ns)
     return ns
