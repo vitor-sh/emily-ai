@@ -12,6 +12,10 @@ import sys
 import pytest
 
 
+# O PCController base é o do Linux (systemctl, /proc, DBus); no Windows o gateway
+# usa o WindowsPCController, coberto por test_pc_control_windows.py.
+_SO_LINUX = pytest.mark.skipif(sys.platform == "win32", reason="PCController do Linux")
+
 RAIZ = Path(__file__).resolve().parents[1]
 CAMINHO = RAIZ / "emily-gateway-service" / "pc_control.py"
 
@@ -56,6 +60,7 @@ def test_rejeita_acao_e_terminal_arbitrarios(ambiente):
     assert chamadas == []
 
 
+@_SO_LINUX
 def test_inventario_pendencias_consulta_monitores_abas_e_processos_sem_acionar_programas(
     modulo, tmp_path, monkeypatch,
 ):
@@ -82,6 +87,7 @@ def test_inventario_pendencias_consulta_monitores_abas_e_processos_sem_acionar_p
     assert chamadas == []
 
 
+@_SO_LINUX
 def test_inventario_continua_sem_servico_de_tela(modulo, tmp_path, monkeypatch):
     def indisponivel(*args, **kwargs):
         raise modulo.requests.ConnectionError()
@@ -140,6 +146,7 @@ def test_site_aceita_http_https_e_rejeita_outros_esquemas(ambiente):
     assert len(chamadas) == 1
 
 
+@_SO_LINUX
 def test_abertura_reconstroi_ambiente_grafico_de_servico_iniciado_cedo(
     modulo, tmp_path, monkeypatch,
 ):
@@ -251,6 +258,7 @@ def test_pytest_bloqueia_runner_real_mesmo_com_energia_habilitada(modulo, tmp_pa
     assert "desabilitado" in resposta["mensagem"]
 
 
+@_SO_LINUX
 def test_status_nao_dispara_programa(ambiente):
     controlador, _, chamadas = ambiente
     resposta = controlador.executar("status", {}, turno_id="status")
@@ -447,6 +455,7 @@ def test_status_e_cancelamento_de_timer_usam_apenas_runner_falso(modulo, tmp_pat
     ]
 
 
+@_SO_LINUX
 def test_fechar_app_verifica_saida_real(modulo, tmp_path):
     import shutil
     executable=tmp_path/'emclose-test'
@@ -462,6 +471,7 @@ def test_fechar_app_verifica_saida_real(modulo, tmp_path):
             process.kill();process.wait()
 
 
+@_SO_LINUX
 def test_fechar_app_nao_inventa_sucesso_quando_sinal_nao_fecha(modulo, tmp_path, monkeypatch):
     import shutil
     executable=tmp_path/'emclose-test'
@@ -480,6 +490,7 @@ def test_fechar_app_nao_inventa_sucesso_quando_sinal_nao_fecha(modulo, tmp_path,
         process.kill();process.wait()
 
 
+@_SO_LINUX
 def test_energia_irrestrita_dispensa_confirmacao_e_retry_nao_duplica(modulo,tmp_path):
     calls=[]
     def runner(command,**kwargs):
@@ -509,6 +520,7 @@ def test_energia_negada_nao_cria_timer(modulo, tmp_path, monkeypatch):
     assert not any(command[0]=='systemd-run' for command in calls)
 
 
+@_SO_LINUX
 def test_status_energia_preserva_falha_do_servico_sem_timer(modulo, tmp_path):
     calls = []
     def runner(command, **kwargs):
@@ -523,6 +535,7 @@ def test_status_energia_preserva_falha_do_servico_sem_timer(modulo, tmp_path):
     assert len(calls)==2
 
 
+@_SO_LINUX
 @pytest.mark.parametrize('action',['desligar','reiniciar','suspender','hibernar'])
 def test_energy_ack_is_terminal_acceptance_not_physical_proof(modulo,tmp_path,action):
     def runner(command,**kwargs):
