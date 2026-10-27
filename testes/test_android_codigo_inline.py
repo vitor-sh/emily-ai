@@ -24,6 +24,7 @@ def _contraste(a: str, b: str) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
+@unittest.skipUnless(ARQ.exists(), "EmilyAPP2 não vem neste checkout")
 class CodigoInlineTest(unittest.TestCase):
     def setUp(self):
         fonte = ARQ.read_text(encoding="utf-8")
