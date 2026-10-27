@@ -191,7 +191,7 @@ def _user_agent_limpo(executavel: str) -> str | None:
         saida = subprocess.run([executavel, "--version"], capture_output=True,
                                text=True, timeout=5).stdout
     except Exception:
-        return None
+        saida = ""
     versao = re.search(r"(\d+)\.\d+\.\d+\.\d+", saida or "")
     if not versao:
         # No Windows o chrome.exe --version não imprime nada (é app de janela);
