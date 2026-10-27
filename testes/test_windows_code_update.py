@@ -18,16 +18,16 @@ import windows_update
 def _publicar_teste(tmp_path):
     fonte = tmp_path / "fonte"
     fonte.mkdir()
-    (fonte / "main.py").write_text("print('novo')\n", encoding="utf-8")
-    (fonte / "windows_update.py").write_text("VERSAO = 1\n", encoding="utf-8")
-    (fonte / "windows_code_update.py").write_text("VERSAO = 1\n", encoding="utf-8")
-    (fonte / "emily_bootstrap.py").write_text("SEGREDO = 1\n", encoding="utf-8")
-    (fonte / ".env").write_text("API_KEY=privada", encoding="utf-8")
+    (fonte / "main.py").write_text("print('novo')\n", encoding="utf-8", newline="\n")
+    (fonte / "windows_update.py").write_text("VERSAO = 1\n", encoding="utf-8", newline="\n")
+    (fonte / "windows_code_update.py").write_text("VERSAO = 1\n", encoding="utf-8", newline="\n")
+    (fonte / "emily_bootstrap.py").write_text("SEGREDO = 1\n", encoding="utf-8", newline="\n")
+    (fonte / ".env").write_text("API_KEY=privada", encoding="utf-8", newline="\n")
     (fonte / "web").mkdir()
-    (fonte / "web" / "app.js").write_text("const atualizado = true;", encoding="utf-8")
+    (fonte / "web" / "app.js").write_text("const atualizado = true;", encoding="utf-8", newline="\n")
     destino = tmp_path / "publicado"
     arquivo = publicador.publicar(1, "1.0.2", destino, fonte)
-    dados = json.loads((destino / "latest.json").read_text(encoding="utf-8"))
+    dados = json.loads((destino / "latest.json").read_text(encoding="utf-8", newline="\n"))
     return arquivo, dados
 
 
@@ -60,8 +60,8 @@ def test_publicacao_seletiva_valida_os_arquivos(tmp_path):
 def test_publicacao_seletiva_acumula_patches_para_quem_pulou_versao(tmp_path):
     arquivo1, manifesto1 = _publicar_teste(tmp_path)
     fonte = tmp_path / "fonte"
-    (fonte / "main.py").write_text("print('versão 2')\n", encoding="utf-8")
-    (fonte / "web" / "app.js").write_text("mudança ainda não aprovada", encoding="utf-8")
+    (fonte / "main.py").write_text("print('versão 2')\n", encoding="utf-8", newline="\n")
+    (fonte / "web" / "app.js").write_text("mudança ainda não aprovada", encoding="utf-8", newline="\n")
     arquivo2 = publicador.publicar(2, "1.0.2", tmp_path / "publicado", fonte,
                                    selecionar=["main.py"])
     with ZipFile(arquivo1) as pacote1, ZipFile(arquivo2) as pacote2:
@@ -73,8 +73,8 @@ def test_publicacao_seletiva_acumula_patches_para_quem_pulou_versao(tmp_path):
 def test_publicacao_pode_retirar_modulo_legado_do_pacote_cumulativo(tmp_path):
     fonte = tmp_path / "fonte"
     fonte.mkdir()
-    (fonte / "main.py").write_text("VERSAO = 1\n", encoding="utf-8")
-    (fonte / "interface.py").write_text("import PyQt6\n", encoding="utf-8")
+    (fonte / "main.py").write_text("VERSAO = 1\n", encoding="utf-8", newline="\n")
+    (fonte / "interface.py").write_text("import PyQt6\n", encoding="utf-8", newline="\n")
     destino = tmp_path / "publicado"
     publicador.publicar(1, "1.0.2", destino, fonte)
     arquivo = publicador.publicar(2, "1.0.2", destino, fonte,
@@ -115,7 +115,7 @@ def test_patch_so_aplica_apos_validacao_e_ensaio(tmp_path, monkeypatch):
     arquivo, dados = _publicar_teste(tmp_path)
     internal = tmp_path / "_internal"
     internal.mkdir()
-    (internal / "main.py").write_text("antigo", encoding="utf-8")
+    (internal / "main.py").write_text("antigo", encoding="utf-8", newline="\n")
     monkeypatch.setattr(codigo, "_internal", lambda: internal)
     monkeypatch.setattr(codigo, "_preflight", lambda _stage: None)
     monkeypatch.setattr(windows_update, "_windows_empacotado", lambda: True)
@@ -127,7 +127,7 @@ def test_patch_so_aplica_apos_validacao_e_ensaio(tmp_path, monkeypatch):
     dados["ok"] = True
     sessao = Sessao(dados, arquivo.read_bytes())
     assert codigo.verificar_e_aplicar(sessao)
-    assert (internal / "main.py").read_text(encoding="utf-8") == "print('novo')\n"
+    assert (internal / "main.py").read_text(encoding="utf-8", newline="\n") == "print('novo')\n"
     assert (internal / "_windows_code_backup_1" / "main.py").read_text() == "antigo"
     assert codigo._versao_local() == 1
     assert len(lancamentos) == 1
@@ -138,7 +138,7 @@ def test_hash_errado_ou_instalador_diferente_nao_mexe_no_app(tmp_path, monkeypat
     arquivo, dados = _publicar_teste(tmp_path)
     internal = tmp_path / "_internal"
     internal.mkdir()
-    (internal / "main.py").write_text("antigo", encoding="utf-8")
+    (internal / "main.py").write_text("antigo", encoding="utf-8", newline="\n")
     monkeypatch.setattr(codigo, "_internal", lambda: internal)
     monkeypatch.setattr(codigo, "_preflight", lambda _stage: pytest.fail("ensaio indevido"))
     monkeypatch.setattr(windows_update, "_windows_empacotado", lambda: True)
@@ -169,7 +169,7 @@ def test_ensaio_falho_preserva_instalacao(tmp_path, monkeypatch):
     arquivo, dados = _publicar_teste(tmp_path)
     internal = tmp_path / "_internal"
     internal.mkdir()
-    (internal / "main.py").write_text("antigo", encoding="utf-8")
+    (internal / "main.py").write_text("antigo", encoding="utf-8", newline="\n")
     monkeypatch.setattr(codigo, "_internal", lambda: internal)
     monkeypatch.setattr(codigo, "_preflight", lambda _stage: (_ for _ in ()).throw(
         RuntimeError("ensaio recusou o patch")))
@@ -189,10 +189,10 @@ def test_falha_durante_copia_restaura_arquivos(tmp_path, monkeypatch):
     staging = tmp_path / "stage"
     internal.mkdir()
     staging.mkdir()
-    (internal / "a.py").write_text("antigo a", encoding="utf-8")
-    (internal / "b.py").write_text("antigo b", encoding="utf-8")
-    (staging / "a.py").write_text("novo a", encoding="utf-8")
-    (staging / "b.py").write_text("novo b", encoding="utf-8")
+    (internal / "a.py").write_text("antigo a", encoding="utf-8", newline="\n")
+    (internal / "b.py").write_text("antigo b", encoding="utf-8", newline="\n")
+    (staging / "a.py").write_text("novo a", encoding="utf-8", newline="\n")
+    (staging / "b.py").write_text("novo b", encoding="utf-8", newline="\n")
     monkeypatch.setattr(codigo, "_internal", lambda: internal)
     copiar = codigo.shutil.copy2
 
@@ -215,8 +215,8 @@ def test_ensaio_combina_modulos_ja_instalados_com_o_patch(tmp_path, monkeypatch)
     staging = tmp_path / "stage"
     internal.mkdir()
     staging.mkdir()
-    (internal / "antigo.py").write_text("VERSAO = 1", encoding="utf-8")
-    (staging / "novo.py").write_text("VERSAO = 2", encoding="utf-8")
+    (internal / "antigo.py").write_text("VERSAO = 1", encoding="utf-8", newline="\n")
+    (staging / "novo.py").write_text("VERSAO = 2", encoding="utf-8", newline="\n")
     monkeypatch.setattr(codigo, "_internal", lambda: internal)
 
     def ensaio(_cmd, **kwargs):
