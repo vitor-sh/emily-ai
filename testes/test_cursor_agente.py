@@ -8,6 +8,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cursor_agente as c
 
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="tema de cursor do KDE (só Linux)")
+
 
 @pytest.fixture
 def ambiente(monkeypatch, tmp_path):

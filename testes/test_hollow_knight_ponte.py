@@ -260,7 +260,9 @@ def test_gravacao_de_token_restringe_permissao(monkeypatch, tmp_path):
     ponte._gravar_token()
     assert (tmp_path / "runtime/token.txt").read_text() == "segredo"
     assert (tmp_path / "mod/token.txt").read_text() == "segredo"
-    assert (tmp_path / "runtime/token.txt").stat().st_mode & 0o077 == 0
+    import os
+    if os.name == "posix":
+        assert (tmp_path / "runtime/token.txt").stat().st_mode & 0o077 == 0
 
 
 def test_ponte_reutiliza_token_instalado(monkeypatch, tmp_path):

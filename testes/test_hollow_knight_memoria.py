@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import types
 
@@ -82,7 +83,8 @@ def test_memoria_persiste_linha_do_tempo_e_separa_slots(tmp_path):
     assert c1["campanha"]["ultima_area"] == "TOWN"
     assert c2["campanha"]["mortes"] == 0
     assert c2["campanha"]["sessoes"] == 1
-    assert arquivo.stat().st_mode & 0o077 == 0
+    if os.name == "posix":
+        assert arquivo.stat().st_mode & 0o077 == 0
 
 
 def test_evento_reenviado_apos_reconexao_nao_duplica(tmp_path):

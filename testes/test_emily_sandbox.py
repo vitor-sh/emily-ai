@@ -46,6 +46,7 @@ def test_nome_invalido(nome):
         sbx.nome_valido(nome)
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="bwrap só existe no Linux")
 def test_bwrap_deixa_disco_somente_leitura_e_home_vazio(tmp_path):
     argv = sbx.argv_bwrap(tmp_path, tmp_path / "app", ["python3", "x.py"])
     texto = " ".join(argv)
@@ -71,6 +72,7 @@ def test_resposta_concluida_ignora_preambulo_com_turno_ocupado():
     assert sbx.resposta_concluida(base, 0)
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="caixa de areia só existe no Linux")
 def test_dentro_da_caixa_nao_abre_outra(monkeypatch):
     monkeypatch.setenv("EMILY_SANDBOX", "1")
     assert "dentro" in (sbx.disponivel() or "")

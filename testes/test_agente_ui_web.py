@@ -14,6 +14,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="ydotoold usa socket Unix (só Linux)")
 def test_backend_kde_exige_socket_real_do_ydotoold(monkeypatch, tmp_path):
     import desktop_backend
 
