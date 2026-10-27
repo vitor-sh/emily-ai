@@ -280,3 +280,21 @@ def test_rota_do_gateway_so_aceita_o_pc(tmp_path, monkeypatch):
     assert c.post("/android/push/chamado", json={"id": "c" * 32, "tipo": "fim"}, headers=h).status_code == 200
     assert enviados[0]["type"] == "chamado" and enviados[0]["assunto"] == "Posso?"
     assert enviados[1] == {"type": "chamado", "id": "c" * 32, "tipo": "fim"}
+
+
+def test_toast_windows_escapa_texto_e_codifica_comando():
+    import base64
+    cmd = cc._comando_toast_windows("Vitor's <PC>", "liga & atende")
+    assert cmd[0].lower().startswith("powershell") and cmd[-2] == "-EncodedCommand"
+    script = base64.b64decode(cmd[-1]).decode("utf-16-le")
+    assert "Vitor''s &lt;PC&gt;" in script
+    assert "liga &amp; atende" in script
+    assert "ToastNotificationManager" in script
+
+
+def test_notificacao_pc_no_windows_usa_toast(monkeypatch):
+    chamados = []
+    monkeypatch.setattr(cc.os, "name", "nt")
+    monkeypatch.setattr(cc.subprocess, "Popen", lambda cmd, **kw: chamados.append(cmd))
+    cc._notificar_pc_padrao("Oi", "Teste")
+    assert len(chamados) == 1 and chamados[0][-2] == "-EncodedCommand"

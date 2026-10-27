@@ -147,7 +147,40 @@ def interpretar_sim_nao(texto: str) -> str:
 
 # ── Ciclo de um chamado ──────────────────────────────────────────────
 
+def _comando_toast_windows(titulo: str, texto: str) -> list[str]:
+    """Toast nativo do Windows 10/11 via WinRT, sem dependência nova."""
+    import base64
+    from xml.sax.saxutils import escape
+
+    def _ps(s: str) -> str:
+        return "'" + s.replace("'", "''") + "'"
+
+    xml = ("<toast scenario='reminder'><visual><binding template='ToastGeneric'>"
+           f"<text>{escape(titulo[:100])}</text><text>{escape(texto[:300])}</text>"
+           "</binding></visual></toast>")
+    script = (
+        "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]>$null;"
+        "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]>$null;"
+        "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        f"$x.LoadXml({_ps(xml)});"
+        "$t=New-Object Windows.UI.Notifications.ToastNotification $x;"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+        "'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($t)"
+    )
+    cod = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+            "-EncodedCommand", cod]
+
+
 def _notificar_pc_padrao(titulo: str, texto: str) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.Popen(_comando_toast_windows(titulo, texto),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            pass
+        return
     if not shutil.which("notify-send"):
         return
     subprocess.Popen(["notify-send", "-a", "Emily", "-u", "critical", "-i", "dialog-question",
