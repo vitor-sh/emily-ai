@@ -3,6 +3,10 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("dbus")
+
 
 def test_snapshot_pontual_na_rota_do_servico(monkeypatch):
     base = Path(__file__).resolve().parents[1]

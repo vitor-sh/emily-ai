@@ -10,6 +10,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 
 
+
 def carregar():
     spec = importlib.util.spec_from_file_location('publicar_oracle_teste', ROOT/'EmilyAPP2/publicar_oracle.py')
     module = importlib.util.module_from_spec(spec)
@@ -17,6 +18,7 @@ def carregar():
     return module
 
 
+@unittest.skipUnless((ROOT / 'EmilyAPP2' / 'publicar_oracle.py').is_file(), 'EmilyAPP2 fora do checkout')
 class RetencaoApk(unittest.TestCase):
     def publicar(self, base, version, content):
         module = carregar()

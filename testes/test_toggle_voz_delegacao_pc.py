@@ -77,6 +77,7 @@ def test_monitor_de_delegacao_nao_fala_quando_toggle_desligado():
     assert ambiente["_pc_livre_para_aviso_delegacao"]()
 
 
+@__import__("pytest").mark.skipif(not (RAIZ / "EmilyAPP2" / "app" / "build.gradle.kts").is_file(), reason="EmilyAPP2 fora do checkout")
 def test_toggle_so_aparece_nas_configuracoes_do_pc():
     js = (RAIZ / "web" / "app.js").read_text(encoding="utf-8")
     assert "linhaChave('voz_delegacao_rapida'" in js

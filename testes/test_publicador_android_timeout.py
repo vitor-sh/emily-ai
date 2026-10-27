@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import pytest
 
+pytestmark = pytest.mark.skipif(not (Path(__file__).resolve().parents[1] / "EmilyAPP2" / "publicar_oracle.py").is_file(), reason="EmilyAPP2 fora do checkout")
+
 
 def test_publicador_limita_ssh_e_nao_inicia_upload_apos_desconexao(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location('publicador_android_probe', Path(__file__).parents[1]/'EmilyAPP2/publicar_oracle.py')

@@ -5,6 +5,8 @@ import os
 import pytest
 import programacao as p
 
+_SEM_APP2 = pytest.mark.skipif(not (Path(__file__).resolve().parents[1] / "EmilyAPP2").is_dir(), reason="EmilyAPP2 fora do checkout")
+
 PY = 'python' if os.name == 'nt' else 'python3'
 
 
@@ -174,6 +176,7 @@ def test_missing_worker_recovered_after_crash(project):
     assert work.joinpath('sample.py').exists()
 
 
+@_SEM_APP2
 def test_android_schema_matches_pc_contract():
     text=Path('EmilyAPP2/app/src/main/java/com/example/emilyapp/ProgrammingTools.kt').read_text()
     raw=text.split('private const val SCHEMAS = """',1)[1].split('"""',1)[0]

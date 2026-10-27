@@ -89,7 +89,7 @@ class _BridgeFalsa:
 
 def test_rota_local_exige_segredo_e_recusa_proxy(gateway):
     arquivo = gateway.CAMINHO_SEGREDO_NAVEGADOR
-    assert arquivo.is_file() and (arquivo.stat().st_mode & 0o777) == 0o600
+    assert arquivo.is_file() and (sys.platform == "win32" or (arquivo.stat().st_mode & 0o777) == 0o600)
     segredo = arquivo.read_text()
     ponte = _BridgeFalsa()
     gateway._browser_bridge = ponte
