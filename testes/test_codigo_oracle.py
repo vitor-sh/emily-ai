@@ -13,8 +13,8 @@ def git(pasta, *args):
 @pytest.fixture
 def ambiente(tmp_path, monkeypatch):
     pc = tmp_path/'pc'; pc.mkdir()
-    (pc/'a.py').write_text('a = 1\n'); (pc/'b.py').write_text('b = 1\n')
-    (pc/'EmilyAPP2').mkdir(); (pc/'EmilyAPP2/version.properties').write_text('100\n')
+    (pc/'a.py').write_text('a = 1\n', newline='\n'); (pc/'b.py').write_text('b = 1\n', newline='\n')
+    (pc/'EmilyAPP2').mkdir(); (pc/'EmilyAPP2/version.properties').write_text('100\n', newline='\n')
     semente = tmp_path/'semente'; semente.mkdir()
     for nome in ('a.py', 'b.py', 'EmilyAPP2/version.properties'):
         (semente/nome).parent.mkdir(parents=True, exist_ok=True); (semente/nome).write_bytes((pc/nome).read_bytes())
@@ -32,7 +32,7 @@ def ambiente(tmp_path, monkeypatch):
 
 def test_mudanca_so_na_oracle_chega_no_pc(ambiente):
     pc, oracle = ambiente
-    (oracle/'a.py').write_text('a = 2\n'); (oracle/'novo.py').write_text('n = 1\n')
+    (oracle/'a.py').write_text('a = 2\n', newline='\n'); (oracle/'novo.py').write_text('n = 1\n', newline='\n')
     co.registrar('Emily: teste')
     r = co.sincronizar(pc)
     assert r['ok'] and sorted(r['recebidos']) == ['a.py', 'novo.py']
@@ -40,15 +40,15 @@ def test_mudanca_so_na_oracle_chega_no_pc(ambiente):
 
 def test_mudanca_do_pc_vai_pra_oracle(ambiente):
     pc, oracle = ambiente
-    (pc/'b.py').write_text('b = 9\n')
+    (pc/'b.py').write_text('b = 9\n', newline='\n')
     assert co.sincronizar(pc)['enviado']
     co.atualizar()
     assert (oracle/'b.py').read_text() == 'b = 9\n'
 
 def test_dois_lados_no_mesmo_arquivo_e_conflito_sem_gravar(ambiente):
     pc, oracle = ambiente
-    (oracle/'a.py').write_text('a = oracle\n'); (oracle/'b.py').write_text('b = oracle\n'); co.registrar('Emily')
-    (pc/'a.py').write_text('a = pc\n')
+    (oracle/'a.py').write_text('a = oracle\n', newline='\n'); (oracle/'b.py').write_text('b = oracle\n', newline='\n'); co.registrar('Emily')
+    (pc/'a.py').write_text('a = pc\n', newline='\n')
     r = co.sincronizar(pc)
     assert not r['ok'] and r['conflitos'] == ['a.py']
     # Nada gravado: nem o arquivo sem conflito.
@@ -57,8 +57,8 @@ def test_dois_lados_no_mesmo_arquivo_e_conflito_sem_gravar(ambiente):
 
 def test_versao_do_apk_dos_dois_lados_fica_com_a_maior(ambiente):
     pc, oracle = ambiente
-    (oracle/'EmilyAPP2/version.properties').write_text('103\n'); co.registrar('Emily')
-    (pc/'EmilyAPP2/version.properties').write_text('101\n')
+    (oracle/'EmilyAPP2/version.properties').write_text('103\n', newline='\n'); co.registrar('Emily')
+    (pc/'EmilyAPP2/version.properties').write_text('101\n', newline='\n')
     r = co.sincronizar(pc)
     assert r['ok'] and (pc/'EmilyAPP2/version.properties').read_text() == '103\n'
 
