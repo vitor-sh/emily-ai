@@ -10,9 +10,17 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 RAIZ = Path(__file__).resolve().parents[1]
+
+
+def _exige_secao_omniroute():
+    import llm
+    if "omniroute" not in llm.PROVEDORES_CONFIG:
+        pytest.skip("instalação sem a seção omniroute no .env")
 
 # Código que roda na Emily do PC. Testes, benchmarks e backups ficam de fora:
 # eles registram medições antigas e não escolhem modelo nenhum.
@@ -112,6 +120,7 @@ def test_claude_do_kiro_oferece_os_seis_niveis_de_raciocinio():
 def test_seletor_mostra_janela_de_contexto_do_catalogo(monkeypatch):
     import llm
     import limites_modelos
+    _exige_secao_omniroute()
     monkeypatch.setattr(limites_modelos, "catalogo_em_cache", lambda pid: {
         "kr/claude-sonnet-5.5": 1000000, "kr/claude-haiku-4.5": 200000})
     modelos = {m["id"]: m["sobre"] for m in llm._modelos_provedor("omniroute")}
@@ -121,6 +130,7 @@ def test_seletor_mostra_janela_de_contexto_do_catalogo(monkeypatch):
 
 def test_lista_de_modelos_da_secao_vem_do_arquivo_e_nao_do_ambiente(monkeypatch):
     import llm
+    _exige_secao_omniroute()
     # Um reinício por exec herda variáveis velhas; a seção lida do arquivo manda.
     monkeypatch.setenv("EMILY_PROVEDOR_OMNIROUTE_MODELOS", "cx/gpt-6-sol")
     monkeypatch.setenv("EMILY_PROVEDOR_OMNIROUTE_MODELO", "cx/gpt-6-sol")
@@ -129,6 +139,7 @@ def test_lista_de_modelos_da_secao_vem_do_arquivo_e_nao_do_ambiente(monkeypatch)
 
 def test_reinicio_com_ambiente_velho_nao_deixa_o_seletor_vazio():
     import subprocess
+    _exige_secao_omniroute()
     codigo = (
         "import llm;"
         "print(llm.TABELA_ATIVA, llm.ROTAS['conversa'].modelo, len(llm.listar_provedores()))"
