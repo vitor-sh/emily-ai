@@ -4,6 +4,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 
+@pytest.mark.skipif(not (ROOT/'EmilyAPP2/app/src/main/assets/music/index.html').exists(), reason='EmilyAPP2 fora do checkout')
 @pytest.mark.parametrize('width,height',[(320,640),(390,844),(411,855)])
 def test_mobile_local_readonly_controls_and_offline(width,height):
     root=ROOT/'EmilyAPP2/app/src/main/assets/music'
