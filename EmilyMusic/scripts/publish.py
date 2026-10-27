@@ -14,7 +14,7 @@ def source_package(destination):
             base=ROOT/name
             files=base.rglob('*') if base.is_dir() else [base]
             for path in files:
-                if path.is_file():archive.write(path,'EmilyMusic/'+str(path.relative_to(ROOT)))
+                if path.is_file():archive.write(path,'EmilyMusic/'+path.relative_to(ROOT).as_posix())
     with zipfile.ZipFile(destination) as archive:
         assert not any(any(part in n for part in ['local.properties','google-services.json','.keystore','.signing/','library.json']) for n in archive.namelist())
 def main():

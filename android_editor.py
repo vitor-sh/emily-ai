@@ -63,7 +63,7 @@ def android_path(root,name):
     if rel.is_absolute() or any(p.startswith('.') or p=='..' for p in rel.parts):raise ValueError('Arquivo fora do projeto.')
     if name.startswith('web/editor-assets/'):
         rel=Path('app/src/main/assets/editor-images')/rel.name
-    allow=(rel.parts[:7]==('app','src','main','java','com','example','emilyapp') and rel.suffix=='.kt') or (str(rel).startswith('app/src/main/res/drawable/') and rel.suffix in {'.xml','.png','.webp','.jpg','.svg'}) or (str(rel).startswith('app/src/main/assets/editor-images/') and rel.suffix in {'.png','.webp','.jpg','.svg'})
+    allow=(rel.parts[:7]==('app','src','main','java','com','example','emilyapp') and rel.suffix=='.kt') or (rel.as_posix().startswith('app/src/main/res/drawable/') and rel.suffix in {'.xml','.png','.webp','.jpg','.svg'}) or (rel.as_posix().startswith('app/src/main/assets/editor-images/') and rel.suffix in {'.png','.webp','.jpg','.svg'})
     if not allow or rel.name in {'UiEditor.kt','UiEditorVideo.kt'}:raise ValueError('Use código Kotlin da interface ou recursos de imagem; configuração e credenciais são protegidas.')
     p=(Path(root)/rel).resolve()
     if not p.is_relative_to(Path(root).resolve()) or any(q.is_symlink() for q in (Path(root)/rel,*((Path(root)/rel).parents)) if q!=Path(root).parent):raise ValueError('Links externos não permitidos.')
@@ -88,20 +88,20 @@ class Manager:
         self.phone_draft=self.root/'android-editor-phone-draft.json';self.phone_baseline=None
         if self.phone_draft.exists():
             try:
-                data=json.loads(self.phone_draft.read_text());q=(self.root/data['apk']).resolve()
+                data=json.loads(self.phone_draft.read_text(encoding='utf-8'));q=(self.root/data['apk']).resolve()
                 if q.is_relative_to(self.root/'output/android-editor-jobs') and q.is_file() and not q.is_symlink():self.phone_baseline={'apk':q,'serial':data['serial']}
             except (ValueError,KeyError,TypeError):pass
         self.code_draft=self.root/'android-editor-code-draft.json'
         if self.code_draft.exists():
             try:
-                for name,v in json.loads(self.code_draft.read_text()).items():
+                for name,v in json.loads(self.code_draft.read_text(encoding='utf-8')).items():
                     path=android_path(self.project,name)
                     self.code_changes[str(path)]={k:base64.b64decode(v[k],validate=True) if v[k] is not None else None for k in ('original','applied')}
                 self.dirty=bool(self.code_changes)
             except (ValueError,KeyError,TypeError):self.code_changes.clear()
     def persist_code(self):
         if not self.code_changes:self.code_draft.unlink(missing_ok=True);return
-        data={str(Path(p).relative_to(self.project)):{k:base64.b64encode(v[k]).decode() if v[k] is not None else None for k in ('original','applied')} for p,v in self.code_changes.items()}
+        data={Path(p).relative_to(self.project).as_posix():{k:base64.b64encode(v[k]).decode() if v[k] is not None else None for k in ('original','applied')} for p,v in self.code_changes.items()}
         atomic(self.code_draft,json.dumps(data));os.chmod(self.code_draft,0o600)
     def clear_phone_baseline(self):
         if self.phone_baseline:self.phone_baseline['apk'].unlink(missing_ok=True)
@@ -112,7 +112,7 @@ class Manager:
         if not line:raise ValueError('Não consegui preservar a versão do celular antes da prévia de código.')
         path=self.root/'output/android-editor-jobs'/('phone-baseline-'+uuid.uuid4().hex+'.apk');path.parent.mkdir(parents=True,exist_ok=True)
         self.adb_run('pull',line.removeprefix('package:'),str(path),timeout=120);os.chmod(path,0o600)
-        self.phone_baseline={'apk':path,'serial':self.serial};atomic(self.phone_draft,json.dumps({'apk':str(path.relative_to(self.root)),'serial':self.serial}))
+        self.phone_baseline={'apk':path,'serial':self.serial};atomic(self.phone_draft,json.dumps({'apk':path.relative_to(self.root).as_posix(),'serial':self.serial}))
     def restore_phone_baseline(self):
         if not self.phone_baseline:return
         serial=self.phone_baseline['serial']
@@ -137,10 +137,10 @@ class Manager:
         if r.returncode:raise ValueError('Falha na conexão USB ou operação ADB: '+r.stderr.decode(errors='replace')[-400:])
         return r.stdout
     def load(self):
-        doc=validate_document(json.loads(self.saved.read_text()));catalog=json.loads((self.assets/'editor-catalog.json').read_text());draft=None
+        doc=validate_document(json.loads(self.saved.read_text(encoding='utf-8')));catalog=json.loads((self.assets/'editor-catalog.json').read_text(encoding='utf-8'));draft=None
         if self.draft.exists():
             try:
-                d=json.loads(self.draft.read_text());validate_document(d['document']);draft=d
+                d=json.loads(self.draft.read_text(encoding='utf-8'));validate_document(d['document']);draft=d
             except (ValueError,KeyError,TypeError):pass
         return {'ok':True,'document':doc,'revision':revision(doc),'catalog':catalog,'draft':draft,'devices':self.devices(),'job':self.job,'pending_code':bool(self.code_changes)}
     def connect(self,serial):
@@ -160,7 +160,7 @@ class Manager:
         remote='/data/local/tmp/emily-editor-'+uuid.uuid4().hex+'.json'
         fd,tmp=tempfile.mkstemp(prefix='emily-android-preview-',suffix='.json')
         try:
-            with os.fdopen(fd,'w') as f:json.dump({**doc,'_editor_revision':revision(doc)} if filename=='editor-preview.json' else doc,f,ensure_ascii=False)
+            with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump({**doc,'_editor_revision':revision(doc)} if filename=='editor-preview.json' else doc,f,ensure_ascii=False)
             self.adb_run('push',tmp,remote)
             self.adb_run('shell','run-as',PACKAGE,'cp',remote,'files/.editor-preview.tmp')
             self.adb_run('shell','run-as',PACKAGE,'mv','files/.editor-preview.tmp','files/'+filename)
@@ -243,7 +243,7 @@ class Manager:
         else:raise ValueError('Entrada inválida.')
         self.adb_run('shell','input',*args);return {'ok':True}
     def autosave(self,doc,rev):
-        doc=validate_document(doc);self.dirty=revision(doc)!=revision(validate_document(json.loads(self.saved.read_text()))) or bool(self.code_changes);atomic(self.draft,json.dumps({'document':doc,'revision':rev,'time':time.time()},ensure_ascii=False));return {'ok':True}
+        doc=validate_document(doc);self.dirty=revision(doc)!=revision(validate_document(json.loads(self.saved.read_text(encoding='utf-8')))) or bool(self.code_changes);atomic(self.draft,json.dumps({'document':doc,'revision':rev,'time':time.time()},ensure_ascii=False));return {'ok':True}
     def finish(self,discard=False):
         self.record_code()
         if self.job and self.job.get('running'):raise ValueError('Aguarde a compilação/publicação antes de fechar.')
@@ -327,7 +327,7 @@ class Manager:
             except (ValueError,json.JSONDecodeError):location={}
         with self.lock:
             if self.job and self.job.get('running'):raise ValueError('Uma publicação já está em andamento.')
-            if rev!=revision(validate_document(json.loads(self.saved.read_text()))):raise ValueError('Layout alterado por outra janela; recarregue antes de salvar.')
+            if rev!=revision(validate_document(json.loads(self.saved.read_text(encoding='utf-8')))):raise ValueError('Layout alterado por outra janela; recarregue antes de salvar.')
             self.autosave(doc,rev)
             if publish:atomic(self.saved,json.dumps(doc,ensure_ascii=False,indent=2));self.autosave(doc,revision(doc))
             self.job={'id':uuid.uuid4().hex,'running':True,'status':'Compilando o app Android…','ok':None,'error':None,'revision':revision(doc) if publish else rev,'document':doc,'publish':publish,'location':location or {}}
@@ -355,7 +355,7 @@ class Manager:
                 if location.get('route') in {'home','settings','music','cloud'}:self.push_preview({'id':uuid.uuid4().hex,'route':location['route'],'section':location.get('section','')},'editor-command.json')
                 self.wait_preview(self.job['document'],location=location)
                 self.start_stream()
-            self.job.update(ok=True,status='APK publicado na Oracle e pronto para atualizar.' if publish else 'Prévia recompilada e atualizada.',version=int((self.project/'version.properties').read_text()))
+            self.job.update(ok=True,status='APK publicado na Oracle e pronto para atualizar.' if publish else 'Prévia recompilada e atualizada.',version=int((self.project/'version.properties').read_text(encoding='utf-8')))
             if publish:self.draft.unlink(missing_ok=True);self.code_changes.clear();self.persist_code();self.clear_phone_baseline();self.dirty=False
         except Exception as exc:
             self.dirty=True;self.job.update(ok=False,error=('O APK foi publicado, mas a prévia USB falhou: ' if self.job.get('published') else '')+str(exc),status='Não foi possível concluir todas as etapas.')
@@ -427,7 +427,7 @@ class API:
                 if not m.preview:raise ValueError('Conecte o celular antes de pedir mudanças; a tarefa só termina após aplicar na prévia.')
                 if m.assistant and (m.assistant.state().get('job') or {}).get('running'):raise ValueError('Aguarde a tarefa atual.')
                 document=validate_document(p['document'])
-                if p['revision']!=revision(validate_document(json.loads(m.saved.read_text()))):raise ValueError('Layout alterado; recarregue antes de pedir mudanças.')
+                if p['revision']!=revision(validate_document(json.loads(m.saved.read_text(encoding='utf-8')))):raise ValueError('Layout alterado; recarregue antes de pedir mudanças.')
                 m.ai_document=document;m.ai_revision=p['revision']
                 try:m.ai_location=json.loads(m.adb_run('exec-out','run-as',PACKAGE,'cat','files/editor-tree.json',timeout=3))
                 except (ValueError,json.JSONDecodeError):m.ai_location={}
@@ -441,7 +441,7 @@ class API:
                 if not m.assistant or not m.code_changes:raise ValueError('Não há alteração de código pendente para desfazer.')
                 if m.job and m.job.get('running'):raise ValueError('Aguarde a compilação antes de desfazer.')
                 validate_document(p['document'])
-                if p['revision']!=revision(validate_document(json.loads(m.saved.read_text()))):raise ValueError('Layout alterado; recarregue antes de desfazer.')
+                if p['revision']!=revision(validate_document(json.loads(m.saved.read_text(encoding='utf-8')))):raise ValueError('Layout alterado; recarregue antes de desfazer.')
                 r=m.assistant.undo(p['id'])
                 if not r.get('ok'):return r
                 for path in list(m.code_changes):

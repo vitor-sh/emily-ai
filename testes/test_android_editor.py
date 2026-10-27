@@ -36,9 +36,9 @@ def test_preview_build_does_not_change_apk_defaults(tmp_path,monkeypatch):
     m=project(tmp_path);doc=blank();doc['elements']['Text:1']={'label':'Só prévia'}
     monkeypatch.setattr('threading.Thread',lambda *a,**kw:SimpleNamespace(start=lambda:None))
     r=m.build(doc,revision(blank()),publish=False)
-    assert json.loads(m.saved.read_text())==blank()
+    assert json.loads(m.saved.read_text(encoding='utf-8'))==blank()
     assert r['job']['revision']==revision(blank())
-    assert json.loads(m.draft.read_text())['document']==doc
+    assert json.loads(m.draft.read_text(encoding='utf-8'))['document']==doc
     with pytest.raises(ValueError):m.build(doc,revision(blank()),publish=False)
 
 
@@ -54,7 +54,7 @@ def test_failed_build_keeps_recoverable_draft(tmp_path,monkeypatch):
     monkeypatch.setattr('subprocess.run',lambda *a,**kw:SimpleNamespace(returncode=1))
     m._build(True)
     assert not m.job['running'] and m.job['ok'] is False
-    assert m.draft.exists() and json.loads(m.draft.read_text())['document']==doc
+    assert m.draft.exists() and json.loads(m.draft.read_text(encoding='utf-8'))['document']==doc
 
 
 def test_discard_restores_code_and_refuses_external_changes(tmp_path):
@@ -67,14 +67,14 @@ def test_discard_restores_code_and_refuses_external_changes(tmp_path):
 
 
 def test_instrumentation_preserves_positional_modifier_and_literal_text(tmp_path):
-    p=tmp_path/'Screen.kt';p.write_text('''package com.example.emilyapp
+    p=tmp_path/'Screen.kt';p.write_bytes('''package com.example.emilyapp
 @Composable fun Screen() {
  Spacer(Modifier.height(5.dp))
  Text(text = "Nome", /* comentário */ color = Color.White)
  Text("Outro", Modifier.padding(4.dp))
  Column(Modifier.fillMaxSize()) { Text("Filho") }
-}''')
-    catalog=instrument(p,tmp_path/'backup.kt');text=p.read_text()
+}'''.encode('utf-8'))
+    catalog=instrument(p,tmp_path/'backup.kt');text=p.read_text(encoding='utf-8')
     assert len(catalog)==5
     assert 'Spacer(UiEditor.mod(' in text
     assert 'UiEditor.text("Screen:Text:0001", "Nome")' in text
@@ -104,8 +104,8 @@ def test_ai_applies_layout_before_finishing_and_preserves_draft(tmp_path,monkeyp
     monkeypatch.setattr(m,'wait_preview',lambda doc:seen.append(('confirmed',doc.copy())))
     result=m.apply_ai_result({'files':[],'layout':{'label':'Novo'},'message':'Pronto'})
     assert result['preview_applied'] and result['document']['elements']['Text:1']['label']=='Novo'
-    assert seen[-1][0]=='confirmed' and json.loads(m.draft.read_text())['document']==result['document']
-    assert json.loads(m.saved.read_text())==blank()
+    assert seen[-1][0]=='confirmed' and json.loads(m.draft.read_text(encoding='utf-8'))['document']==result['document']
+    assert json.loads(m.saved.read_text(encoding='utf-8'))==blank()
 
 
 def test_ai_code_build_failure_keeps_committed_changes_undoable(tmp_path,monkeypatch):

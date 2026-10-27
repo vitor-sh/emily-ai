@@ -61,7 +61,7 @@ def configuration():
     return (''.join(sections)+''.join(k+'='+json.dumps(v, ensure_ascii=False)+'\n' for k, v in sorted(selected.items()))).encode()
 
 def snapshot():
-    items = [(str(p.relative_to(ROOT)), p.read_bytes()) for p in sources()]
+    items = [(p.relative_to(ROOT).as_posix(), p.read_bytes()) for p in sources()]
     items.append(('providers.env', configuration()))
     # Configuração editável deve acompanhar o código, sem transportar estado de DMs.
     items.append(('discord.json', (Path.home()/'.emily_discord.json').read_bytes()))

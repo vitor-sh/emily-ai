@@ -1,8 +1,11 @@
 """Sincronia PC <-> Oracle com repositórios git locais (sem rede)."""
+import shutil
 import subprocess
 from pathlib import Path
 import pytest
 import codigo_oracle as co
+
+pytestmark = pytest.mark.skipif(shutil.which('git') is None, reason='git não instalado neste ambiente')
 
 def git(pasta, *args):
     return subprocess.run(['git', '-C', str(pasta), *co.AUTOR, *args], check=True, capture_output=True).stdout.decode().strip()

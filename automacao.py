@@ -4101,7 +4101,7 @@ def _resolver_arquivo_estrito(nome_arquivo: str, pasta_hint: str = "",
     texto = (nome_arquivo or "").strip()
     if not texto:
         return None, "Faltou o nome do arquivo."
-    if "/" in texto or texto.startswith("~"):
+    if "/" in texto or "\\" in texto or texto.startswith("~") or Path(texto).is_absolute():
         p = Path(texto).expanduser()
         if p.exists():
             return p, ""

@@ -127,6 +127,16 @@ def _garantir() -> None:
         """)
 
 
+class ConexaoFechavel(sqlite3.Connection):
+    """Faz commit/rollback e FECHA ao sair do with (no Windows, conexão aberta trava o arquivo)."""
+
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def _conexao() -> sqlite3.Connection:
     if threading.get_ident() != _MIGRACAO_DONO:
         limite = time.monotonic() + 120
@@ -135,7 +145,7 @@ def _conexao() -> sqlite3.Connection:
                 raise RuntimeError("A migração da Emily Cloud ainda não terminou.")
             time.sleep(.1)
     BASE.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB, timeout=30)
+    con = sqlite3.connect(DB, timeout=30, factory=ConexaoFechavel)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     return con

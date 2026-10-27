@@ -40,7 +40,7 @@ def arguments(m,start):
     raise ValueError('Parênteses incompletos')
 
 def instrument(path,backup):
-    s=path.read_text();m=mask(s);edits=[];catalog=[];counts={}
+    s=path.read_bytes().decode('utf-8');m=mask(s);edits=[];catalog=[];counts={}
     for hit in re.finditer(r'(?<![\w.])('+ '|'.join(sorted(KINDS))+r')\s*\(',m):
         if re.search(r'\bfun\s*$',m[max(0,hit.start()-15):hit.start()]):continue
         kind=hit.group(1);parts,end=arguments(m,hit.end());args={};position=[]
@@ -84,7 +84,7 @@ def instrument(path,backup):
         backup.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(path,backup)
         # Apply nested argument patches in descending order; zero-length inserts ordered explicitly.
         for a,b,v in sorted(edits,key=lambda t:(t[0],t[1]),reverse=True):s=s[:a]+v+s[b:]
-        path.write_text(s)
+        path.write_bytes(s.encode('utf-8'))
     return catalog
 
 if __name__=='__main__':
@@ -93,5 +93,5 @@ if __name__=='__main__':
     for name in names:
         p=src/(name+'.kt');catalog+=instrument(p,root/'output/android-editor-2026-10-07/backups'/p.relative_to(root))
     assets=root/'EmilyAPP2/app/src/main/assets';assets.mkdir(exist_ok=True)
-    (assets/'editor-catalog.json').write_text(json.dumps(catalog,ensure_ascii=False,indent=2))
+    (assets/'editor-catalog.json').write_bytes(json.dumps(catalog,ensure_ascii=False,indent=2).encode('utf-8'))
     print('Elementos instrumentados:',len(catalog))

@@ -74,7 +74,7 @@ def test_publisher_does_not_bundle_private_or_user_state():
     source = Path(__file__).resolve().parents[1]/'emily-runtime-cloud/publicar.py'
     spec = importlib.util.spec_from_file_location('runtime_publish', source)
     module = importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    names = [str(p.relative_to(module.ROOT)) for p in module.sources()]
+    names = [p.relative_to(module.ROOT).as_posix() for p in module.sources()]
     assert 'cloud_runtime_server.py' in names
     assert 'memoria_unificada/journal.py' in names
     assert 'assets/audio/silero_vad.onnx' in names

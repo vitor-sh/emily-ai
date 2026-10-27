@@ -8,7 +8,7 @@ from editor_assistant import Transaction, Assistant, path_in_project, validate_s
 
 
 def make(tmp_path):
-    root=tmp_path/'source';root.mkdir();(root/'sample.py').write_text('value = 1\n');runtime=tmp_path/'runtime';runtime.mkdir();(runtime/'sample.py').write_text('value = 1\n')
+    root=tmp_path/'source';root.mkdir();(root/'sample.py').write_bytes(b'value = 1\n');runtime=tmp_path/'runtime';runtime.mkdir();(runtime/'sample.py').write_bytes(b'value = 1\n')
     return root,runtime,Transaction(root,{'key':'id:button'},[runtime],tmp_path/'backup')
 
 

@@ -31,10 +31,12 @@ jobs:
       - name: Importa todos os modulos
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 15
         run: python checagem_windows.py --json checagem.json *>&1 | Tee-Object checagem.log
       - name: Testes
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 25
         run: |
           python -m pytest testes -q -p no:cacheprovider -rfE --timeout=120 --junitxml=pytest.xml *>&1 | Tee-Object pytest.log
           exit 0

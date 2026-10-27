@@ -94,7 +94,8 @@ def planejar(destino: str) -> dict:
 
 def _copiar_banco(destino: Path) -> None:
     destino.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(core.DB, timeout=30) as origem, sqlite3.connect(destino, timeout=30) as copia:
+    with sqlite3.connect(core.DB, timeout=30, factory=core.ConexaoFechavel) as origem, \
+            sqlite3.connect(destino, timeout=30, factory=core.ConexaoFechavel) as copia:
         origem.backup(copia)
         resultado = copia.execute("PRAGMA integrity_check").fetchone()
         if not resultado or resultado[0] != "ok":
@@ -110,7 +111,7 @@ def _copiar_pasta(origem: Path, destino: Path) -> None:
 
 def _validar_objetos(base: Path) -> tuple[int, int]:
     banco = base / "cloud.db"
-    with sqlite3.connect(banco) as con:
+    with sqlite3.connect(banco, factory=core.ConexaoFechavel) as con:
         hashes = [r[0] for r in con.execute(
             "SELECT DISTINCT hash FROM items WHERE hash<>'' UNION SELECT DISTINCT hash FROM versions WHERE hash<>''")]
     total = 0

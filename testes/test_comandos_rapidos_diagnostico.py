@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import types
 from pathlib import Path
 
@@ -59,7 +60,8 @@ def test_rotating_private_metadata_captures_failure_without_content(tmp_path,mon
         text=path.read_text();rows=[json.loads(r) for r in text.splitlines()]
         assert len(rows)==2 and rows[0]['ok'] is False
         assert rows[0]['trace']==rows[1]['trace'] and rows[0]['trace']
-        assert 'segredo' not in text and path.stat().st_mode & 0o777==0o600
+        assert 'segredo' not in text
+        if os.name == 'posix': assert path.stat().st_mode & 0o777==0o600
         handler=diag._logger.handlers[0];handler.maxBytes=100
         for i in range(10): turn()
         assert len(list(tmp_path.glob('performance.jsonl*')))<=3

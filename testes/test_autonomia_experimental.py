@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+
+import pytest
 from pathlib import Path
 
 
@@ -124,6 +126,8 @@ def test_terminal_bloqueado_continua_bloqueado_com_autorizacao_direta():
     assert "bloqueado" in texto.lower()
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'),
+                    reason='no Windows, desligar/reiniciar pelo terminal é bloqueado de propósito')
 def test_desligamento_exige_autorizacao_da_acao(monkeypatch):
     import terminal
 

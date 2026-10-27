@@ -1,5 +1,6 @@
 """Aviso do agendamento: quem fala (PC em uso ou celular) e o que é dito."""
 import json
+import os
 from datetime import datetime, timedelta
 
 import pytest
@@ -73,7 +74,8 @@ def test_token_do_celular_e_gravado_privado(pasta):
     assert aviso.ler_token() == ""
     aviso.salvar_token("t" * 40)
     assert aviso.ler_token() == "t" * 40
-    assert ((pasta / aviso.ARQ_TOKEN).stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":
+        assert ((pasta / aviso.ARQ_TOKEN).stat().st_mode & 0o777) == 0o600
     for ruim in ("curto", "com espaco " + "x" * 30, "", None):
         with pytest.raises(Exception):
             aviso.salvar_token(ruim)
