@@ -50,6 +50,9 @@ def test_teclas_liberadas_mesmo_apos_timeout(monkeypatch):
 
 
 def test_preferencia_visual_persistida_separada_do_chat(monkeypatch,tmp_path):
+    import llm
+    if 'omniroute' not in llm.PROVEDORES_CONFIG:
+        pytest.skip('instalação sem a seção omniroute no .env')
     monkeypatch.setattr(preferencias,'ARQUIVO',tmp_path/'prefs.json')
     preferencias.recarregar()
     monkeypatch.setattr(config.llm,'listar_provedores',lambda: [{'id':'teste','modelos':[{'id':'outro'}]}])
