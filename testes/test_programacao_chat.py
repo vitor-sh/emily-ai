@@ -1,18 +1,21 @@
 import json
 import time
 from pathlib import Path
+import os
 import pytest
 import programacao as p
+
+PY = 'python' if os.name == 'nt' else 'python3'
 
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     source=tmp_path/'source';source.mkdir()
-    (source/'sample.py').write_text('value = 1\n')
+    (source/'sample.py').write_text('value = 1\n', newline='\n')
     (source/'tests').mkdir()
-    (source/'tests/test_sample.py').write_text('import unittest\nfrom sample import value\nclass Check(unittest.TestCase):\n def test_value(self): self.assertEqual(value, 2)\n')
-    (source/'.env').write_text('PRIVATE_TOKEN=not-copied')
-    (source/'memoria.json').write_text('{"private":true}')
+    (source/'tests/test_sample.py').write_text('import unittest\nfrom sample import value\nclass Check(unittest.TestCase):\n def test_value(self): self.assertEqual(value, 2)\n', newline='\n')
+    (source/'.env').write_text('PRIVATE_TOKEN=not-copied', newline='\n')
+    (source/'memoria.json').write_text('{"private":true}', newline='\n')
     monkeypatch.setattr(p,'STORE',tmp_path/'sessions')
     monkeypatch.setattr(p,'root_source',lambda:source)
     return source
@@ -28,7 +31,7 @@ def session(project):
 def call(op,sid,**args): return p.execute(op,dict(sessao=sid,**args))
 
 
-def run(sid,command='python3 -m unittest discover -s tests -v',purpose='teste'):
+def run(sid,command=PY+' -m unittest discover -s tests -v',purpose='teste'):
     result=call('executar',sid,comando=command,finalidade=purpose)
     assert result['ok'],result
     for _ in range(100):
@@ -45,7 +48,7 @@ def edit(sid,to='value = 2'):
 
 def test_actual_worker_test_apply_targets_undo(project):
     runtime=project/'dist/Emily/_internal';(runtime/'web').mkdir(parents=True)
-    (runtime/'web/index.html').write_text('hello');(runtime/'sample.py').write_text('value = 7\n')
+    (runtime/'web/index.html').write_text('hello');(runtime/'sample.py').write_text('value = 7\n', newline='\n')
     sid,work=session(project);edit(sid)
     assert project.joinpath('sample.py').read_text()=='value = 1\n'
     result=run(sid);assert result['estado']=='concluido' and 'OK' in result['saida']
@@ -78,25 +81,25 @@ def test_stale_tests_and_failed_tests_reject_apply(project):
 
 def test_source_conflict_and_undo_conflict(project):
     sid,work=session(project);edit(sid);run(sid)
-    project.joinpath('sample.py').write_text('value = 99\n')
+    project.joinpath('sample.py').write_text('value = 99\n', newline='\n')
     assert not call('aplicar',sid)['ok']
     assert project.joinpath('sample.py').read_text()=='value = 99\n'
     project.joinpath('sample.py').write_text('value = 1\n');assert call('aplicar',sid)['ok']
-    project.joinpath('sample.py').write_text('value = 100\n')
+    project.joinpath('sample.py').write_text('value = 100\n', newline='\n')
     assert not call('desfazer',sid)['ok']
     assert project.joinpath('sample.py').read_text()=='value = 100\n'
 
 
 def test_bad_syntax_not_applied_even_with_success_command(project):
     sid,work=session(project);edit(sid,'def invalid(')
-    assert run(sid,'python3 -c "print(123)"')['estado']=='concluido'
+    assert run(sid,PY+' -c "print(123)"')['estado']=='concluido'
     assert not call('aplicar',sid)['ok']
     assert project.joinpath('sample.py').read_text()=='value = 1\n'
 
 
 def test_process_survives_interface_and_duplicate_start(project):
     sid,work=session(project)
-    command='python3 -c "import time; time.sleep(1); print(42)"'
+    command=PY+' -c "import time; time.sleep(1); print(42)"'
     args=dict(sessao=sid,comando=command,finalidade='teste')
     a=p.execute('executar',args);b=p.execute('executar',args)
     assert a['trabalho']==b['trabalho']
@@ -109,7 +112,7 @@ def test_process_survives_interface_and_duplicate_start(project):
 
 def test_cancel_process_and_prevent_apply_while_preview_running(project):
     sid,work=session(project);edit(sid);run(sid)
-    job=call('executar',sid,comando='python3 -c "import time; time.sleep(60)"',finalidade='previa')
+    job=call('executar',sid,comando=PY+' -c "import time; time.sleep(60)"',finalidade='previa')
     assert not call('aplicar',sid)['ok']
     assert call('cancelar',sid,trabalho=job['trabalho'])['ok']
     result=call('status',sid,trabalho=job['trabalho'],aguardar_segundos=3)
@@ -129,7 +132,7 @@ def test_read_search_diff_progress(project):
 def test_worker_isolated_data_and_env(project,monkeypatch):
     monkeypatch.setenv('EXAMPLE_API_KEY','private-not-test')
     sid,work=session(project)
-    result=run(sid,'python3 -c "import os; from pathlib import Path; assert not os.getenv(\'EXAMPLE_API_KEY\'); assert Path(os.environ[\'EMILY_DATA_DIR\']).name == \'dados-teste\'; print(\'isolated\')"')
+    result=run(sid,PY+' -c "import os; from pathlib import Path; assert not os.getenv(\'EXAMPLE_API_KEY\'); assert Path(os.environ[\'EMILY_DATA_DIR\']).name == \'dados-teste\'; print(\'isolated\')"')
     assert result['estado']=='concluido' and 'isolated' in result['saida']
 
 
@@ -193,12 +196,12 @@ def test_restart_metadata_survives_result_preview_truncation():
 
 
 def test_refresh_three_versions_preserves_changes_and_requires_new_tests(project):
-    (project/'sample.py').write_text('value = 1\nother = 1\n')
+    (project/'sample.py').write_text('value = 1\nother = 1\n', newline='\n')
     sid,work=session(project)
     edit(sid)
     assert run(sid)['estado']=='concluido'
     previous=call('diff',sid)['revisao']
-    (project/'sample.py').write_text('value = 1\nother = 9\n')
+    (project/'sample.py').write_text('value = 1\nother = 9\n', newline='\n')
     result=call('atualizar',sid)
     assert result['ok'] and result['conflitos']==[]
     assert (work/'sample.py').read_text()=='value = 2\nother = 9\n'
@@ -212,13 +215,13 @@ def test_refresh_three_versions_preserves_changes_and_requires_new_tests(project
 
 def test_overlapping_conflict_preserved_and_resolution_checks_both_versions(project):
     sid,work=session(project);edit(sid)
-    (project/'sample.py').write_text('value = 99\n')
+    (project/'sample.py').write_text('value = 99\n', newline='\n')
     result=call('atualizar',sid)
     assert result['ok'] and result['conflitos'][0]['arquivo']=='sample.py'
     assert (work/'sample.py').read_text()=='value = 2\n'
     comparison=call('comparar',sid,arquivo='sample.py')['arquivos'][0]
     assert comparison['base']=='value = 1\n' and comparison['conflito']
-    (work/'sample.py').write_text('value = 3\n')
+    (work/'sample.py').write_text('value = 3\n', newline='\n')
     args={k:comparison[k] for k in ('sha_original','sha_copia')}
     assert not call('resolver',sid,arquivo='sample.py',escolha='manter_copia',**args)['ok']
     comparison=call('comparar',sid,arquivo='sample.py')['arquivos'][0]
@@ -234,7 +237,7 @@ def test_overlapping_conflict_preserved_and_resolution_checks_both_versions(proj
 def test_refresh_creation_deletion_and_binary_conflict(project):
     (project/'assets').mkdir();(project/'assets/logo.png').write_bytes(b'\x89PNG\xffbase')
     sid,work=session(project)
-    (project/'added.py').write_text('added = True\n')
+    (project/'added.py').write_text('added = True\n', newline='\n')
     (project/'sample.py').unlink()
     (project/'assets/logo.png').write_bytes(b'\x89PNG\xffremote')
     (work/'assets/logo.png').write_bytes(b'\x89PNG\xffours')
@@ -249,9 +252,9 @@ def test_preview_capture_is_local_and_original_does_not_change(project):
     import urllib.request
     (project/'web').mkdir()
     html='<html><body><h1>Prévia da cópia</h1><button onclick="this.textContent=\'ok\'">Teste</button><script>window.pywebview={api:{}};function irPara(screen){document.querySelector("h1").textContent=screen;}</script></body></html>'
-    (project/'web/index.html').write_text(html)
+    (project/'web/index.html').write_text(html, newline='\n')
     sid,work=session(project)
-    (work/'web/index.html').write_text(html.replace('Prévia da cópia','Minha alteração'))
+    (work/'web/index.html').write_text(html.replace('Prévia da cópia','Minha alteração'), newline='\n')
     result=call('previa',sid,operacao='abrir');assert result['ok'],result
     try:
         assert 'Minha alteração' in urllib.request.urlopen(result['url']).read().decode()
@@ -275,7 +278,7 @@ def test_motor_reruns_same_test_command_after_fixing_copy(project):
     sid,work=session(project)
     catalog=[schema for schema in f.esquemas() if schema['function']['name'] in {'programacao_executar','programacao_editar'}]
     runner=motor.Motor(catalogo=catalog,contexto_execucao={'pedido_explicito':True,'dono_confirmado':True})
-    args={'sessao':sid,'comando':'python3 -m unittest discover -s tests -v','finalidade':'teste'}
+    args={'sessao':sid,'comando':PY+' -m unittest discover -s tests -v','finalidade':'teste'}
     def attempt(ident):
         return runner.executar([llm.ChamadaFerramenta(id=ident,nome='programacao_executar',argumentos=json.dumps(args))])[0]
     first=attempt('first');assert first.resultado.ok
@@ -303,7 +306,7 @@ def test_binary_changes_never_use_text_merge_even_when_valid_utf8(project):
 
 def test_worker_prepara_jsdom_sem_node_path_manual(project):
     (project/'testes').mkdir()
-    (project/'testes/test_waiting_indicator.js').write_text("const {JSDOM}=require('jsdom'); const d=new JSDOM('<p>Teste</p>'); if(d.window.document.querySelector('p').textContent !== 'Teste') process.exit(1); console.log('DOM verificado');")
+    (project/'testes/test_waiting_indicator.js').write_text("const {JSDOM}=require('jsdom'); const d=new JSDOM('<p>Teste</p>'); if(d.window.document.querySelector('p').textContent !== 'Teste') process.exit(1); console.log('DOM verificado');", newline='\n')
     sid,work=session(project)
     job=call('executar',sid,comando='node testes/test_waiting_indicator.js',finalidade='teste')
     deadline=time.monotonic()+150
@@ -325,7 +328,7 @@ def test_worker_diagnostica_dependencia_sem_inventar_falta_de_autorizacao(projec
 
 
 def test_testes_recebem_endereco_da_previa_ativa(project):
-    (project/'web').mkdir();(project/'web/index.html').write_text('<p>Prévia de teste</p>')
+    (project/'web').mkdir();(project/'web/index.html').write_text('<p>Prévia de teste</p>', newline='\n')
     sid,work=session(project)
     preview=call('previa',sid,operacao='abrir')
     assert preview['ok'],preview
@@ -341,7 +344,7 @@ def test_testes_recebem_endereco_da_previa_ativa(project):
 
 def test_retomada_reutiliza_teste_aprovado_e_invalida_apos_editar(project):
     sid,work=session(project);edit(sid)
-    command='python3 -c "from sample import value; assert value == 2"'
+    command=PY+' -c "from sample import value; assert value == 2"'
     first=run(sid,command)
     summary=call('status',sid)
     assert summary['testes_aprovados'][0]['trabalho']==first['trabalho']
@@ -374,7 +377,7 @@ def test_conferencia_visual_persistida_reutiliza_analise_sem_chamar_modelo(proje
 
 
 def test_active_preview_is_available_to_commands_and_environment(project):
-    (project/'web').mkdir();(project/'web/index.html').write_text('preview-test')
+    (project/'web').mkdir();(project/'web/index.html').write_text('preview-test', newline='\n')
     sid,work=session(project)
     preview=call('previa',sid,operacao='abrir')
     assert preview['ok'],preview
@@ -382,7 +385,7 @@ def test_active_preview_is_available_to_commands_and_environment(project):
         env=call('ambiente',sid)
         assert env['ok'] and env['pasta']==str(work) and env['python']['pacotes']['pytest']
         assert env['previa']['url']==preview['url']
-        result=run(sid,'python3 -c "import os,urllib.request; print(urllib.request.urlopen(os.environ[\'EMILY_PREVIEW_URL\']).read().decode())"',purpose='comando')
+        result=run(sid,PY+' -c "import os,urllib.request; print(urllib.request.urlopen(os.environ[\'EMILY_PREVIEW_URL\']).read().decode())"',purpose='comando')
         assert result['estado']=='concluido' and 'preview-test' in result['saida']
         assert result['ambiente']['previa_url']==preview['url']
         assert result['fase']=='encerrado'
