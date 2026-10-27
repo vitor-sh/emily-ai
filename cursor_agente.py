@@ -121,16 +121,22 @@ def instalar_tema() -> None:
 
 class CursorAgente:
     def __init__(self, habilitado: bool = False):
-        self.habilitado = habilitado and "KDE" in os.getenv("XDG_CURRENT_DESKTOP", "").upper()
+        self._windows = _no_windows()
+        self.habilitado = habilitado and (self._windows or "KDE" in os.getenv("XDG_CURRENT_DESKTOP", "").upper())
         self._mutex = threading.RLock()
         self._lock_file = None
-        self._base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "emily"
+        if self._windows:
+            self._base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Emily" / "estado"
+        else:
+            self._base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "emily"
         if self.habilitado:
             atexit.register(self.restaurar)
 
     def ativar(self) -> None:
         if not self.habilitado:
             return
+        if self._windows:
+            return self._ativar_windows()
         with self._mutex:
             if self._lock_file:
                 return
@@ -181,6 +187,8 @@ class CursorAgente:
         marker.unlink()
 
     def restaurar(self) -> None:
+        if self._windows:
+            return self._restaurar_windows()
         with self._mutex:
             if self._lock_file is None:
                 return
@@ -191,3 +199,80 @@ class CursorAgente:
             finally:
                 self._lock_file.close()
                 self._lock_file = None
+
+    # Windows: SetSystemCursor troca só a sessão atual e não grava no registro.
+    # SPI_SETCURSORS recarrega o esquema salvo do usuário, então restaurar é
+    # seguro mesmo se a Emily morrer: no pior caso o próximo logon já volta.
+    def _ativar_windows(self) -> None:
+        with self._mutex:
+            if self._lock_file:
+                return
+            try:
+                self._base.mkdir(parents=True, exist_ok=True)
+                caminho = self._base / "emily_cursor.cur"
+                caminho.write_bytes(gerar_cur_windows())
+                api = _user32()
+                for ocr in _OCR_TROCADOS:
+                    hcur = api.LoadCursorFromFileW(str(caminho))
+                    if not hcur or not api.SetSystemCursor(hcur, ocr):
+                        raise OSError(f"SetSystemCursor falhou para {ocr}")
+                self._lock_file = True
+            except Exception as exc:
+                print(f"[CURSOR_EMILY] Não consegui trocar o cursor: {exc}")
+                self._lock_file = True
+                self._restaurar_windows()
+
+    def _restaurar_windows(self) -> None:
+        with self._mutex:
+            if not self._lock_file:
+                return
+            self._lock_file = None
+            try:
+                _user32().SystemParametersInfoW(_SPI_SETCURSORS, 0, None, 0)
+            except Exception as exc:
+                print(f"[CURSOR_EMILY] Não consegui restaurar o cursor: {exc}")
+
+
+_SPI_SETCURSORS = 0x0057
+
+
+def _no_windows() -> bool:
+    return os.name == "nt"
+# Seta normal, mão de link e seta com ampulheta: os que o agente mais mostra.
+_OCR_TROCADOS = (32512, 32649, 32650)
+
+
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL("user32", use_last_error=True)
+    api.LoadCursorFromFileW.restype = wintypes.HANDLE
+    api.LoadCursorFromFileW.argtypes = [wintypes.LPCWSTR]
+    api.SetSystemCursor.restype = wintypes.BOOL
+    api.SetSystemCursor.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    api.SystemParametersInfoW.restype = wintypes.BOOL
+    api.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+    return api
+
+
+def gerar_cur_windows(tamanho: int = 32) -> bytes:
+    """Seta laranja com contorno escuro, mesma cor do tema Emily_Warm, em .cur.
+
+    O .cur é um .ico com tipo 2 e o hotspot no lugar de planes/bitcount."""
+    import io
+    from PIL import Image, ImageDraw
+    escala = tamanho / 32.0
+    seta = [(1, 1), (1, 23), (6, 18), (10, 27), (14, 25), (10, 17), (17, 17)]
+    pontos = [(x * escala, y * escala) for x, y in seta]
+    img = Image.new("RGBA", (tamanho, tamanho), (0, 0, 0, 0))
+    ImageDraw.Draw(img).polygon(pontos, fill=(255, 133, 64, 255),
+                                outline=(40, 24, 16, 255), width=max(1, round(escala)))
+    buf = io.BytesIO()
+    # BMP dentro do .cur: PNG embutido não é aceito em todo Windows para cursor.
+    img.save(buf, format="ICO", sizes=[(tamanho, tamanho)], bitmap_format="bmp")
+    data = bytearray(buf.getvalue())
+    struct.pack_into("<H", data, 2, 2)
+    _, _, n = struct.unpack_from("<HHH", data, 0)
+    for i in range(n):
+        struct.pack_into("<HH", data, 6 + i * 16 + 4, 1, 1)
+    return bytes(data)

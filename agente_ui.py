@@ -208,7 +208,8 @@ class SessaoAgenteUI:
         self.avisar_celular = avisar_celular
         self.presenca = presenca
         self.backend = backend or selecionar_backend_desktop()
-        self._cursor = CursorAgente(type(self.backend).__name__ == "BackendKDEWayland")
+        self._cursor = CursorAgente(type(self.backend).__name__ == "BackendKDEWayland"
+                                    or (os.name == "nt" and type(self.backend).__name__ == "BackendPyAutoGUI"))
         self.decisor = decisor or _decisor_padrao
         self.renovar_limites = (decisor is None and os.getenv("EMILY_AGENTE_UI_RENOVAR_LIMITES", "1") != "0") if renovar_limites is None else renovar_limites
         self.callback_falar = callback_falar
