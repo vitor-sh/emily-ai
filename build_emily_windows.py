@@ -31,7 +31,9 @@ COLETAR = ("discord", "aiohttp", "watchdog", "webview", "pystray",
            "chromadb", "onnxruntime", "tokenizers", "soundcard",
            "flask", "websockets", "playwright",
            # casa_inteligente.py importa tinytuya dentro das funções (invisível ao PyInstaller).
-           "tinytuya", "colorama")
+           "tinytuya", "colorama",
+           # presenca_pc.py importa winrt (mídia do Windows) dentro de função.
+           "winrt")
 
 
 def modulos_raiz() -> list[str]:
