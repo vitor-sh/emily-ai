@@ -26,7 +26,8 @@ def test_two_windows_preserve_original_audio():
             assert w.readframes(1)==struct.pack('<h',1200)
 
 
-@pytest.mark.parametrize('raw',[b'',b'fake',b'x'*(mi.MAX_BYTES+1),sample(1),sample(26)])
+@pytest.mark.parametrize('raw',[b'',b'fake',b'x'*(mi.MAX_BYTES+1),sample(1),sample(26)],
+                         ids=['vazio','fake','grande_demais','curto_1s','longo_26s'])
 def test_invalid_audio_rejected(raw):
     with pytest.raises((ValueError,wave.Error,EOFError)):
         mi.windows(raw)
