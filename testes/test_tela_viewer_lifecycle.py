@@ -4,6 +4,9 @@ import threading
 from types import SimpleNamespace
 import pytest
 
+# O tela-pc-service usa o portal do Linux via dbus/GStreamer; no Windows a tela vai pelo tela_stream (mss).
+pytest.importorskip('dbus')
+
 @pytest.fixture
 def service(monkeypatch):
     root=Path(__file__).resolve().parents[1]
