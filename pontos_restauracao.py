@@ -157,7 +157,11 @@ def _restaurar_git(raiz: Path, ident: str) -> List[str]:
             if alvo.is_file() or alvo.is_symlink():
                 alvo.unlink()
         else:
-            r = _git(raiz, "show", f"{REF}{ident}:{caminho}")
+            # --filters aplica o mesmo eol/smudge do checkout (core.autocrlf no
+            # Windows); o blob cru voltaria com LF e o arquivo ficaria "modificado".
+            r = _git(raiz, "cat-file", "--filters", f"{REF}{ident}:{caminho}")
+            if r.returncode != 0:
+                r = _git(raiz, "show", f"{REF}{ident}:{caminho}")
             if r.returncode != 0:
                 continue
             alvo.parent.mkdir(parents=True, exist_ok=True)

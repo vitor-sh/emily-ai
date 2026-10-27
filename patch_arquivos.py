@@ -233,6 +233,8 @@ def calcular(patch: str, base: Optional[Path] = None) -> Tuple[Dict[Path, Option
             if texto is None:
                 raise ErroPatch(f"'{op.caminho}' não existe. Use '*** Add File:' para criar.")
             texto_novo = _aplicar_blocos(texto, op.blocos, op.caminho) if op.blocos else texto
+            if "\r\n" in texto:
+                texto_novo = texto_novo.replace("\r\n", "\n").replace("\n", "\r\n")
             if op.destino:
                 d = _caminho(base, op.destino)
                 if atual(d) is not None:
@@ -260,7 +262,7 @@ def gravar(novos: Dict[Path, Optional[str]], antigos: Dict[Path, str]) -> None:
             else:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 tmp = p.with_name(f".{p.name}.emily-tmp")
-                tmp.write_text(texto, encoding="utf-8")
+                tmp.write_text(texto, encoding="utf-8", newline="")
                 if p.exists():
                     try:
                         os.chmod(tmp, p.stat().st_mode & 0o7777)
@@ -273,7 +275,7 @@ def gravar(novos: Dict[Path, Optional[str]], antigos: Dict[Path, str]) -> None:
         for p in feitos:
             try:
                 if p in antigos:
-                    p.write_text(antigos[p], encoding="utf-8")
+                    p.write_text(antigos[p], encoding="utf-8", newline="")
                 elif p.exists():
                     p.unlink()
             except OSError:

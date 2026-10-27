@@ -188,6 +188,8 @@ def editar(caminho: str, buscar: str, substituir: str, todas: bool = False) -> s
     p = resolver(caminho)
     antes = _ler_texto(p)
     depois, trocas, nivel = calcular(antes, buscar, substituir, bool(todas))
+    if "\r\n" in antes:
+        depois = depois.replace("\r\n", "\n").replace("\n", "\r\n")
     if depois == antes:
         return f"Nada mudou em {p}: o trecho novo é igual ao antigo."
     # Mesmo esquema de desfazer das outras ações de arquivo.
@@ -197,7 +199,7 @@ def editar(caminho: str, buscar: str, substituir: str, todas: bool = False) -> s
     except Exception:  # noqa: BLE001 - desfazer é extra
         pass
     tmp = p.with_name(f".{p.name}.emily-tmp")
-    tmp.write_text(depois, encoding="utf-8")
+    tmp.write_text(depois, encoding="utf-8", newline="")
     try:
         os.chmod(tmp, p.stat().st_mode & 0o7777)
     except OSError:
