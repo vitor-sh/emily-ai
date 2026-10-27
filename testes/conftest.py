@@ -19,6 +19,12 @@ _DADOS_REAIS = _HOME_REAL / ".local" / "share" / "emily"
 # (pacote dist/, provedor do modelo, memória). O detector abaixo roda sempre
 # e aponta o arquivo exato se algum teste gravar nos dados reais.
 _ISOLAR = os.environ.get("EMILY_TESTES_ISOLAR") == "1"
+
+# O provedor escolhido no processo real (ex.: EMILY_PROVEDOR_LLM=omniroute) só
+# existe se o .env com a seção dele estiver ao lado do código. Numa cópia sem
+# .env (cópia de envio, CI), a variável herdada derrubaria o import do llm.
+if not (Path(__file__).resolve().parent.parent / ".env").is_file() and not os.getenv("EMILY_CONFIG_FILE"):
+    os.environ.pop("EMILY_PROVEDOR_LLM", None)
 if _ISOLAR:
     _HOME_TESTE = Path(tempfile.mkdtemp(prefix="emily-testes-home-"))
     for _sub in ("Downloads", "Documentos", "Imagens", "Desktop", ".config", ".cache",

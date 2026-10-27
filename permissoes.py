@@ -116,9 +116,13 @@ def pastas_padrao() -> List[Path]:
     # "Projeto Emily" guarda o PC, o Android e as referências: tudo é da Emily.
     if projeto.parent != Path.home() and projeto.parent != Path(projeto.anchor):
         pastas.append(projeto.parent)
-    for extra in (os.getenv("EMILY_DATA_DIR", ""),
-                  str(Path.home() / ".local/share/emily"),
-                  str(Path.home() / ".local/state/emily")):
+    extras = [os.getenv("EMILY_DATA_DIR", ""),
+              str(Path.home() / ".local/share/emily"),
+              str(Path.home() / ".local/state/emily")]
+    if os.name == "nt":
+        local = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        extras.append(str(Path(local) / "Emily"))
+    for extra in extras:
         if extra:
             pastas.append(Path(extra).expanduser())
     downloads = _pasta_downloads()
@@ -126,7 +130,11 @@ def pastas_padrao() -> List[Path]:
         pastas.append(downloads)
     # Temporárias e cache: escrever ali não tem efeito durável pro Vitor, e sem
     # elas pip/npm/compiladores falhariam por nada.
-    for tmp in ("/tmp", "/var/tmp", os.getenv("TMPDIR", ""), str(Path.home() / ".cache")):
+    temporarias = ["/tmp", "/var/tmp", os.getenv("TMPDIR", ""), str(Path.home() / ".cache")]
+    if os.name == "nt":
+        import tempfile
+        temporarias += [os.getenv("TEMP", ""), os.getenv("TMP", ""), tempfile.gettempdir()]
+    for tmp in temporarias:
         if tmp:
             pastas.append(Path(tmp))
     return _unicas(pastas)
