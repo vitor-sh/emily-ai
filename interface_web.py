@@ -1423,6 +1423,14 @@ class Api:
 
     def gateway_reiniciar(self) -> dict:
         """Agenda o restart após responder à janela (que pode ser filha do gateway)."""
+        if os.name == "nt" and not self._demo_ativo():
+            try:
+                import gateway_windows_entry
+                threading.Timer(3.0, gateway_windows_entry.reiniciar_gateway).start()
+                return {"ok": True, "mensagem": "Gateway será reiniciado em alguns segundos."}
+            except Exception as e:  # noqa: BLE001
+                _log(f"gateway_reiniciar: {e}")
+                return {"ok": False, "mensagem": "Não consegui agendar o reinício do gateway."}
         if not ambiente_fedora() or self._demo_ativo():
             return {"ok": False, "mensagem": "Disponível somente no Fedora fora do modo demo."}
         try:
@@ -3168,7 +3176,15 @@ class Api:
             from emily_cloud import storage
 
             systemctl = shutil.which("systemctl")
-            if systemctl and os.name != "nt":
+            if os.name == "nt":
+                import gateway_windows_entry
+                if gateway_windows_entry.gateway_ativo():
+                    gateway_parado = gateway_windows_entry.parar_gateway()
+                    if not gateway_parado:
+                        gateway_windows_entry.iniciar_gateway()
+                        raise RuntimeError(
+                            "Não consegui pausar o gateway; a migração foi cancelada para proteger o acervo.")
+            elif systemctl:
                 ativo = subprocess.run(
                     [systemctl, "--user", "is-active", "emily-gateway.service"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -3192,7 +3208,10 @@ class Api:
                     import shutil
                     import subprocess
                     systemctl = shutil.which("systemctl")
-                    if systemctl:
+                    if os.name == "nt":
+                        import gateway_windows_entry
+                        gateway_reiniciado = gateway_windows_entry.iniciar_gateway()
+                    elif systemctl:
                         reinicio = subprocess.run(
                             [systemctl, "--user", "start", "emily-gateway.service"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,

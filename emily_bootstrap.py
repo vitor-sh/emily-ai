@@ -77,9 +77,17 @@ def iniciar() -> None:
         return
     _preparar_runtime()
     _preparar_compatibilidade_linux()
-    if os.name == "nt" and ("--gateway" in sys.argv or "--gateway-preflight" in sys.argv):
+    if os.name == "nt" and "--gateway-filho" in sys.argv:
         import gateway_windows_entry
-        gateway_windows_entry.iniciar(validar="--gateway-preflight" in sys.argv)
+        gateway_windows_entry.iniciar()
+        return
+    if os.name == "nt" and "--gateway" in sys.argv:
+        import gateway_windows_entry
+        gateway_windows_entry.supervisionar()
+        return
+    if os.name == "nt" and "--gateway-preflight" in sys.argv:
+        import gateway_windows_entry
+        gateway_windows_entry.iniciar(validar=True)
         return
     # O ensaio da atualização não pode importar main: ele inicia threads e a
     # interface. O atualizador valida sua sintaxe e seus imports estaticamente.
