@@ -140,11 +140,8 @@ def _estado(nome: str) -> dict:
 
 
 def _vivo(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, TypeError):
-        return False
+    from platform_compat import pid_vivo
+    return pid_vivo(pid)
 
 
 def _chamar(nome: str, rota: str, dados: Optional[dict] = None, teto: float = 60.0) -> dict:

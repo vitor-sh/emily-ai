@@ -332,6 +332,46 @@ def command_exists(command: str) -> bool:
     """Verifica se um comando existe no PATH"""
     return which(command) is not None
 
+def pid_vivo(pid) -> bool:
+    """Diz se o processo existe sem mexer nele.
+
+    No Windows, os.kill(pid, 0) chama TerminateProcess e MATA o processo,
+    então lá a checagem usa OpenProcess + GetExitCodeProcess.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except (OSError, OverflowError):
+            return False
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    if pid > 0xFFFFFFFF:
+        return False
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # acesso negado: existe, só não é nosso
+    try:
+        codigo = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(codigo)):
+            return False
+        return codigo.value == 259  # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(handle)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TESTES / DEBUG

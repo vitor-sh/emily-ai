@@ -306,8 +306,9 @@ def status(folder, data, jid=''):
             alive = False
             if job.get('worker_pid'):
                 try:
-                    os.kill(job['worker_pid'],0); alive=True
-                    if os.name=='posix' and Path('/proc').is_dir():
+                    from platform_compat import pid_vivo
+                    alive=pid_vivo(job['worker_pid'])
+                    if alive and os.name=='posix' and Path('/proc').is_dir():
                         alive=str(path).encode() in (Path('/proc')/str(job['worker_pid'])/'cmdline').read_bytes()
                 except (OSError,ProcessLookupError): pass
             if not alive:
