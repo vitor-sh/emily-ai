@@ -575,11 +575,12 @@ def execute(operation, args=None, progress=None):
                     if path.exists(): raise ValueError('Arquivo existe; use editar.')
                     text=args.get('conteudo','')
                 else:
-                    text=path.read_text(encoding='utf-8-sig'); needle=args.get('buscar','')
+                    text=path.read_bytes().decode('utf-8-sig'); needle=args.get('buscar','')
                     if not needle or text.count(needle)!=1: raise ValueError('A substituição precisa corresponder a exatamente um trecho; releia o arquivo.')
                     text=text.replace(needle,args.get('substituir',''),1)
                 if len(text.encode())>700000: raise ValueError('Arquivo grande demais.')
-                path.write_text(text,encoding='utf-8'); event(folder,data,'Preparado '+args['arquivo'],'codigo')
+                with open(path,'w',encoding='utf-8',newline='') as fh: fh.write(text)
+                event(folder,data,'Preparado '+args['arquivo'],'codigo')
                 return dict(ok=True,mensagem='Alteração preparada na cópia, ainda não aplicada.',revisao=revision(folder,data))
             if operation == 'diff':
                 chunks=[]
