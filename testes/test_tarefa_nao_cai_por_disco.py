@@ -113,6 +113,13 @@ def test_resposta_sem_avanco_nao_ganha_aviso_fixo():
         assert "ficou interrompida por tentativas consecutivas" not in kt.read_text(encoding="utf-8")
 
 
+def test_token_da_atualizacao_vem_do_env_ao_lado_do_exe(monkeypatch):
+    import windows_update, emily_remote
+    monkeypatch.delenv("EMILY_PONTE_TOKEN", raising=False)
+    monkeypatch.setattr(emily_remote, "_token_gateway", lambda: "tok-do-lado-do-exe")
+    assert windows_update._token() == "tok-do-lado-do-exe"
+
+
 def test_windows_busca_atualizacao_na_oracle(monkeypatch, tmp_path):
     import windows_update, emily_remote
     (tmp_path / "windows-release.json").write_text(json.dumps({"version": "0.0.1", "update_url": "https://x.invalid/windows/update"}))

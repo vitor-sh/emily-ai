@@ -43,6 +43,15 @@ def _versao(valor: str) -> tuple[int, ...]:
 def _token() -> str:
     if os.getenv("EMILY_PONTE_TOKEN"):
         return os.environ["EMILY_PONTE_TOKEN"]
+    # Mesmo lugar que a sincronização usa: o .env fica do lado do Emily.exe
+    # (onde o Vitor copia) ou dentro de _internal (build privado).
+    try:
+        from emily_remote import _token_gateway
+        token = _token_gateway()
+        if token:
+            return token
+    except Exception:  # noqa: BLE001
+        pass
     from dotenv import dotenv_values
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return str(dotenv_values(base / ".env").get("EMILY_PONTE_TOKEN") or "")

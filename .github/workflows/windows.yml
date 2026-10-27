@@ -119,7 +119,7 @@ jobs:
           if ($tam -lt 50MB) { throw "WebView2 baixado não parece o instalador offline" }
       - name: Build do instalador (sem .env)
         shell: pwsh
-        run: python build_emily_windows.py --version "0.0.${{ github.run_number }}" --gateway-url "https://gateway.exemplo.invalid" *>&1 | Tee-Object build.log
+        run: python build_emily_windows.py --version "1.1.${{ github.run_number }}" --gateway-url "https://gateway.exemplo.invalid" *>&1 | Tee-Object build.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
