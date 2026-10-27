@@ -61,6 +61,8 @@ def _usar_desktop(monkeypatch, pasta: Path):
     import preferencias
     import sincronizacao_desktop as sync
     pasta.mkdir(parents=True, exist_ok=True)
+    # Sem aviso atrasado à interface: ele vazava pro próximo teste que registra a Api.
+    monkeypatch.setattr(conversas, "avisar_mudanca_externa", lambda *_a, **_k: None)
     monkeypatch.setattr(conversas, "ARQUIVO", pasta / "conversas.json")
     monkeypatch.setattr(memoria, "ARQUIVO", str(pasta / "memoria.json"))
     monkeypatch.setattr(preferencias, "ARQUIVO", pasta / "preferencias.json")
