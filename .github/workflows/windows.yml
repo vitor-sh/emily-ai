@@ -1,0 +1,51 @@
+name: Port Windows
+
+on:
+  push:
+    branches: [port-windows]
+  workflow_dispatch:
+
+jobs:
+  checagem:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      EMILY_TESTES_ISOLAR: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-windows.txt
+      - name: Dependencias
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-windows.txt pytest-timeout *>&1 | Tee-Object pip.log
+          exit 0
+      - name: Importa todos os modulos
+        shell: pwsh
+        continue-on-error: true
+        run: python checagem_windows.py --json checagem.json *>&1 | Tee-Object checagem.log
+      - name: Testes
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          python -m pytest testes -q -p no:cacheprovider -rfE --timeout=120 --junitxml=pytest.xml *>&1 | Tee-Object pytest.log
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resultado-windows
+          path: |
+            checagem.json
+            checagem.log
+            pytest.log
+            pytest.xml
+            pip.log
+          if-no-files-found: ignore
