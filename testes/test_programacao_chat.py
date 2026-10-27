@@ -107,7 +107,9 @@ def test_process_survives_interface_and_duplicate_start(project):
     assert a['trabalho']==b['trabalho']
     # No in-memory process table needed, just persistent session/job state.
     folder,data=p.load(sid)
-    time.sleep(1.2)
+    limite=time.time()+20
+    while p.status(folder,data,a['trabalho'])['estado']!='concluido' and time.time()<limite:
+        time.sleep(0.2)
     assert p.status(folder,data,a['trabalho'])['estado']=='concluido'
     assert p.execute('listar')['sessoes'][0]['id']==sid
 
