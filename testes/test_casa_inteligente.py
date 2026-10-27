@@ -25,6 +25,13 @@ TOMADA = {"name": "Smart Plug", "id": "tom456", "key": "k", "ip": "10.0.0.3", "v
               "38": {"code": "relay_status", "type": "Enum", "values": {}}}}
 
 
+@pytest.fixture(autouse=True)
+def _sem_pergunta_extra(monkeypatch):
+    """Estes testes cobrem a trava do PC ligado. A chave 'sempre pergunta'
+    (padrão ligada) tem os testes dela em test_permissoes.py."""
+    monkeypatch.setattr(casa, "_corte_sempre_pergunta", lambda: False)
+
+
 @pytest.fixture
 def casa_falsa(tmp_path, monkeypatch):
     (tmp_path / "devices.json").write_text(json.dumps([LUZ, TOMADA]))
@@ -511,3 +518,83 @@ def test_aprendizado_que_falha_nunca_quebra(tmp_path, monkeypatch):
     d = next(x for x in casa.dispositivos() if x["tipo"] == "tomada")
     casa._aprender_depois("ventilador", d, "").join(timeout=5)
     assert casa._estado_tomada(tmp_path) == {}
+
+
+# ── Estado coerente: leitura atrasada da nuvem e timeout que aplicou ──
+
+@pytest.fixture
+def nuvem_lenta(tmp_path, monkeypatch):
+    """Transporte real de casa.ler/enviar, com a nuvem devolvendo o estado ANTIGO."""
+    (tmp_path / "devices.json").write_text(json.dumps([LUZ, TOMADA]))
+    monkeypatch.setenv("EMILY_CASA_DIR", str(tmp_path))
+    casa._recentes.clear()
+    real = {"luz123": {"switch_led": False}, "tom456": {"switch_1": False, "cur_power": 0}}
+    visivel = {k: dict(v) for k, v in real.items()}      # o que a leitura devolve (atrasado)
+    modo = {"envio": "ok"}
+
+    def ler_cru(d, transporte=""):
+        return dict(visivel[d["id"]])
+
+    def via(d, local, nuvem, transporte):
+        if modo["envio"] == "falha":
+            real[d["id"]].update(modo["comandos"])
+            visivel[d["id"]].update(modo["comandos"]) if modo.get("aplicado") else None
+            raise casa.CasaErro("timeout da nuvem")
+        return None, "nuvem"
+
+    monkeypatch.setattr(casa, "_ler_cru", ler_cru)
+    monkeypatch.setattr(casa, "_via", via)
+    return visivel, modo
+
+
+def test_leitura_logo_apos_comando_nao_volta_ao_estado_antigo(nuvem_lenta):
+    d = casa.luzes()[0]
+    casa.enviar(d, {"switch_led": True})
+    assert casa.ler(d)["switch_led"] is True          # a nuvem ainda diz False
+
+
+def test_comando_antigo_deixa_de_valer(nuvem_lenta, monkeypatch):
+    d = casa.luzes()[0]
+    casa.enviar(d, {"switch_led": True})
+    monkeypatch.setattr(casa, "RECENTE_S", -1)
+    assert casa.ler(d)["switch_led"] is False
+
+
+def test_timeout_que_ja_aplicou_conta_como_sucesso(nuvem_lenta):
+    visivel, modo = nuvem_lenta
+    modo.update(envio="falha", comandos={"switch_led": True}, aplicado=True)
+    d = casa.luzes()[0]
+    assert casa.enviar(d, {"switch_led": True}) == "verificado"
+
+
+def test_falha_real_continua_sendo_erro(nuvem_lenta):
+    visivel, modo = nuvem_lenta
+    modo.update(envio="falha", comandos={"switch_led": True}, aplicado=False)
+    with pytest.raises(casa.CasaErro, match="timeout"):
+        casa.enviar(casa.luzes()[0], {"switch_led": True})
+
+
+def test_tomada_desligada_nao_mostra_consumo_velho(casa_falsa):
+    estados, _ = casa_falsa
+    estados["tom456"].update(switch_1=False, cur_power=880)
+    info = casa.resumo_tomada(casa.tomada(), estados["tom456"])
+    assert info["potencia_w"] == 0.0
+    assert "consumindo" not in casa.descrever_estado(casa.estado())
+
+
+def test_ventilador_em_velocidade_menor_nao_trava(casa_falsa):
+    estados, enviados = casa_falsa
+    estados["tom456"].update(cur_power=300)           # 30 W
+    casa.lembrar_aparelho("ventilador")
+    casa._aprender_consumo("ventilador", 90.0)
+    r = casa.controlar_tomada("desligar", "ventilador", pc_online=lambda: True)
+    assert r["ok"] and enviados[-1][1] == {"switch_1": False}
+
+
+def test_consumo_acima_do_maximo_visto_ainda_avisa(casa_falsa):
+    estados, enviados = casa_falsa
+    casa.lembrar_aparelho("ventilador")
+    casa._aprender_consumo("ventilador", 40.0)
+    casa._aprender_consumo("ventilador", 60.0)
+    r = casa.controlar_tomada("desligar", "ventilador", pc_online=lambda: True)   # 150 W
+    assert r["ok"] is False and "costuma puxar" in r["mensagem"] and enviados == []

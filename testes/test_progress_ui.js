@@ -23,7 +23,8 @@ assert.match(app, /dados\.mudou === true/, 'alteração precisa de estado visual
 assert.match(app, /_detalheArgumentos\(dados\.args\)/, 'argumentos devem ser legíveis, não JSON cru');
 assert.match(app, /msg de-emily comentario-progresso/, 'comentário usa apresentação normal da Emily');
 assert.match(app, /passos\.appendChild\(el\);\n      _atualizarResumoProgresso\(painel\)/, 'comentários devem manter a ordem no histórico');
-assert.match(app, /\.passo\.trabalhando:not\(\.fala\)', passos\)\s*\.find/, 'resultado deve encontrar a primeira execução pendente');
+assert.match(app, /\[\.\.\.anteriores, \.\.\.atuais\]\.find\(p => p\.dataset\.nome === nome\)/, 'resultado deve encontrar a primeira execução pendente');
+assert.match(app, /const el = _passoPendente\(passos, dados\.nome/, 'resultado usa a busca de etapa pendente');
 assert.doesNotMatch(app, /class="passo-repeticao"/, 'cada repetição deve ter a própria linha');
 assert.match(app, /painel\.dataset\.total/, 'contador deve preservar o total real de execuções');
 assert.match(css, /Atividade das ferramentas no chat/, 'camada visual compacta precisa existir');

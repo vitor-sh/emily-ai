@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import json
+import os
 import threading
 import time
 import uuid
@@ -1026,6 +1027,116 @@ def status_tv() -> str:
 def encerrar() -> None:
     """Encerramento explícito (mesmo efeito do atexit; útil nos testes)."""
     _encerrar()
+
+# ─── Emily TV pela Oracle ────────────────────────────────────────────
+# O app Emily TV (3.x) fica conectado no relay da Oracle por long-poll. O PC
+# enfileira comandos em /admin/tv/comando e espera o resultado; assim falar,
+# mostrar, mídia e acessibilidade funcionam mesmo fora da rede de casa. A API
+# local v1 (porta 8765) continua sendo o caminho de apps, launch e cloud/play.
+
+RELAY_CONFIG = Path.home() / ".config/emily-cloud-oracle/discord-host.json"
+RELAY_TIMEOUT = 10.0
+TV_RELAY_TIPOS = frozenset({
+    "falar", "aviso", "abrir", "tecla", "midia", "app", "ui_clicar", "ui_ler",
+    "ui_roteiro", "ultimos", "mostrar", "sonho", "config", "ping", "ouvir",
+    "chamado", "chamado_fim",
+})
+
+class TvRelayError(RuntimeError):
+    """Relay da Oracle sem configuração, fora do ar ou recusando o pedido."""
+
+def _relay_cfg() -> Dict[str, str]:
+    # Na própria Oracle não existe o arquivo do PC: usa a config do relay de lá
+    # (public_base + upload_key), a mesma que o tv_eventos já usa.
+    local = os.environ.get("EMILY_RELAY_CONFIG", "")
+    if not RELAY_CONFIG.is_file() and local:
+        try:
+            c = json.loads(Path(local).read_text(encoding="utf-8"))
+            url, key = str(c.get("public_base") or "").rstrip("/"), str(c.get("upload_key") or "")
+            if url and key:
+                return {"url": url, "key": key}
+        except (OSError, ValueError):
+            pass
+    try:
+        cfg = json.loads(RELAY_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TvRelayError("Sem configuração da Oracle neste PC.") from exc
+    url, key = str(cfg.get("url") or "").rstrip("/"), str(cfg.get("key") or "")
+    if not url or not key:
+        raise TvRelayError("Configuração da Oracle incompleta neste PC.")
+    return {"url": url, "key": key}
+
+def _relay_request(method: str, path: str, body: Optional[Dict[str, Any]] = None,
+                   timeout: float = RELAY_TIMEOUT) -> Dict[str, Any]:
+    cfg = _relay_cfg()
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(cfg["url"] + path, data=data, method=method, headers={
+        "Authorization": "Bearer " + cfg["key"], "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            erro = json.loads(exc.read().decode("utf-8") or "{}").get("erro", "")
+        except (ValueError, OSError):
+            erro = ""
+        raise TvRelayError(erro or f"A Oracle respondeu HTTP {exc.code}.") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise TvRelayError("Não consegui falar com a Oracle.") from exc
+
+def tv_relay_comando(tipo: str, dados: Optional[Dict[str, Any]] = None,
+                     esperar: float = 12.0, device_id: str = "") -> Dict[str, Any]:
+    """Manda um comando pro app Emily TV e espera a TV responder.
+
+    Devolve {"ok", "id", "estado", "resultado"}; estado "na_fila" ou "entregue"
+    no fim da espera quer dizer que a TV ainda não respondeu (desligada, sem
+    rede ou travada), e o comando fica na fila por até 24 h.
+    """
+    if tipo not in TV_RELAY_TIPOS:
+        raise ValueError(f"Comando de TV desconhecido: {tipo}")
+    corpo: Dict[str, Any] = {"tipo": tipo, "dados": dict(dados or {})}
+    if device_id:
+        corpo["device_id"] = device_id
+    criado = _relay_request("POST", "/admin/tv/comando", corpo)
+    if not criado.get("ok") or not criado.get("id"):
+        raise TvRelayError(criado.get("erro") or "A Oracle não aceitou o comando.")
+    cid = int(criado["id"])
+    limite = time.monotonic() + max(0.0, esperar)
+    leitura: Dict[str, Any] = {"estado": "na_fila", "resultado": None}
+    while True:
+        leitura = _relay_request("GET", f"/admin/tv/comando/{cid}")
+        if leitura.get("estado") == "concluido" or time.monotonic() >= limite:
+            break
+        time.sleep(0.6)
+    resultado = leitura.get("resultado")
+    # O app embrulha a resposta do comando em {"ok", "resultado": {...}}:
+    # junta num nível só, valendo como falha se qualquer um dos dois falhou.
+    if isinstance(resultado, dict) and isinstance(resultado.get("resultado"), dict):
+        interno = resultado["resultado"]
+        resultado = {**{k: v for k, v in resultado.items() if k != "resultado"}, **interno,
+                     "ok": bool(resultado.get("ok", True) and interno.get("ok", True))}
+    concluido = leitura.get("estado") == "concluido"
+    return {"ok": bool(concluido and isinstance(resultado, dict) and resultado.get("ok", True)),
+            "id": cid, "estado": leitura.get("estado", "na_fila"), "resultado": resultado}
+
+def tv_relay_estado() -> List[Dict[str, Any]]:
+    """TVs pareadas na Oracle, com online, visto e o último estado enviado."""
+    resposta = _relay_request("GET", "/admin/tv/estado")
+    return list(resposta.get("tvs") or [])
+
+def tv_relay_eventos(desde: int = 0) -> List[Dict[str, Any]]:
+    resposta = _relay_request("GET", f"/admin/tv/eventos?desde={int(desde)}")
+    return list(resposta.get("eventos") or [])
+
+def descrever_comando_tv(resposta: Dict[str, Any]) -> str:
+    """Frase curta pro modelo sobre o desfecho de tv_relay_comando."""
+    if resposta.get("estado") != "concluido":
+        return ("A TV não respondeu a tempo: pode estar desligada ou sem internet. "
+                "O pedido ficou na fila e roda quando ela voltar.")
+    resultado = resposta.get("resultado") or {}
+    if not resultado.get("ok", True):
+        return "A TV recusou: " + str(resultado.get("erro") or "erro desconhecido")
+    return ""
 
 
 

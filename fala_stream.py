@@ -221,6 +221,34 @@ class _AcumuladorDeFrases:
         self.on_delta = on_delta
         self._enfileiradas = 0
         self._direcao_fish = DirecaoDaFala()
+        # Fala retida: o texto aparece na tela na hora, mas só vai pro TTS
+        # quando se sabe que é a resposta (liberar) e não um preâmbulo de
+        # ferramenta (descartar). Usado no chat escrito com voz ligada.
+        self._segurando = False
+        self._seguradas = []
+
+    LIMITE_RETIDO = 260
+
+    def segurar(self) -> None:
+        self._segurando = True
+
+    def liberar(self) -> None:
+        """Manda pro TTS o que estava retido, na ordem."""
+        self._segurando = False
+        seguradas, self._seguradas = self._seguradas, []
+        if self.fila is not None:
+            for texto in seguradas:
+                self.fila.put(texto)
+
+    def descartar(self) -> None:
+        """Joga fora o rascunho que não virou resposta (buffer e fala retida)."""
+        self.buffer = ""
+        self._seguradas = []
+
+    def fechar_frase(self) -> None:
+        """O que sobrou no buffer vira uma frase própria, sem colar na próxima."""
+        self._enfileirar(self.buffer)
+        self.buffer = ""
 
     @staticmethod
     def _comprimento_falavel(texto: str) -> int:
@@ -238,7 +266,14 @@ class _AcumuladorDeFrases:
         if self.fila is not None:
             texto_fala = self._direcao_fish.aplicar(texto)
             if texto_fala:
-                self.fila.put(texto_fala)
+                if self._segurando:
+                    self._seguradas.append(texto_fala)
+                    # Preâmbulo de ferramenta é uma ou duas frases curtas.
+                    # Passou disso, é resposta: começa a falar sem esperar o fim.
+                    if sum(len(t) for t in self._seguradas) > self.LIMITE_RETIDO:
+                        self.liberar()
+                else:
+                    self.fila.put(texto_fala)
         self._enfileiradas += 1
 
     def _proximo_corte(self) -> int:
@@ -333,3 +368,4 @@ class _AcumuladorDeFrases:
     def finalizar(self) -> None:
         self._enfileirar(self.buffer)
         self.buffer = ""
+        self.liberar()

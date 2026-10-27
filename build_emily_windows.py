@@ -20,8 +20,11 @@ RAIZ = Path(__file__).resolve().parent
 PASTAS_DADOS = ("web", "static", "img", "assets", "extensao_emily",
                 "emily-gateway-service", "hollow_knight_emily/art",
                 "hollow_knight_emily/mod", "hollow_knight_emily/runtime")
+# Rodam num Python separado (python script.py): precisam existir como arquivo.
+SCRIPTS_PROGRAMACAO = ("programacao_worker.py", "programacao_preview.py",
+                       "programacao_deploy.py", "programacao_ambiente.py")
 ARQUIVOS_DADOS = ("emilyimage.png", "emily.gif", "requirements.txt",
-                  "regras_servidor.md", "installer/emily.ico")
+                  "regras_servidor.md", "installer/emily.ico", *SCRIPTS_PROGRAMACAO)
 PACOTES = ("memoria_unificada", "emily_cloud", "hollow_knight_emily",
            "google.auth", "google.oauth2")
 COLETAR = ("discord", "aiohttp", "watchdog", "webview", "pystray",
@@ -119,7 +122,9 @@ def main() -> int:
     browsers = RAIZ / "windows-build" / "playwright-browsers"
     # O diretório pode existir de um build antigo com outra revisão. O
     # instalador do Playwright é idempotente e garante a revisão atual.
-    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium", "--only-shell"],
+    # Sem --only-shell: o navegador interno usa o Chromium completo (headless
+    # novo, menos captcha) e mantém o shell como reserva.
+    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
                    cwd=RAIZ, env={**ambiente, "PLAYWRIGHT_BROWSERS_PATH": str(browsers)},
                    check=True)
     args = preparar_argumentos(op.version, op.gateway_url, op.include_private_env)

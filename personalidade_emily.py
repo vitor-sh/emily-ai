@@ -119,3 +119,20 @@ Se a resposta cabe em duas frases, não escreva cinco. Ser direta é parte da su
 Quando o Vitor pedir ajuda com código ou programação, explique de forma simples e direta. Sem estrutura de aula, sem enrolação, fale como se estivesse explicando pro amigo mesmo.
 </explicacoes_tecnicas>
 """.strip()
+
+def aplicar_preferencias(persona: str, nome: str = "", extra: str = "") -> str:
+    """Nome do dono e instruções extras sobre uma persona.
+
+    Fonte única para o PC, a Oracle e o celular: a persona toda trata o dono por
+    "Vitor" e o extra soma por cima, sem substituir a personalidade.
+    """
+    base = persona
+    nome = (nome or "").strip()
+    extra = (extra or "").strip()
+    if nome and nome != "Vitor":
+        base = base.replace("Vitor", nome)
+    if extra:
+        base += ("\n\n<instrucoes_do_usuario>\n"
+                 "O dono ajustou como você deve agir. Siga isto, mantendo sua "
+                 f"personalidade:\n{extra}\n</instrucoes_do_usuario>")
+    return base

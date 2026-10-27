@@ -38,13 +38,25 @@ class ProcessadorLote:
             lote = self.journal.obter_lote(lote_id)
             if lote is None:
                 raise KeyError(f"lote não encontrado: {lote_id}")
-            fatos = self.extrator.extrair(lote)
+            existentes = self._memoria_relacionada(lote)
+            if hasattr(self.extrator, "extrair_com_substituicoes"):
+                fatos, substituicoes = self.extrator.extrair_com_substituicoes(lote, existentes)
+            else:
+                fatos, substituicoes = self.extrator.extrair(lote), {}
             ids = []
             for fato in fatos:
                 # IDs determinísticos tornam retry seguro se o processo morrer
                 # entre este upsert e o checkpoint marcar_concluido().
                 self.armazenamento.salvar(fato)
                 ids.append(fato.id)
+                # Correção do usuário: o fato velho sai de cena (status viaja na sincronia).
+                for antigo_id in substituicoes.get(fato.id, ()):
+                    try:
+                        antigo = self.armazenamento.obter(lote.owner_user_id, antigo_id)
+                        if antigo is not None and antigo.status == "active":
+                            self.armazenamento.superseder(lote.owner_user_id, antigo_id, fato)
+                    except Exception as erro:  # noqa: BLE001 - não perde o fato novo
+                        print(f"[MEMORIA-UNIFICADA] não substituí {antigo_id}: {erro}")
             self.journal.marcar_concluido(lote_id, ids)
             return True
         except Exception as erro:  # noqa: BLE001 - fronteira do worker
@@ -59,6 +71,20 @@ class ProcessadorLote:
             else:
                 print(f"[MEMORIA-UNIFICADA] lote {lote_id} falhou: {erro}")
             return False
+
+    def _memoria_relacionada(self, lote: LoteExtracao) -> list:
+        """Fatos ativos parecidos com o lote, para o extrator saber o que corrigir."""
+        consulta = " ".join(e.texto for e in lote.eventos if e.papel == "user")[-2000:]
+        if not consulta.strip():
+            return []
+        try:
+            achados = self.armazenamento.buscar(
+                lote.owner_user_id, consulta, limite=12,
+                privacy_scopes=(lote.privacy_scope,), pools=(lote.memory_pool,))
+        except Exception as erro:  # noqa: BLE001 - sem contexto, extrai como antes
+            print(f"[MEMORIA-UNIFICADA] sem memória relacionada: {erro}")
+            return []
+        return [getattr(a, "fato", a) for a in achados]
 
     def pode_tentar_novamente(self, lote_id: str) -> bool:
         lote = self.journal.obter_lote(lote_id)

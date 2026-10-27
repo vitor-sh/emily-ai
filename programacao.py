@@ -21,8 +21,11 @@ import uuid
 
 LOCK = threading.RLock()
 STORE = (Path(os.environ['EMILY_DATA_DIR'])/'programacao' if os.getenv('EMILY_PROGRAMACAO_PREVIA')=='1' and os.getenv('EMILY_DATA_DIR') else Path.home()/'.local/share/emily/programacao')
-EXT = {'.py', '.js', '.css', '.html', '.kt', '.kts', '.xml', '.json', '.svg', '.md', '.txt', '.toml', '.properties', '.gradle', '.sh', '.bat', '.png', '.jpg', '.jpeg', '.webp', '.jar', '.woff', '.woff2', '.ttf', '.ico', '.gif', '.avif'}
-DIRS = {'web', 'static', 'img', 'assets', 'testes', 'tests', 'memoria_unificada', 'emily_cloud', 'emily-gateway-service', 'EmilyAPP2', 'EmilyMusic', 'src', 'app', 'components', 'lib', 'public', 'gradle'}
+# .java/.pro/.proto entram: sem eles a cópia perdia a lib vendorizada da TV
+# (com/kunal52) e as regras do ProGuard, e todo build Android falhava (17/10).
+EXT = {'.py', '.js', '.cjs', '.mjs', '.java', '.pro', '.proto', '.yaml', '.yml','.css', '.html', '.kt', '.kts', '.xml', '.json', '.svg', '.md', '.txt', '.toml', '.properties', '.gradle', '.sh', '.bat', '.png', '.jpg', '.jpeg', '.webp', '.jar', '.woff', '.woff2', '.ttf', '.ico', '.gif', '.avif'}
+# extensao_emily entra: sem ela a cópia não levava a extensão do navegador (19/10).
+DIRS = {'web', 'static', 'img', 'assets', 'testes', 'tests', 'memoria_unificada', 'emily_cloud', 'emily-gateway-service', 'EmilyAPP2', 'EmilyMusic', 'src', 'app', 'components', 'lib', 'public', 'gradle', 'extensao_emily'}
 SKIP = {'build', 'dist', 'output', 'backups', 'node_modules', '__pycache__', '.git', '.gradle', '.venv', 'venv', 'logs'}
 PRIVATE = {'local.properties', 'editor-layout.json', 'editor-draft.json', 'android-editor-draft.json', 'android-editor-code-draft.json', 'android-editor-phone-draft.json', 'memoria.json', 'preferencias.json', 'latest.json', 'google-services.json'}
 PROTECTED = {'programacao.py', 'programacao_worker.py', 'programacao_deploy.py', 'emily_bootstrap.py', 'pyi_rhook_emily.py'}
@@ -108,6 +111,11 @@ def save(path, data):
 
 
 def root_source():
+    # Na Oracle o projeto é a cópia em git sincronizada com o PC (codigo_oracle).
+    if os.getenv('EMILY_RUNTIME_CLOUD') == '1':
+        import codigo_oracle
+        if not codigo_oracle.PASTA.is_dir(): raise ValueError('Cópia do código na Oracle não encontrada.')
+        return codigo_oracle.PASTA.resolve()
     import editor_interface
     root = editor_interface.destinos()[1]
     if root is None: raise ValueError('Projeto fonte não encontrado neste PC.')
@@ -159,6 +167,37 @@ def changed(folder, data):
 def revision(folder, data): return digest(json.dumps({'base': data['base'], 'changes': changed(folder, data)}, sort_keys=True).encode())
 
 
+def script(nome):
+    """
+    Caminho de um script auxiliar (worker, prévia, publicação) que roda num
+    Python separado.
+
+    No pacote (PyInstaller) estes .py não existem em _internal: o código vem
+    embutido e os scripts soltos não são copiados. Com Path(__file__) o
+    executor não abria, todo teste e prévia voltava "interrompido" e o
+    aplicar ficava sem teste aprovado (medido em 17/10). A ordem: ao lado deste
+    módulo (fonte ou override), depois a pasta do projeto de origem.
+    """
+    for pasta in (Path(__file__).resolve().parent, *_pastas_origem()):
+        alvo = pasta / nome
+        if alvo.is_file():
+            return alvo
+    raise ValueError(f'{nome} não foi encontrado (nem no pacote nem no projeto de origem).')
+
+
+def _pastas_origem():
+    pastas = []
+    try:
+        import atualizador_emily
+        origem = atualizador_emily.origem_projeto()
+        if origem: pastas.append(Path(origem))
+    except Exception:
+        pass
+    try: pastas.append(root_source())
+    except ValueError: pass
+    return pastas
+
+
 def python():
     if not getattr(sys, 'frozen', False): return sys.executable
     found = shutil.which('python3') or shutil.which('python')
@@ -168,6 +207,9 @@ def python():
 
 def start(objetivo, projeto=''):
     if not isinstance(objetivo, str) or not objetivo.strip() or len(objetivo) > 6000: raise ValueError('Informe o objetivo autorizado.')
+    if not projeto and os.getenv('EMILY_RUNTIME_CLOUD') == '1':
+        import codigo_oracle
+        codigo_oracle.atualizar()
     source = Path(projeto).expanduser().resolve() if projeto else root_source()
     if not source.is_dir(): raise ValueError('Pasta do projeto não encontrada.')
     sid = uuid.uuid4().hex; folder = STORE / sid; work = folder / 'workspace'
@@ -183,7 +225,9 @@ def start(objetivo, projeto=''):
         base[name] = digest(raw)
     # Infraestrutura de runtime disponível para testes, protegida da aplicação.
     for name in PROTECTED:
-        if (source/name).is_file(): shutil.copy2(source/name, work/name)
+        # Na Oracle a cópia em git não tem os protegidos: vêm da versão em execução.
+        origem = source/name if (source/name).is_file() else Path(__file__).resolve().parent/name
+        if origem.is_file(): shutil.copy2(origem, work/name)
     # Apenas configuração local do SDK, não editável nem incluída na aplicação.
     local = source / 'EmilyAPP2/local.properties'
     if local.is_file() and (work / 'EmilyAPP2').is_dir():
@@ -223,14 +267,33 @@ def job_start(folder, data, command, purpose, android_compile=False, reexecutar=
     if purpose != 'publicacao' and preview and status(folder, data, preview['trabalho'])['estado'] in {'iniciando','executando'}:
         job['previa_url'] = preview['url']
     path = folder / f'{jid}.json'; save(path, job)
-    worker = Path(__file__).with_name('programacao_worker.py')
+    worker = script('programacao_worker.py')
     env=dict(os.environ)
     if 'LD_LIBRARY_PATH_ORIG' in env: env['LD_LIBRARY_PATH']=env.pop('LD_LIBRARY_PATH_ORIG')
     else: env.pop('LD_LIBRARY_PATH',None)
     env.pop('PYTHONHOME',None);env.pop('PYTHONPATH',None);env['PYINSTALLER_RESET_ENVIRONMENT']='1'
-    subprocess.Popen([python(), str(worker), str(path)], cwd=str(folder), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if os.getenv('EMILY_RUNTIME_CLOUD') == '1':
+        # Na Oracle só existe python3 no sistema; 'python' e o pytest vêm do ambiente da release.
+        env['PATH'] = str(Path(python()).parent) + os.pathsep + env.get('PATH', '/usr/bin:/bin')
+    # O erro de partida do executor fica num arquivo próprio: se ele morrer
+    # antes de começar (script ausente, Python quebrado), o motivo real volta
+    # na hora, em vez de "interrompido" sem explicação 10 s depois.
+    partida = folder / f'{jid}.partida'
+    with partida.open('wb') as erro_partida:
+        proc = subprocess.Popen([python(), str(worker), str(path)], cwd=str(folder), env=env,
+                                stdout=subprocess.DEVNULL, stderr=erro_partida, start_new_session=True)
     data['jobs'].append(jid); event(folder, data, f'{purpose}: {command}', 'testes' if purpose == 'teste' else 'terminal')
-    time.sleep(.15)
+    for _ in range(10):
+        time.sleep(.15)
+        if proc.poll() is not None or json.loads(path.read_text()).get('worker_pid'):
+            break
+    if proc.poll() not in (None, 0) and not json.loads(path.read_text()).get('worker_pid'):
+        motivo = partida.read_text(errors='replace').strip()[-800:] if partida.is_file() else ''
+        job = json.loads(path.read_text())
+        job.update(estado='falhou', codigo_saida=proc.returncode,
+                   erro='O executor de testes não conseguiu iniciar (problema do ambiente da Emily, '
+                        'não do código testado): ' + (motivo or f'saiu com código {proc.returncode}'))
+        save(path, job)
     return status(folder, data, jid)
 
 
@@ -303,6 +366,10 @@ def apply(folder, data):
         compiled = any((j:=json.loads((folder/f'{jid}.json').read_text())).get('android_compilacao') and j['estado']=='concluido' and j['revisao']==rev for jid in data['jobs'])
         if not compiled: raise ValueError('Use android com operacao=compilar para validar o Android nativo na revisão atual antes de aplicar.')
     source = Path(data['projeto']); writes = []
+    if os.getenv('EMILY_RUNTIME_CLOUD') == '1':
+        import codigo_oracle
+        # Mudanças vindas do PC entram antes da checagem de conflito.
+        if source == codigo_oracle.PASTA.resolve(): codigo_oracle.atualizar()
     for name in changes:
         original = safe(source, name); work = safe(folder/'workspace', name)
         if (digest(original.read_bytes()) if original.is_file() else None) != data['base'].get(name):
@@ -344,9 +411,14 @@ def apply(folder, data):
         raise
     result = dict(sessao=data['id'], arquivos=list(changes), backup=str(folder), reiniciar_pc=self_project and any(n.endswith('.py') and not n.startswith('EmilyAPP2/') for n in changes),
                   compilar_android=any(n.startswith('EmilyAPP2/') for n in changes), mensagem='Código aplicado e backup salvo. Confirme publicação e reinício antes de dizer que está ativo.')
+    if self_project and os.getenv('EMILY_RUNTIME_CLOUD') == '1':
+        # Registra no git da Oracle; o PC puxa isso quando ligar.
+        import codigo_oracle
+        try: result['commit'] = codigo_oracle.registrar('Emily: ' + str(data.get('objetivo') or 'alteração')[:200])
+        except Exception as exc: result['aviso_sincronia'] = 'Aplicado, mas o registro para o PC falhou: ' + str(exc)[:300]
     data.update(estado='aplicado', aplicacao=result); event(folder,data,'Alterações aplicadas após os testes.','codigo')
     if self_project and data.get('publicar_automaticamente', True) and os.getenv('EMILY_PROGRAMACAO_PREVIA')!='1':
-        command = shlex.join([python(), str(Path(__file__).with_name('programacao_deploy.py')), str(folder/'session.json')]) if os.name == 'posix' else subprocess.list2cmdline([python(),str(Path(__file__).with_name('programacao_deploy.py')),str(folder/'session.json')])
+        command = shlex.join([python(), str(script('programacao_deploy.py')), str(folder/'session.json')]) if os.name == 'posix' else subprocess.list2cmdline([python(),str(script('programacao_deploy.py')),str(folder/'session.json')])
         publication = job_start(folder,data,command,'publicacao')
         data['publicacao']=publication['trabalho'];data['estado']='publicando';save(folder/'session.json',data)
         result.update(publicacao=publication, mensagem='Código aplicado; publicação em andamento. Consulte status até concluir. Reiniciar o PC precisa da resposta do usuário.')
@@ -433,7 +505,7 @@ def execute(operation, args=None, progress=None):
             if operation == 'previa':
                 op=args.get('operacao','abrir')
                 if op=='abrir':
-                    argv=[python(),str(Path(__file__).with_name('programacao_preview.py')),str(work)]
+                    argv=[python(),str(script('programacao_preview.py')),str(work)]
                     command=shlex.join(argv) if os.name=='posix' else subprocess.list2cmdline(argv)
                     result=job_start(folder,data,command,'previa')
                     jid=result['trabalho'];deadline=time.monotonic()+5
@@ -467,7 +539,23 @@ def execute(operation, args=None, progress=None):
                 return dict(ok=True,mensagem='Comentário registrado.',texto=text)
             if operation == 'arquivos': return dict(ok=True,arquivos=files(work),pasta=str(work))
             if operation == 'ler':
-                path=safe(work,args.get('arquivo')); text=path.read_text(encoding='utf-8-sig').splitlines()
+                path=safe(work,args.get('arquivo'))
+                if not path.is_file():
+                    nome=str(args.get('arquivo') or '')
+                    # AGENTS.md do Vitor fica um nível acima da fonte da Emily
+                    # (Projeto Emily/AGENTS.md); fora da cópia, mas vale ler.
+                    if Path(nome).name=='AGENTS.md':
+                        for pai in Path(data['projeto']).parents[:2]:
+                            if (pai/'AGENTS.md').is_file():
+                                return dict(ok=True,texto=(pai/'AGENTS.md').read_text(encoding='utf-8')[:35000],
+                                            linhas=0,origem=str(pai/'AGENTS.md'),
+                                            nota='Instruções do projeto (fora da cópia de trabalho).')
+                        return dict(ok=True,texto='',linhas=0,nota='Este projeto não tem AGENTS.md; siga o estilo do código existente.')
+                    parecidos=[n for n in files(work) if Path(n).name.lower()==Path(nome).name.lower()][:5]
+                    raise ValueError(f'O arquivo {nome} não existe na cópia.'
+                                     + (f' Arquivos com esse nome: {", ".join(parecidos)}.' if parecidos else
+                                        ' Use arquivos ou buscar para achar o caminho certo.'))
+                text=path.read_text(encoding='utf-8-sig').splitlines()
                 start_line=max(1,int(args.get('inicio',1))); end=min(len(text),int(args.get('fim',start_line+200)))
                 return dict(ok=True,texto='\n'.join(f'{i+1}: {text[i]}' for i in range(start_line-1,end))[:35000],linhas=len(text))
             if operation == 'buscar':
@@ -534,7 +622,7 @@ def execute(operation, args=None, progress=None):
                     if previous['estado'] in {'iniciando','executando','concluido'}: return previous
                 journal=json.loads((folder/'apply-journal.json').read_text())
                 if any((digest(Path(i['path']).read_bytes()) if Path(i['path']).exists() else None)!=i['after'] for i in journal): raise ValueError('Código mudou após aplicação; revalide antes de publicar.')
-                argv=[python(),str(Path(__file__).with_name('programacao_deploy.py')),str(folder/'session.json')]
+                argv=[python(),str(script('programacao_deploy.py')),str(folder/'session.json')]
                 publication=job_start(folder,data,shlex.join(argv) if os.name=='posix' else subprocess.list2cmdline(argv),'publicacao')
                 data['publicacao']=publication['trabalho'];data['estado']='publicando';save(folder/'session.json',data)
                 return publication

@@ -182,6 +182,11 @@ def desfazer_ultima_acao() -> str:
             return f"Desfiz! Renomeei de volta pra '{nome_antigo.name}'."
 
         # ── Desfazer renomear (vários arquivos) ──
+        elif tipo == "editar":
+            caminho = Path(entrada["caminho"])
+            caminho.write_text(entrada["conteudo"], encoding="utf-8")
+            return f"Desfiz! Voltei '{caminho.name}' para como estava antes da edição."
+
         elif tipo == "renomear_varios":
             sucessos, erros = [], []
             for item in reversed(entrada["itens"]):

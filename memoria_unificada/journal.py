@@ -251,6 +251,96 @@ class JournalMemoria:
         # própria transação: um duplicado ruim não desfaz falas anteriores.
         return [self.adicionar(evento) for evento in eventos]
 
+    def exportar_eventos(
+        self,
+        owner_user_id: str,
+        desde: float = 0.0,
+        limite: int = 500,
+        pools: Sequence[str] = ("general",),
+    ) -> List[Tuple[EventoMemoria, float]]:
+        """Eventos inseridos depois de `desde`, em ordem de inserção, com o instante local."""
+
+        dono = self._dono(owner_user_id)
+        grupos = self._valores(pools, POOLS_VALIDOS, "memory_pool")
+        sql = (
+            "SELECT * FROM eventos WHERE owner_user_id = ? AND inserido_em > ? "
+            f"AND memory_pool IN ({','.join('?' for _ in grupos)}) "
+            "ORDER BY inserido_em, rowid LIMIT ?"
+        )
+        limite = max(1, int(limite))
+        try:
+            with self._conectar() as conexao:
+                linhas = conexao.execute(sql, [dono, float(desde), *grupos, limite]).fetchall()
+                if len(linhas) >= limite:
+                    # O cursor é "depois deste instante": nunca corta no meio de um empate.
+                    ultimo = linhas[-1]["inserido_em"]
+                    ja = {l["id"] for l in linhas}
+                    extras = conexao.execute(
+                        "SELECT * FROM eventos WHERE owner_user_id = ? AND inserido_em = ? "
+                        f"AND memory_pool IN ({','.join('?' for _ in grupos)}) ORDER BY rowid",
+                        [dono, ultimo, *grupos]).fetchall()
+                    linhas = list(linhas) + [l for l in extras if l["id"] not in ja]
+        except sqlite3.Error as erro:
+            raise ErroJournal(f"não consegui exportar eventos: {erro}") from erro
+        return [(self._evento_da_linha(l), float(l["inserido_em"])) for l in linhas]
+
+    def importar_eventos(self, eventos: Iterable[EventoMemoria]) -> int:
+        """Insere eventos vindos de outra máquina; devolve quantos eram novos.
+
+        Os novos entram já dentro de um lote `completed`: a máquina de origem é quem
+        extrai os fatos deles, e os fatos chegam pela sincronização. Sem isso as
+        duas extrairiam os mesmos eventos e a memória ficaria com fatos repetidos.
+        """
+
+        novos: dict = {}
+        total = 0
+        try:
+            with self._lock, self._conectar() as conexao:
+                conexao.execute("BEGIN IMMEDIATE")
+                for evento in eventos:
+                    if conexao.execute(
+                            "SELECT 1 FROM eventos WHERE id = ?", (evento.id,)).fetchone():
+                        continue
+                    if evento.external_id and conexao.execute(
+                            """SELECT 1 FROM eventos
+                               WHERE owner_user_id = ? AND canal = ? AND external_id = ?""",
+                            (evento.owner_user_id, evento.canal, evento.external_id),
+                    ).fetchone():
+                        continue
+                    conexao.execute(
+                        """INSERT INTO eventos(
+                               id, owner_user_id, papel, texto, canal, timestamp,
+                               conversa_id, external_id, privacy_scope, memory_pool,
+                               texto_busca, inserido_em
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            evento.id, evento.owner_user_id, evento.papel, evento.texto,
+                            evento.canal, float(evento.timestamp), evento.conversa_id,
+                            evento.external_id, evento.privacy_scope, evento.memory_pool,
+                            normalizar_busca(evento.texto), time.time(),
+                        ),
+                    )
+                    chave = (evento.owner_user_id, evento.privacy_scope, evento.memory_pool)
+                    novos.setdefault(chave, []).append(evento.id)
+                    total += 1
+                agora = time.time()
+                for (dono, privacidade, pool), ids in novos.items():
+                    lote_id = uuid.uuid4().hex
+                    conexao.execute(
+                        """INSERT INTO lotes_extracao(
+                               id, owner_user_id, privacy_scope, memory_pool, status,
+                               criado_em, atualizado_em
+                           ) VALUES (?, ?, ?, ?, 'completed', ?, ?)""",
+                        (lote_id, dono, privacidade, pool, agora, agora),
+                    )
+                    conexao.executemany(
+                        "INSERT INTO lote_eventos(lote_id, evento_id, ordem) VALUES (?, ?, ?)",
+                        [(lote_id, evento_id, ordem) for ordem, evento_id in enumerate(ids)],
+                    )
+        except sqlite3.Error as erro:
+            raise ErroJournal(f"não consegui importar eventos: {erro}") from erro
+        return total
+
     def listar_recentes(
         self,
         owner_user_id: str,

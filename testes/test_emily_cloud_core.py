@@ -156,7 +156,8 @@ def test_migracao_falha_sem_perder_origem(cloud, tmp_path, monkeypatch):
 def test_video_recebe_thumbnail_real_quando_ffmpeg_disponivel(cloud, tmp_path):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        pytest.skip("ffmpeg não instalado")
+        pytest.skip("Falta o ffmpeg. Como resolver: sudo dnf install ffmpeg-free "
+                    "(Windows: winget install Gyan.FFmpeg)")
     video = tmp_path / "capa.mp4"
     subprocess.run([
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",

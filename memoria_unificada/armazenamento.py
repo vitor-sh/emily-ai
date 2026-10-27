@@ -316,6 +316,65 @@ class ArmazenamentoMemoria:
             self._mudar_estado(dono, antigo.id, "superseded", fato_novo.id)
         return fato_novo
 
+    def exportar_fatos(
+        self,
+        owner_user_id: str,
+        desde: float = 0.0,
+        limite: int = 500,
+        pools: Sequence[str] = ("general",),
+    ) -> List[FatoMemoria]:
+        """Fatos (de qualquer status) alterados depois de `desde`, do mais antigo ao mais novo."""
+        onde = self._onde(owner_user_id, status=None, pools=pools)
+        onde["$and"].append({"updated_at": {"$gt": float(desde)}})
+        try:
+            with self._lock:
+                resultado = self._colecao.get(where=onde, include=["documents", "metadatas"])
+        except Exception as erro:  # noqa: BLE001
+            raise ErroArmazenamentoMemoria(f"não consegui exportar fatos: {erro}") from erro
+        fatos = [
+            FatoMemoria.de_registro(fato_id, str(documento or ""), metadata or {})
+            for fato_id, documento, metadata in zip(
+                resultado["ids"], resultado["documents"], resultado["metadatas"])
+        ]
+        fatos.sort(key=lambda f: (f.atualizado_em, f.id))
+        corte = fatos[:max(1, int(limite))]
+        if corte and len(fatos) > len(corte):
+            # O cursor é "depois deste instante": nunca corta no meio de um empate.
+            ultimo = corte[-1].atualizado_em
+            corte += [f for f in fatos[len(corte):] if f.atualizado_em == ultimo]
+        return corte
+
+    def mesclar_fatos(self, owner_user_id: str, fatos: Iterable[FatoMemoria]) -> int:
+        """Aplica fatos de outra máquina: o mais recente vence, sem apagar nada.
+
+        Esquecer/substituir também viaja assim, porque muda o status e o
+        `atualizado_em` do fato. Devolve quantos fatos mudaram aqui.
+        """
+        dono = self._dono(owner_user_id)
+        mudados = 0
+        for fato in fatos:
+            if fato.owner_user_id != dono:
+                continue
+            with self._lock:
+                existente = self.obter(dono, fato.id)
+                if existente is None:
+                    try:
+                        self.salvar(fato)
+                    except ValueError:
+                        continue          # id que pertence a outro dono: nunca sobrescreve
+                    mudados += 1
+                elif fato.atualizado_em > existente.atualizado_em:
+                    if fato.texto == existente.texto:
+                        try:
+                            self._colecao.update(ids=[fato.id], metadatas=[fato.para_metadata()])
+                        except Exception as erro:  # noqa: BLE001
+                            raise ErroArmazenamentoMemoria(
+                                f"não consegui atualizar o fato: {erro}") from erro
+                    else:
+                        self.salvar(fato)
+                    mudados += 1
+        return mudados
+
     def contar(self, owner_user_id: str) -> int:
         """Conta somente fatos acessíveis ao dono, nunca a coleção inteira."""
 

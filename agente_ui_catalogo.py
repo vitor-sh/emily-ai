@@ -5,11 +5,24 @@ from __future__ import annotations
 EXCLUIDAS = frozenset({"executar_na_tela", "assistir_tela", "parar_assistir_tela",
                       "definir_modo", "modo_bastidor"})
 
+# Além do núcleo da conversa: o que o prompt do agente visual manda usar
+# (baixar, extrair, mexer em arquivo) sem precisar de busca.
+EXTRAS_VISUAL = ("extrair_arquivo", "copiar_arquivo", "renomear_arquivo",
+                 "baixar_arquivo_navegador")
 
-def catalogo(dominios=()):
-    import ferramentas
-    esquemas = ferramentas.esquemas(grupos=["geral", *dominios])
-    return [e for e in esquemas if e["function"]["name"] not in EXCLUIDAS]
+
+def mesa(dominios=(), abertas=()):
+    """Núcleo + extras do agente visual, com busca no resto (mesa_ferramentas)."""
+    import mesa_ferramentas
+    m = mesa_ferramentas.mesa_geral(abertas=abertas, extras_base=EXTRAS_VISUAL,
+                                    excluir=EXCLUIDAS, rotulo="AGENTE-UI")
+    for dominio in dominios:
+        m.tratar(mesa_ferramentas.NOME_ABRIR, {"dominio": dominio})
+    return m
+
+
+def catalogo(dominios=(), abertas=()):
+    return mesa(dominios, abertas).esquemas()
 
 
 def texto_catalogo(esquemas):

@@ -41,7 +41,12 @@ def test_preferencia_persiste_e_pode_mudar_sem_reiniciar(tmp_path, monkeypatch):
 def test_turno_ptt_escolhe_modelo_selecionado_com_todas_as_ferramentas():
     chamadas = []
     estado = {"rapido": True}
+    import time
     ambiente = {
+        # Desde 14/10 o PTT também marca o PC como em uso (presenca_pc).
+        "time": time,
+        "_presenca_pc": SimpleNamespace(registrar_uso_emily=lambda: None),
+        "ultimo_uso_usuario": 0,
         "preferencias": SimpleNamespace(obter=lambda chave, padrao: estado["rapido"]),
         "_executar_turno_voz_rapido": lambda texto: chamadas.append(("rapido", texto)) or "Luna",
         "_executar_turno_com_ferramentas": lambda texto, canal: (

@@ -75,6 +75,14 @@ possiveis_dados = [
     (".env", "."),             # chaves de API (lidas do cwd pelo llm.py)
     ("requirements.txt", "."), # inventário de dependências (diagnóstico/update)
     ("assets", "assets"),      # modelos RNNoise e Silero VAD
+    # Scripts que a programação roda num Python SEPARADO (python script.py).
+    # Embutidos no PYZ eles não servem: precisam existir como arquivo em
+    # _internal. Sem eles o executor de testes caía antes de rodar (17/10).
+    ("programacao_worker.py",   "."),
+    ("programacao_preview.py",  "."),
+    ("programacao_deploy.py",   "."),
+    ("programacao_ambiente.py", "."),  # importado pelo worker
+    ("emily_sandbox.py",        "."),  # copiado como agente para dentro da caixa de areia
     # Estado persistente que já existir entra junto
     ("memoria.json",      "."),
     ("agenda.json",       "."),
@@ -82,6 +90,8 @@ possiveis_dados = [
     ("config.yaml",       "."),
     ("emily_cache.json",  "."),
 ]
+
+SCRIPTS_PROGRAMACAO = [o for o, _ in possiveis_dados if o.startswith("programacao_")]
 
 dados_extras = []
 for origem, destino in possiveis_dados:
@@ -106,6 +116,17 @@ if not os.path.isdir(_headless):
     raise RuntimeError(f"Chromium headless não encontrado em {_headless}")
 dados_extras.append(f"{_headless}{SEP}playwright-browsers/chromium_headless_shell-{_revisao}")
 print(f"[BUILD] Incluindo Chromium headless do Playwright: revisão {_revisao}")
+# O navegador interno usa o Chromium completo (headless novo), que não se
+# anuncia como HeadlessChrome nem expõe navigator.webdriver; o shell fica
+# só como reserva se o completo falhar.
+_completo = os.path.join(_cache_browsers, f"chromium-{_revisao}")
+if not os.path.isdir(_completo):
+    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
+if os.path.isdir(_completo):
+    dados_extras.append(f"{_completo}{SEP}playwright-browsers/chromium-{_revisao}")
+    print(f"[BUILD] Incluindo Chromium completo do Playwright: revisão {_revisao}")
+else:
+    print("[BUILD] Chromium completo ausente; navegador interno usará o headless shell.")
 
 # ─────────────────────────────────────────────────────────────────
 # HIDDEN IMPORTS — MÓDULOS DA EMILY
@@ -317,6 +338,13 @@ print(f"[BUILD] Manifesto do embutido gravado "
 # O PyInstaller copia os dados com o modo padrão (644/755), então o .env e o
 # config.yaml do pacote ficavam legíveis por qualquer usuário do sistema
 # mesmo com o original em 600. Chave de API só pro dono.
+# Sem estes o executor da programação quebra em silêncio; melhor o build falhar.
+_scripts_faltando = [n for n in SCRIPTS_PROGRAMACAO
+                     if not os.path.isfile(os.path.join(dist_emily, "_internal", n))]
+if _scripts_faltando:
+    sys.exit(f"[BUILD] ERRO: scripts da programação fora do pacote: {_scripts_faltando}")
+print(f"[BUILD] Scripts da programação conferidos em _internal/ ({len(SCRIPTS_PROGRAMACAO)})")
+
 for _segredo in (".env", "config.yaml"):
     _caminho_segredo = os.path.join(dist_emily, "_internal", _segredo)
     if os.path.isfile(_caminho_segredo):

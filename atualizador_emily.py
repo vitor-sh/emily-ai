@@ -324,6 +324,22 @@ def _itens_da_origem(origem: Path) -> List[Path]:
     return itens
 
 
+def _pacotes_com_mudanca(itens: List[Path], mudou) -> set:
+    """Pacotes de código com algum .py alterado.
+
+    O finder do runtime só assume um pacote quando o __init__.py dele está no
+    override; com só alguns submódulos copiados, os do pacote embutido continuam
+    vencendo e o código novo misturava com o velho (ex.: integracao.py antigo sem
+    componentes_sincronia). Por isso um pacote alterado vai inteiro.
+    """
+    pacotes = set()
+    for relativo in itens:
+        if relativo.suffix == ".py" and len(relativo.parts) > 1 \
+                and relativo.parts[0] in _PACOTES_CODIGO and mudou(relativo):
+            pacotes.add(relativo.parts[0])
+    return pacotes
+
+
 def _staging_dir() -> Optional[Path]:
     internal = _caminho_internal()
     return internal / _STAGING if internal else None
@@ -398,9 +414,14 @@ def estado_atualizacao() -> Dict:
                                     and hash_build != hash_agora)
 
     novos, mudados, removidos, assets = [], [], [], []
-    for relativo in _itens_da_origem(origem):
+    itens = _itens_da_origem(origem)
+    inteiros = _pacotes_com_mudanca(itens, lambda rel: _hash_do_que_vale(
+        internal / rel, _nome_modulo(rel)) != _hash_arquivo(origem / rel))
+    for relativo in itens:
         alvo = internal / relativo
-        if relativo.suffix == ".py":
+        if relativo.suffix == ".py" and relativo.parts[0] in inteiros and not alvo.exists():
+            mudados.append(str(relativo))
+        elif relativo.suffix == ".py":
             base = _nome_modulo(relativo)
             if not alvo.exists() and not _base_embutida():
                 # Sem manifesto do build não dá pra comparar com o embutido:
@@ -637,9 +658,14 @@ def aplicar_atualizacao(reiniciar: bool = True) -> str:
     #    build). Módulo igual ao embutido NÃO vai pro ensaio — sem isto o
     #    aplicar copiaria os 54 de novo mesmo quando o estado mostra 2.
     pendentes: List[Tuple[str, Path]] = []
-    for relativo in _itens_da_origem(origem):
+    itens = _itens_da_origem(origem)
+    inteiros = _pacotes_com_mudanca(itens, lambda rel: _hash_do_que_vale(
+        internal / rel, _nome_modulo(rel)) != _hash_arquivo(origem / rel))
+    for relativo in itens:
         alvo = internal / relativo
-        if relativo.suffix == ".py":
+        if relativo.suffix == ".py" and relativo.parts[0] in inteiros and not alvo.exists():
+            mudou = True
+        elif relativo.suffix == ".py":
             mudou = (_hash_do_que_vale(alvo, _nome_modulo(relativo))
                      != _hash_arquivo(origem / relativo))
         else:

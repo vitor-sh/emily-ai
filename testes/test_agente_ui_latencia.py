@@ -65,6 +65,25 @@ def test_prompt_cache_prefixo_estavel_sem_perder_contexto(monkeypatch):
         assert pedidos[indice][0][0]['images'][0]['data'] == 'imagem'
 
 
+def test_prompt_prefere_caminho_curto_com_area_de_transferencia(monkeypatch):
+    import modelo
+    import config_agente_visual
+    monkeypatch.setattr(desktop_backend, 'descrever_ambiente_desktop', lambda: 'Linux/KDE')
+    monkeypatch.setattr(config_agente_visual, 'configuracao', lambda: {'modelo': 'teste'})
+    pedidos = []
+    def chamar(mensagens, **kwargs):
+        pedidos.append(mensagens)
+        return '{"acao":"pressionar","texto":"enter"}'
+    monkeypatch.setattr(modelo.llm, 'chamar', chamar)
+    modelo.decidir_proxima_acao_ui('imagem', 'manda um icone no whatsapp', [], [], 'persona',
+        catalogo_ferramentas=[], resultados_ferramentas=[])
+    texto = pedidos[0][0]['content']
+    assert '24. CAMINHO MAIS CURTO' in texto
+    assert 'Copiar imagem' in texto and 'ctrl+v' in texto
+    # A regra fica no prefixo estável, antes dos dados da tarefa (cache do provedor).
+    assert texto.index('24. CAMINHO MAIS CURTO') < texto.index('OBJETIVO DO VITOR:')
+
+
 def test_metricas_contam_tentativas_sem_ocultar_falha(monkeypatch):
     monkeypatch.setattr(agente_ui, '_contexto_fixo_padrao', lambda: '')
     chamadas = []

@@ -74,7 +74,9 @@ def registrar_catalogo(registrar, Ferramenta, consulta, ResultadoFerramenta, rec
 
     registrar(Ferramenta(
         nome="nuvem_status", grupo=grupo, somente_leitura=True, paralelizavel=True,
-        descricao="Consulta uso de espaço, economia por deduplicação e estado da sincronização remota.",
+        descricao=("Consulta o disco de ARQUIVOS da Emily Cloud: uso de espaço, economia por "
+                   "deduplicação e sincronização com o S3. NÃO é o servidor Oracle: para ver "
+                   "se a nuvem/Oracle está no ar, use oracle_status."),
         propriedades={}, executar=lambda: consulta(str(service.status())),
     ))
 

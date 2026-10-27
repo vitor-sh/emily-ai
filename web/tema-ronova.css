@@ -1,0 +1,255 @@
+/* Tema Ronova — vermelho e preto, com olhos. Só vale com <html data-tema="ronova">.
+   O tema padrão não muda: este arquivo não tem efeito sem o atributo. As cores fixas
+   dos outros .css chegam aqui pelas variáveis --t-* (geradas), então o app inteiro troca. */
+
+html[data-tema="ronova"] {
+  color-scheme: dark;
+  --bg:#0c0507; --bg-side:#080304; --bg-raise:#150a0d; --bg-hover:#1f0f13; --bg-active:#2a1318;
+  --line:#2e1318; --line-forte:#46202a;
+  --txt:#f2e8e8; --txt-2:#b9a0a6; --txt-3:#7d6169;
+  --acento:#d42c3b; --acento-mo:#ef4b5a; --acento-fu:rgba(212,44,59,.16);
+  --ok:#7cae8a; --aviso:#e8b84a; --erro:#ff9a8a;
+  --serif: "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --raio:5px; --raio-g:7px; --raio-p:3px;
+  --brilho: 0 0 18px rgba(212,44,59,.35);
+  --t-171512: #0e0909;
+  --t-171614: #080304;
+  --t-1a0f0f: #100708;
+  --t-1a1917: #0a0406;
+  --t-1c1b19: #0c0507;
+  --t-1d1915: #120a0b;
+  --t-201c16: #130a0b;
+  --t-211b15: #140a0b;
+  --t-211b18ed: #140b0ced;
+  --t-211d19: #140c0d;
+  --t-241912: #160809;
+  --t-241a1640: #160a0b40;
+  --t-241f18: #160b0c;
+  --t-27221e: #180e0f;
+  --t-28251e: #180e0f;
+  --t-29241f: #190f10;
+  --t-2b251f: #1a0f10;
+  --t-30241e: #1d0e0f;
+  --t-302a24: #1d1112;
+  --t-302d29: #2e1318;
+  --t-322a24: #1e1112;
+  --t-332d27: #1f1214;
+  --t-3a1a1a: #230c0e;
+  --t-3b3029: #241315;
+  --t-3d362f: #251618;
+  --t-40372e: #271617;
+  --t-44352c: #291516;
+  --t-44362b: #291416;
+  --t-453227: #2a1214;
+  --t-484038: #3a2d2e;
+  --t-493128: #472124;
+  --t-49332655: #2c111455;
+  --t-4a3425: #2c1113;
+  --t-4a3428: #482124;
+  --t-4b3528: #492124;
+  --t-4c3e35: #4a2d2f;
+  --t-54392b: #522327;
+  --t-574132: #55292d;
+  --t-584737: #462c2e;
+  --t-593a29: #572125;
+  --t-5b493a: #492e30;
+  --t-5d332d: #5b2429;
+  --t-5e5042: #4b3536;
+  --t-615244: #4e3638;
+  --t-635144: #60393d;
+  --t-655242: #513536;
+  --t-65594d: #513e3f;
+  --t-695747: #54393a;
+  --t-6e6a63: #7d6169;
+  --t-705b4b: #6d3f43;
+  --t-715746: #6e3a3f;
+  --t-71604d: #5a3e3f;
+  --t-74604e: #5d3e40;
+  --t-75604a: #5e3b3d;
+  --t-75604d: #5e3e40;
+  --t-76604c: #5e3d3f;
+  --t-79563e: #763238;
+  --t-795c48: #763c41;
+  --t-7a624f: #774247;
+  --t-8e713d: #723135;
+  --t-90644d: #8d3f46;
+  --t-90715a: #8c4b51;
+  --t-963e33: #932630;
+  --t-9d4f3c: #9a2e37;
+  --t-9d603e: #9a3039;
+  --t-a49788: #a59c87;
+  --t-a5a19a: #b9a0a6;
+  --t-a94f32: #a6232f;
+  --t-a9503f: #a6303a;
+  --t-a9927e: #aa9c7d;
+  --t-ab4932: #a8232f;
+  --t-ae4941: #ab313c;
+  --t-b29a85: #b3a484;
+  --t-b36a58: #bb4852;
+  --t-b5734730: #b1364230;
+  --t-b58a57: #b79955;
+  --t-b66b51: #bf404b;
+  --t-b67c5b: #be4a55;
+  --t-b7ab9d: #b8af9c;
+  --t-b7afa3: #b8b1a2;
+  --t-b86544: #b4333f;
+  --t-b8aa96: #b9ae95;
+  --t-b9884a: #bc9847;
+  --t-b9a795: #baae94;
+  --t-b9aa9b: #bab09a;
+  --t-ba835f: #c24e59;
+  --t-baafa2: #bbb3a1;
+  --t-bfb6aa: #c0b9a9;
+  --t-c16f44: #cb3240;
+  --t-c2b4a3: #c3b9a2;
+  --t-c49477: #ca6770;
+  --t-c57b51: #cf3f4c;
+  --t-c58361: #cd505b;
+  --t-c68d62: #ce515c;
+  --t-c8aa91: #c9b790;
+  --t-c8c1b8: #c8c3b8;
+  --t-c96442: #d42c3b;
+  --t-c964420a: #d42c3b0a;
+  --t-c9644210: #d42c3b10;
+  --t-c9644215: #d42c3b15;
+  --t-c9644220: #d42c3b20;
+  --t-c9644225: #d42c3b25;
+  --t-c9644240: #d42c3b40;
+  --t-c9644250: #d42c3b50;
+  --t-c9644280: #d42c3b80;
+  --t-cabcad: #cbc1ac;
+  --t-cbb6a16b: #ccbea06b;
+  --t-cc835e: #d54c58;
+  --t-cdc7bd: #cdc8bd;
+  --t-ce633ce0: #da2838e0;
+  --t-ce935f: #d1ad5c;
+  --t-cec2b6: #cfc7b5;
+  --t-cf682de0: #cc1c2ce0;
+  --t-cf986d: #d75c67;
+  --t-cfa784: #d1b882;
+  --t-d18c65: #da535f;
+  --t-d39770: #db5e6a;
+  --t-d3a35c: #d6af59;
+  --t-d3a88a: #d87a83;
+  --t-d57a55: #df4250;
+  --t-d58865: #de535f;
+  --t-d59371: #dd5f6b;
+  --t-d67a51: #e13d4c;
+  --t-d69e74: #de626e;
+  --t-d69f6a18: #d9b66718;
+  --t-d6b9a1: #d7c6a0;
+  --t-d7c8b6: #d8cdb5;
+  --t-d7d2ca: #d7d3ca;
+  --t-d89b6604: #dbb66304;
+  --t-d89b6606: #dbb66306;
+  --t-d89b6630: #dbb66330;
+  --t-d8a65e: #dbb35b;
+  --t-d98275: #e1636f;
+  --t-d98a80: #e06f79;
+  --t-d9975a: #dcb357;
+  --t-d9d1c4: #dad3c3;
+  --t-dba77b: #ddbe79;
+  --t-dc8c66: #e55360;
+  --t-dd7d5c: #e74857;
+  --t-ddad78: #e0bf75;
+  --t-ddae8e: #e37d87;
+  --t-ded5c9: #dfd8c8;
+  --t-dfccb2: #e0d1b1;
+  --t-e07b7b: #e86974;
+  --t-e0a195: #e5858d;
+  --t-e29369: #ec5663;
+  --t-e2936933: #ec566333;
+  --t-e2c5a0: #e4ce9e;
+  --t-e3ddd4: #e3ded4;
+  --t-e4ad87: #eb7580;
+  --t-e59362: #ef4e5c;
+  --t-e5c07b: #e8c578;
+  --t-e6a782: #ee707b;
+  --t-e7c48b: #e9cb89;
+  --t-e7e4df: #e7e5df;
+  --t-e8b86d: #ebc36a;
+  --t-e8c07a: #ebc777;
+  --t-e9956b: #f35765;
+  --t-e99b78: #f26571;
+  --t-e9ad88: #f07681;
+  --t-e9b892: #ef808a;
+  --t-ec544d: #f93748;
+  --t-ece8e2: #ece9e2;
+  --t-ed9c72: #f75e6c;
+  --t-eda093: #f4818b;
+  --t-ede7dc: #ede8dc;
+  --t-edebe7: #f2e8e8;
+  --t-ee7b7b: #f76774;
+  --t-ee9a8d: #f57a85;
+  --t-eee6da: #eee8d9;
+  --t-eee7dc: #eee9dc;
+  --t-efb660: #f3c45c;
+  --t-efdeca: #f0e4c9;
+  --t-f0b492: #f77f8a;
+  --t-f0e5d7: #f1e8d6;
+  --t-f0ece5: #f0ede5;
+  --t-f0ece6: #f0ede6;
+  --t-f2a273: #fc5e6d;
+  --t-f2c4aa: #f798a1;
+  --t-f2eae0: #f2ede0;
+  --t-f2ebdf: #f2ecdf;
+  --t-f3ede4: #f3eee4;
+  --t-f3f0eb: #f3f1eb;
+  --t-f4a66b: #ff5665;
+  --t-f4af27cc: #f9b622cc;
+  --t-f4ede2: #f4efe2;
+  --t-f4f1ec: #f4f2ec;
+  --t-f5ab72: #ff5d6c;
+  --t-f5b49e: #fc8b95;
+  --t-f5d9c6: #f8b6bc;
+  --t-f85149: #ff384a;
+  --t-ffb35c: #ffcc5c;
+  --t-ffcfae: #ffa1aa;
+  --t-ffd9a8: #ffe4a8;
+  --t-ffe9b8: #ffe9b8;
+  --t-fff0de: #fff5de;
+  --t-fff5e4: #fff7e4;
+  --t-rgb-16-14-12: 10,6,6;
+  --t-rgb-201-100-66: 212,44,59;
+  --t-rgb-207-107-92: 216,74,86;
+  --t-rgb-23-22-20: 8,3,4;
+  --t-rgb-232-184-109: 235,195,106;
+  --t-rgb-237-235-231: 242,232,232;
+  --t-rgb-245-164-110: 255,89,104;
+  --t-rgb-28-27-25: 12,5,7;
+  --t-rgb-36-31-24: 22,11,12;
+}
+
+html[data-tema="ronova"] ::selection { background:#d42c3b; color:#fff; }
+html[data-tema="ronova"] body {
+  background:
+    radial-gradient(90% 55% at 50% -12%, rgba(212,44,59,.18), transparent 70%),
+    radial-gradient(70% 40% at 100% 110%, rgba(120,12,30,.22), transparent 70%),
+    var(--bg);
+}
+html[data-tema="ronova"] *:focus-visible { outline:2px solid var(--acento-mo); outline-offset:2px; }
+html[data-tema="ronova"] * { scrollbar-color: #5a1f2b transparent; }
+
+/* Barra de cima: um fio de luz vermelha embaixo */
+html[data-tema="ronova"] .barra {
+  box-shadow: 0 1px 0 rgba(239,75,90,.28), 0 10px 26px -14px rgba(212,44,59,.6);
+}
+html[data-tema="ronova"] .lateral {
+  background: linear-gradient(180deg, transparent 55%, rgba(212,44,59,.09)), var(--bg-side);
+}
+
+/* Presença dela: anel vermelho em volta do avatar, como um olho aberto */
+html[data-tema="ronova"] .hero-anel {
+  border-color: rgba(239,75,90,.6);
+  box-shadow: var(--brilho), inset 0 0 14px rgba(212,44,59,.3);
+}
+html[data-tema="ronova"] .hero-oi { letter-spacing:.01em; text-shadow: 0 0 28px rgba(212,44,59,.35); }
+html[data-tema="ronova"] .status-ponto { box-shadow: 0 0 8px currentColor; }
+html[data-tema="ronova"] .btn-enviar:not(:disabled) { box-shadow: var(--brilho); }
+html[data-tema="ronova"] .btn-linha.destaque,
+html[data-tema="ronova"] .btn-linha.primario { box-shadow: 0 0 14px -4px rgba(212,44,59,.7); }
+
+html[data-tema="ronova"] .hero { position:relative; z-index:1; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-tema="ronova"] .ambiente-mancha { animation:none; }
+}

@@ -1217,16 +1217,17 @@ def falar_na_call_stream(texto: str, cancelar_se=None):
     return bool(tocou)
 
 
-def _transcrever_audio(audio: sr.AudioData) -> str:
+def _transcrever_audio(audio: sr.AudioData = None, wav: bytes = None) -> str:
     try:
-        import audio_preprocessing
-        wav = audio_preprocessing.preprocess_audio(
-            audio.get_raw_data(),
-            sample_rate=audio.sample_rate,
-            channels=1,
-            sample_width=audio.sample_width,
-            source="ptt",
-        )
+        if wav is None:
+            import audio_preprocessing
+            wav = audio_preprocessing.preprocess_audio(
+                audio.get_raw_data(),
+                sample_rate=audio.sample_rate,
+                channels=1,
+                sample_width=audio.sample_width,
+                source="ptt",
+            )
         if not wav:
             return ''
         buffer = io.BytesIO(wav)
@@ -1497,7 +1498,8 @@ def capturar_atalho_ptt(requisicao: str | None = None) -> dict:
         tecla_ptt.finalizar_captura(token)
 
 
-def ouvir_ptt(tecla: str | None = None, callback_gravando=None) -> str:
+def ouvir_ptt(tecla: str | None = None, callback_gravando=None,
+              callback_transcrevendo=None) -> str:
     """
     Push-to-talk: BLOQUEIA esperando o botão, grava enquanto ele está
     apertado, e devolve a transcrição.
@@ -1640,6 +1642,14 @@ def ouvir_ptt(tecla: str | None = None, callback_gravando=None) -> str:
 
     frames = []
     stream = None
+    # Limpeza do áudio ao vivo: o RNNoise processa enquanto você fala, e ao soltar
+    # o botão sobra só a cauda. Sem isso a limpeza toda corria depois de soltar.
+    try:
+        import audio_preprocessing
+        preproc = audio_preprocessing.PreprocessadorPTT(TAXA_AUDIO)
+    except Exception as exc:  # noqa: BLE001 - cai no caminho antigo
+        print(f"[PTT] pré-processamento ao vivo indisponível: {exc}")
+        preproc = None
     try:
         if callback_gravando:
             callback_gravando()
@@ -1655,23 +1665,37 @@ def ouvir_ptt(tecla: str | None = None, callback_gravando=None) -> str:
         if codigo_evdev is not None or codigo_tecla_evdev is not None:
             while not _botao_solto_evdev(dispositivo, codigo_alvo):
                 if mudou():
+                    if preproc is not None:
+                        preproc.cancelar()
                     return ""
                 data = stream.read(CHUNK_AUDIO, exception_on_overflow=False)
                 frames.append(data)
+                if preproc is not None:
+                    preproc.alimentar(data)
         elif eh_mouse:
             while not solto.is_set():
                 if mudou():
+                    if preproc is not None:
+                        preproc.cancelar()
                     return ""
                 data = stream.read(CHUNK_AUDIO, exception_on_overflow=False)
                 frames.append(data)
+                if preproc is not None:
+                    preproc.alimentar(data)
         else:
             while keyboard.is_pressed(tecla_escuta):
                 if mudou():
+                    if preproc is not None:
+                        preproc.cancelar()
                     return ""
                 data = stream.read(CHUNK_AUDIO, exception_on_overflow=False)
                 frames.append(data)
+                if preproc is not None:
+                    preproc.alimentar(data)
     except OSError as exc:
         print(f"[PTT] Áudio ou dispositivo de entrada indisponível: {exc}")
+        if preproc is not None:
+            preproc.cancelar()
         time.sleep(0.3)
         return ""
     finally:
@@ -1693,11 +1717,28 @@ def ouvir_ptt(tecla: str | None = None, callback_gravando=None) -> str:
 
     if len(frames) < 5:
         print("[PTT] Gravação muito curta, ignorando...")
+        if preproc is not None:
+            preproc.cancelar()
         return ""
 
+    # Soltou o botão: a interface sai de "Gravando" na hora.
+    if callback_transcrevendo:
+        try:
+            callback_transcrevendo()
+        except Exception:  # noqa: BLE001 - status é enfeite
+            pass
     raw_data = b"".join(frames)
-    audio = sr.AudioData(raw_data, TAXA_AUDIO, 2)
-    texto = _transcrever_audio(audio)
+    wav = None
+    if preproc is not None:
+        try:
+            wav = preproc.finalizar("ptt")
+        except Exception as exc:  # noqa: BLE001 - caminho antigo abaixo
+            print(f"[PTT] pré-processamento ao vivo falhou: {exc}")
+            wav = None
+    if wav is not None and not wav:
+        return ""          # o VAD não achou fala
+    texto = (_transcrever_audio(wav=wav) if wav
+             else _transcrever_audio(sr.AudioData(raw_data, TAXA_AUDIO, 2)))
     if texto:
         print(f"[PTT] Você disse: {texto}")
     return texto

@@ -89,7 +89,7 @@ def test_pergunta_factual_com_imagem_mantem_resposta_no_chat(monkeypatch):
         def definir_limite_decisao_texto(self, *_): pass
         def quer_ferramenta(self): return False
         def texto(self): return iter(['Essa imagem mostra um painel. Quer detalhes?'])
-    monkeypatch.setattr(ferramentas, 'esquemas_com_dominios', lambda *_: [
+    monkeypatch.setattr(ferramentas, 'esquemas_com_dominios', lambda *_a, **_k: [
         ferramentas.CATALOGO['perguntar_usuario_tarefa'].esquema()])
     monkeypatch.setattr(modelo, '_pedido_confirmado_apos_pergunta', lambda texto, _: pedidos.append(texto) or '')
     monkeypatch.setattr(modelo, '_pedido_pendente_para_retentativa', lambda *_: '')
@@ -102,6 +102,12 @@ def test_pergunta_factual_com_imagem_mantem_resposta_no_chat(monkeypatch):
         catalogos.append(kwargs.get('ferramentas', kwargs.get('tools', [])))
         return Fluxo()
     monkeypatch.setattr(llm, 'chamar_com_ferramentas', chamar)
+    # Quem autoriza ação é o pedido LITERAL; o texto do OCR nunca vira ordem.
+    import politica_agente
+    autorizados = []
+    original = politica_agente.autorizador
+    monkeypatch.setattr(politica_agente, 'autorizador',
+                        lambda pedido, *a, **k: autorizados.append(pedido) or original(pedido, *a, **k))
     anterior = list(modelo.historico)
     try:
         modelo.historico.clear()
@@ -111,5 +117,5 @@ def test_pergunta_factual_com_imagem_mantem_resposta_no_chat(monkeypatch):
     finally:
         modelo.historico[:] = anterior
     assert resposta == 'Essa imagem mostra um painel. Quer detalhes?'
-    assert pedidos == ['O que você acha?']
-    assert catalogos == [[]]
+    assert autorizados and all(p == 'O que você acha?' for p in autorizados)
+    assert len(catalogos) == 1  # respondeu numa volta, sem forçar ferramenta

@@ -2796,7 +2796,11 @@ def chamar(
     if mensagens and isinstance(mensagens[0], Mensagem):
         canonicas = list(mensagens)
     else:
-        canonicas = normalizar_mensagens(mensagens)
+        # Par chamada/resultado sempre válido: um laço interrompido, uma
+        # compactação que cortou no meio ou um resultado duplicado viravam 400
+        # do provedor. Não muda nada quando o histórico já está certo.
+        import saida_ferramentas
+        canonicas = normalizar_mensagens(saida_ferramentas.normalizar_pares(mensagens))
 
     if not canonicas:
         raise ErroResposta(f"rota '{rota_nome}' recebeu lista de mensagens vazia")

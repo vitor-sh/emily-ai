@@ -44,14 +44,43 @@ def instalar_proxy(namespace):
             return invoke
         namespace[name] = wrap(original, name, signature)
 
+# Grupos que rodam inteiros na Oracle, sem precisar do PC:
+#   programacao — a cópia de trabalho mora aqui (testes, prévia, APK, aplicar)
+#   oracle      — status/logs/reinício deste próprio servidor
+GRUPOS_LOCAIS_NA_NUVEM = frozenset({'discord', 'programacao', 'oracle'})
+
+FERRAMENTAS_LOCAIS_NA_NUVEM = frozenset({
+    'pesquisar_internet', 'hora_atual', 'perguntar_usuario_tarefa',
+    # Memória: a Oracle tem a própria pasta de memória (EMILY_MEMORIA_PASTA).
+    'lembrar_fatos', 'guardar_fato', 'esquecer_fato',
+    'contexto_recuperar', 'contexto_ler_mensagem', 'atualizar_plano',
+    # A casa fala com a nuvem da Tuya: funciona na Oracle sem o PC.
+    'casa_estado', 'controlar_luz', 'controlar_tomada', 'agendar_casa',
+    # Vigia de novidades: mora na Oracle, a configuração também.
+    'novidades', 'rotina_vitor', 'lore_genshin',
+    'ver_canais_discord', 'ler_chat_discord', 'mandar_mensagem_discord',
+    'responder_mensagem_discord', 'mandar_dm_discord',
+    # Emily TV 3.x: falam com a TV pelo relay daqui mesmo, sem o PC.
+    'falar_na_tv', 'mostrar_na_tv', 'midia_tv', 'tela_tv', 'ouvir_pela_tv',
+    'protetor_tela_tv', 'abrir_app_tv', 'abrir_app_instalado_tv',
+})
+
+
+def _github_configurado_aqui():
+    try:
+        import github_api
+        return bool(github_api.GITHUB_TOKEN)
+    except Exception:  # noqa: BLE001 - sem módulo/token: segue pelo PC
+        return False
+
+
 def ferramenta_local_na_nuvem(f):
-    return f.grupo == 'discord' or f.nome in {
-        'pesquisar_internet', 'hora_atual', 'perguntar_usuario_tarefa', 'lembrar_fatos',
-        # A casa fala com a nuvem da Tuya: funciona na Oracle sem o PC.
-        'casa_estado', 'controlar_luz', 'controlar_tomada', 'agendar_casa',
-        'ver_canais_discord', 'ler_chat_discord', 'mandar_mensagem_discord',
-        'responder_mensagem_discord', 'mandar_dm_discord',
-    }
+    if f.grupo in GRUPOS_LOCAIS_NA_NUVEM or f.nome in FERRAMENTAS_LOCAIS_NA_NUVEM:
+        return True
+    # GitHub só roda aqui se esta máquina tiver token; senão continua indo pro PC.
+    if f.grupo == 'github' or f.nome.startswith('github_'):
+        return _github_configurado_aqui()
+    return False
 
 def executar_no_pc(nome, argumentos, contexto):
     from ferramentas import ResultadoFerramenta

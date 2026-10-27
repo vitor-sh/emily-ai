@@ -14,6 +14,17 @@ import pytest
 import emily_primeiro_inicio as inicio
 
 
+@pytest.fixture(autouse=True)
+def _ambiente_restaurado():
+    """inicio.aplicar() escreve direto em os.environ (perfil público). Sem
+    restaurar, os testes seguintes herdavam EMILY_PROVEDOR_LLM=publico e o
+    arquivo de preferências do perfil de teste."""
+    antes = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(antes)
+
+
 @pytest.fixture
 def provedor():
     chamadas = []
@@ -163,9 +174,13 @@ assert not carregar_config().habilitada
 assert carregar_config().pasta_dados == Path(os.environ["EMILY_DATA_DIR"]) / "memoria_unificada"
 print("Perfil público e roteamento conferidos")
 '''
+    import site
     env = {**os.environ, "PYTHONPATH": str(raiz), "TEST_PROFILE": str(tmp_path / "publico"),
            "TEST_API_BASE": base, "HOME": str(tmp_path / "casa"), "XDG_CONFIG_HOME": str(tmp_path / "casa/config"),
-           "XDG_DATA_HOME": str(tmp_path / "casa/dados")}
+           "XDG_DATA_HOME": str(tmp_path / "casa/dados"),
+           # HOME falso simula o perfil limpo, mas as bibliotecas instaladas
+           # com --user (~/.local) continuam sendo as do sistema.
+           "PYTHONUSERBASE": site.getuserbase()}
     resultado = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
     assert resultado.returncode == 0, resultado.stderr[-1500:]
     assert "Perfil público e roteamento conferidos" in resultado.stdout

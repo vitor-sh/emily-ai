@@ -353,6 +353,107 @@ import music_gateway
 music_gateway.register(APP, _exigir_token_pc)
 
 
+# ─── Ponte LOCAL do navegador para a Emily do PC ──────────────────────────────
+# O gateway segura a porta 8765 da extensão. A Emily desktop não consegue abrir
+# o próprio servidor ali, então ela manda os comandos por esta rota. Ela NÃO usa
+# o token do celular: exige um segredo aleatório gravado num arquivo 0600 do
+# usuário, que só processos locais dele conseguem ler. Tráfego que chega pelo
+# ngrok/relay também aparece como 127.0.0.1, por isso o loopback sozinho não
+# basta e cabeçalhos de proxy são recusados.
+CAMINHO_SEGREDO_NAVEGADOR = Path.home() / ".local/share/emily/ponte_navegador_local.secret"
+_segredo_navegador_local = ""
+
+
+def _ler_segredo_navegador_arquivo() -> str:
+    """Segredo gravado no arquivo, ou "" se não existir/for inválido."""
+    try:
+        valor = CAMINHO_SEGREDO_NAVEGADOR.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return valor if len(valor) >= 32 else ""
+
+def _preparar_segredo_navegador() -> str:
+    global _segredo_navegador_local
+    import secrets
+    CAMINHO_SEGREDO_NAVEGADOR.parent.mkdir(parents=True, exist_ok=True)
+    # Reaproveita o segredo existente: qualquer import do módulo (testes,
+    # scripts) regravaria o arquivo e deixaria o serviço rodando com outro
+    # segredo na memória, fazendo a extensão parecer desconectada.
+    existente = _ler_segredo_navegador_arquivo()
+    if existente:
+        _segredo_navegador_local = existente
+        return existente
+    novo = secrets.token_urlsafe(32)
+    temporario = CAMINHO_SEGREDO_NAVEGADOR.with_suffix(".tmp")
+    descritor = os.open(str(temporario), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descritor, "w", encoding="utf-8") as arquivo:
+        arquivo.write(novo)
+    os.replace(temporario, CAMINHO_SEGREDO_NAVEGADOR)
+    _segredo_navegador_local = novo
+    return novo
+
+
+def _pedido_navegador_local_ok() -> bool:
+    if request.remote_addr not in {"127.0.0.1", "::1"}:
+        return False
+    for cabecalho in request.headers.keys():
+        nome = cabecalho.lower()
+        if nome in {"x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"} or nome.startswith("ngrok-"):
+            return False
+    global _segredo_navegador_local
+    recebido = request.headers.get("X-Emily-Local", "")
+    if not recebido:
+        return False
+    if _segredo_navegador_local and hmac.compare_digest(recebido, _segredo_navegador_local):
+        return True
+    # O arquivo (0600, só do usuário) pode ter sido regravado por outro
+    # processo; aceita o valor atual dele em vez de recusar para sempre.
+    atual = _ler_segredo_navegador_arquivo()
+    if atual and hmac.compare_digest(recebido, atual):
+        _segredo_navegador_local = atual
+        return True
+    return False
+
+
+@APP.route("/local/navegador/status", methods=["GET"])
+def navegador_local_status():
+    if not _pedido_navegador_local_ok():
+        return jsonify({"ok": False, "erro": "proibido"}), 403
+    if _browser_bridge is None:
+        return jsonify({"ok": True, "conectado": False, "motivo": "ponte indisponível"})
+    return jsonify(_browser_bridge.status())
+
+
+@APP.route("/local/navegador/executar", methods=["POST"])
+def navegador_local_executar():
+    if not _pedido_navegador_local_ok():
+        return jsonify({"ok": False, "erro": "proibido"}), 403
+    if _browser_bridge is None:
+        return jsonify({"tipo": "erro", "mensagem": "ponte do navegador indisponível"}), 503
+    corpo = request.get_json(silent=True) or {}
+    acao = str(corpo.get("acao") or "").strip()
+    parametros = corpo.get("parametros") or {}
+    if not acao or not isinstance(parametros, dict):
+        return jsonify({"tipo": "erro", "mensagem": "pedido mal formado"}), 400
+    parametros.pop("request_id", None)
+    try:
+        timeout = float(corpo.get("timeout") or 12.0)
+    except (TypeError, ValueError):
+        timeout = 12.0
+    resposta = _browser_bridge.executar(acao, timeout=timeout, **parametros)
+    dados = resposta.get("browser")
+    if isinstance(dados, dict):
+        dados.pop("request_id", None)
+        return jsonify(dados)
+    return jsonify({"tipo": "erro", "mensagem": str(resposta.get("mensagem") or "sem resposta da extensão")})
+
+
+try:
+    _preparar_segredo_navegador()
+except OSError as _erro_segredo_nav:
+    _log(f"ponte local do navegador sem segredo: {_erro_segredo_nav}")
+
+
 @APP.route("/preferencias/sync", methods=["GET", "POST"])
 def preferencias_sync():
     negado = _exigir_token_pc()
@@ -539,14 +640,60 @@ def android_push_send():
             or not 1 <= len(titulo.strip()) <= 100 or not 1 <= len(texto.strip()) <= 1000):
         return jsonify({"ok": False, "erro": "título ou texto inválido"}), 400
     try:
-        resultado = enviar_push(titulo.strip(), texto.strip(),
-                                credentials_file=_cfg("EMILY_FIREBASE_SERVICE_ACCOUNT"))
+        if dados.get("falar") is True:
+            # Só dados: o app mostra a notificação E fala (com "notification" o Android
+            # exibiria sozinho e a Emily não falaria).
+            resultado = enviar_push_dados({"type": "casa_aviso", "titulo": titulo.strip()[:100],
+                                           "texto": texto.strip()[:900]},
+                                          credentials_file=_cfg("EMILY_FIREBASE_SERVICE_ACCOUNT"))
+        else:
+            resultado = enviar_push(titulo.strip(), texto.strip(),
+                                    credentials_file=_cfg("EMILY_FIREBASE_SERVICE_ACCOUNT"))
         return jsonify({"ok": True, "message_id": resultado.get("name", "")})
     except (RuntimeError, ImportError, OSError, ValueError) as erro:
         _log(f"push indisponível: {type(erro).__name__}: {erro}")
         return jsonify({"ok": False, "erro": "FCM indisponível ou não configurado"}), 503
     except requests.RequestException as erro:
         _log(f"FCM recusou envio: {type(erro).__name__}: {erro}")
+        return jsonify({"ok": False, "erro": "FCM recusou o envio"}), 502
+
+
+@APP.post("/android/push/chamado")
+def android_push_chamado():
+    """A Emily do PC chama o Vitor no celular (pergunta/permissão esperando resposta).
+
+    Só dados: o app monta a tela do chamado, fala e toca o alarme. Aceita só
+    pedido vindo do próprio PC, além do token.
+    """
+    if request.remote_addr not in ("127.0.0.1", "::1") or request.headers.get("X-Forwarded-For"):
+        return jsonify({"ok": False, "erro": "só a Emily do PC pode chamar"}), 403
+    negado = _exigir_token_pc()
+    if negado:
+        return negado
+    if request.content_length and request.content_length > 8192:
+        return jsonify({"ok": False, "erro": "pedido grande demais"}), 413
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, dict):
+        return jsonify({"ok": False, "erro": "JSON inválido"}), 400
+    ticket, tipo = dados.get("id"), dados.get("tipo")
+    if (not isinstance(ticket, str) or not re.fullmatch(r"[0-9a-f]{32}", ticket)
+            or tipo not in {"duvida", "login", "problema", "aprovacao", "fim"}):
+        return jsonify({"ok": False, "erro": "chamado inválido"}), 400
+    msg = {"type": "chamado", "id": ticket, "tipo": tipo}
+    if tipo != "fim":
+        for campo, limite in (("chamada", 300), ("bronca", 300), ("assunto", 600)):
+            valor = dados.get(campo)
+            if not isinstance(valor, str) or not valor.strip():
+                return jsonify({"ok": False, "erro": f"{campo} ausente"}), 400
+            msg[campo] = valor.strip()[:limite]
+    try:
+        resultado = enviar_push_dados(msg, credentials_file=_cfg("EMILY_FIREBASE_SERVICE_ACCOUNT"))
+        return jsonify({"ok": True, "message_id": resultado.get("name", "")})
+    except (RuntimeError, ImportError, OSError, ValueError) as erro:
+        _log(f"chamado indisponível: {type(erro).__name__}: {erro}")
+        return jsonify({"ok": False, "erro": "FCM indisponível ou não configurado"}), 503
+    except requests.RequestException as erro:
+        _log(f"FCM recusou chamado: {type(erro).__name__}: {erro}")
         return jsonify({"ok": False, "erro": "FCM recusou o envio"}), 502
 
 
@@ -1047,10 +1194,23 @@ def _sync_sem_desktop(caminho: str):
         except (TypeError, ValueError):
             desde = 0.0
         return jsonify({"ok": True, "agora": time.time(),
+                        "geracao": conversas.geracao_atual(),
                         "conversas": [c for c in conversas.listar()
                                       if c.get("mexida", 0) > desde],
                         "apagadas": [a for a in conversas.listar_apagadas()
                                      if a.get("quando", 0) > desde]})
+    if caminho == "chats/espera" and request.method == "GET":
+        # Mesmo long-poll do desktop: lê o contador do banco compartilhado.
+        try:
+            geracao = int(request.args.get("geracao", -1))
+        except (TypeError, ValueError):
+            geracao = -1
+        try:
+            timeout = min(25.0, max(0.0, float(request.args.get("timeout", 25))))
+        except (TypeError, ValueError):
+            timeout = 25.0
+        atual, mudou = conversas.esperar_mudanca(geracao, timeout=timeout)
+        return jsonify({"ok": True, "geracao": atual, "mudou": mudou})
     if caminho.startswith("chats/abrir/") and request.method == "GET":
         cid = caminho.removeprefix("chats/abrir/")
         meta = next((c for c in conversas.listar() if c.get("id") == cid), None)
@@ -1059,7 +1219,22 @@ def _sync_sem_desktop(caminho: str):
         return jsonify({"ok": True, "id": cid, "titulo": meta["titulo"],
                         "criada": meta["criada"], "mexida": meta["mexida"],
                         "ramo": meta.get("ramo", 0),
-                        "mensagens": conversas.abrir(cid)})
+                        "mensagens": conversas.abrir(cid),
+                        "versoes": conversas.versoes(cid)})
+    if caminho == "chats/versao" and request.method == "POST":
+        corpo = request.get_json(silent=True) or {}
+        try:
+            cid = str(corpo.get("id") or "").strip()
+            pedido, versao = int(corpo.get("pedido")), int(corpo.get("versao"))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "erro": "payload inválido"}), 400
+        if conversas.trocar_versao(cid, pedido, versao) is None:
+            return jsonify({"ok": False, "erro": "versão não encontrada"}), 404
+        meta = next((c for c in conversas.listar() if c.get("id") == cid), {})
+        return jsonify({"ok": True, "id": cid, "titulo": meta.get("titulo", "Conversa"),
+                        "criada": meta.get("criada", 0), "mexida": meta.get("mexida", 0),
+                        "ramo": meta.get("ramo", 0), "mensagens": conversas.abrir(cid),
+                        "versoes": conversas.versoes(cid)})
     if caminho == "chats/gravar" and request.method == "POST":
         corpo = request.get_json(silent=True) or {}
         try:

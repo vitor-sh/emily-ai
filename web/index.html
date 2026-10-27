@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Emily</title>
-<link rel="stylesheet" href="estilo.css?v=20261013-tempo">
+<script>try{var t=localStorage.getItem("emily_tema");if(t)document.documentElement.dataset.tema=t}catch(e){}</script>
+<link rel="stylesheet" href="estilo.css?v=20261017-codigo">
 <link rel="stylesheet" href="cloud.css">
 <link rel="stylesheet" href="editor.css?v=20261007-editor-clipboard-fix">
 <script src="editor-core.js?v=20261007" defer></script>
@@ -13,7 +14,8 @@
 <link rel="stylesheet" href="navegador-interno.css">
 <script src="navegador-interno.js" defer></script>
 <script src="progressive-reply.js?v=20261009" defer></script>
-<script src="app.js?v=20261013-tempo" defer></script>
+<script src="tema-ronova.js?v=20261014g" defer></script>
+<script src="app.js?v=20261017-codigo" defer></script>
 <link rel="stylesheet" href="emily-music.css">
 <script src="music-offline.js" defer></script>
 <script src="emily-music.js" defer></script>
@@ -22,7 +24,7 @@
 <script src="xadrez-audio.js" defer></script>
 <script src="xadrez.js?v=20261010-modelos-kiro" defer></script>
 <script src="cloud.js" defer></script>
-<link rel="stylesheet" href="dark-controls.css?v=20261007-editor-clipboard-fix"><script src="dark-controls.js?v=20261007-editor-clipboard-fix" defer></script></head>
+<link rel="stylesheet" href="dark-controls.css?v=20261007-editor-clipboard-fix"><link rel="stylesheet" href="tema-ronova.css?v=20261014e"><link rel="stylesheet" href="tema-ronova-olhos.css?v=20261014g"><script src="dark-controls.js?v=20261007-editor-clipboard-fix" defer></script></head>
 <body class="carregando">
 
 <!-- ══ TOOLBAR ══════════════════════════════════════════════════
@@ -169,6 +171,8 @@
         <span id="agente-ui-backend">Desktop</span>
       </div>
       <p class="agente-ui-aviso" id="agente-ui-aviso" hidden></p>
+      <p class="agente-ui-pensamento" id="agente-ui-pensamento" hidden></p>
+      <ol class="agente-ui-passos" id="agente-ui-passos" aria-label="Passos do agente visual" hidden></ol>
       <div class="agente-ui-acoes">
         <button class="agente-ui-btn" id="agente-ui-pausar" type="button">Pausar</button>
         <button class="agente-ui-btn" id="agente-ui-retomar" type="button" hidden>Continuar</button>

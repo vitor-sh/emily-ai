@@ -37,7 +37,7 @@ LIVRE = "livre"
 CONFIRMAR = "confirmar"
 BLOQUEADO = "bloqueado"
 
-MAX_SAIDA = 4000            # caracteres devolvidos ao modelo, por stream
+MAX_SAIDA = 4000            # legado; o orçamento real é saida_ferramentas.LIMITE_TOKENS
 _EXPIRA_CONFIRMACAO = 300   # segundos até a confirmação pendente morrer
 
 # Um terminal, dois shells: PowerShell no Windows, Bash/Zsh no Linux.
@@ -278,12 +278,60 @@ def descartar_pendente() -> None:
         _pendente = None
 
 
-_POWERSHELL_NO_LINUX = re.compile(
-    r"\b(?:powershell(?:\.exe)?|pwsh|New-Item|Set-Content|Add-Content|"
-    r"Get-ChildItem|Get-Content|Remove-Item|Start-Process|"
-    r"Invoke-Expression|Invoke-WebRequest)\b|\b[A-Z]:[\\/]",
+_CMDLET_PS = re.compile(
+    r"^(?:New|Set|Add|Get|Remove|Start|Stop|Invoke|Copy|Move|Rename|Test|Out|"
+    r"Write|Select|Where|ForEach|Clear|Expand|Compress|Import|Export)-[A-Za-z]+$",
     re.IGNORECASE,
 )
+_DRIVE_WINDOWS = re.compile(r"^[A-Za-z]:[\\/]")
+_SEPARADORES_SHELL = re.compile(r"&&|\|\||[;|\n]")
+_PREFIXOS_SHELL = frozenset({"sudo", "pkexec", "env", "time", "nohup", "exec", "command"})
+_PROGRAMAS_WINE = frozenset({"wine", "wine64", "winepath", "wineconsole", "wineserver"})
+_MSG_WINDOWS_NO_LINUX = (
+    "Este PC usa Linux; esse comando roda um programa ou caminho do Windows "
+    "que não existe aqui. Refaça a ação com ferramentas de arquivo ou sintaxe "
+    "Linux (para PowerShell no Linux, chame pwsh explicitamente)."
+)
+
+
+def _parece_windows_no_linux(cmd: str) -> bool:
+    """True só quando o PROGRAMA executado é do Windows.
+
+    Olha o primeiro programa de cada trecho (separado por ;, &&, || ou |), e
+    não a palavra solta: 'dnf install powershell' ou uma URL da Microsoft
+    passam; 'New-Item ...', 'powershell.exe ...' ou 'C:\\x' como programa não.
+    pwsh/powershell só passam se estiverem instalados aqui.
+    """
+    import shutil
+    for trecho in _SEPARADORES_SHELL.split(cmd or ""):
+        trecho = trecho.strip()
+        if not trecho:
+            continue
+        try:
+            partes = shlex.split(trecho)
+        except ValueError:
+            partes = trecho.split()
+        i = 0
+        while i < len(partes) and (
+            os.path.basename(partes[i]).lower() in _PREFIXOS_SHELL
+            or partes[i].startswith("-")
+            or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", partes[i])
+        ):
+            i += 1
+        if i >= len(partes):
+            continue
+        programa = partes[i]
+        base = os.path.basename(programa).lower()
+        if _CMDLET_PS.match(programa) or _DRIVE_WINDOWS.match(programa):
+            return True
+        if base.endswith(".exe") or base in {"cmd", "cmd.exe"}:
+            return True
+        if base in {"powershell", "pwsh"} and not shutil.which(base):
+            return True
+        if base not in _PROGRAMAS_WINE and any(
+                _DRIVE_WINDOWS.match(p) for p in partes[i + 1:]):
+            return True
+    return False
 _SHELL_ESPECIAL = re.compile(r"[;&|<>`\n]|\$\(")
 _INTERPRETADORES = frozenset({
     "bash", "sh", "zsh", "fish", "python", "python3", "perl", "ruby", "node",
@@ -320,9 +368,8 @@ def _precisa_admin_linux(primeiro: str, argumentos: list[str],
 
 def _preparar_linux(cmd: str):
     """Escolhe Bash comum ou autenticação gráfica para um comando administrativo simples."""
-    if _POWERSHELL_NO_LINUX.search(cmd):
-        return None, ("Este PC usa Linux; esse comando parece ser de PowerShell/Windows. "
-                      "Refaça a ação com ferramentas de arquivo ou sintaxe Linux.")
+    if _parece_windows_no_linux(cmd):
+        return None, _MSG_WINDOWS_NO_LINUX
     try:
         partes = shlex.split(cmd)
     except ValueError as e:
@@ -368,10 +415,10 @@ def _preparar_linux(cmd: str):
 # ═════════════════════════════════════════════════════════════════
 
 def _truncar(texto: str, limite: int = MAX_SAIDA) -> str:
-    texto = (texto or "").strip()
-    if len(texto) <= limite:
-        return texto
-    return texto[:limite] + f"\n... (saída truncada, {len(texto)} caracteres no total)"
+    """Compatibilidade: corte de começo+fim, com `limite` em caracteres."""
+    import saida_ferramentas
+    return saida_ferramentas.truncar_meio((texto or "").strip(),
+                                          max(1, limite // saida_ferramentas.BYTES_POR_TOKEN))
 
 
 _lock_processo = threading.Lock()
@@ -379,8 +426,12 @@ _processo_ativo: Optional[subprocess.Popen] = None
 
 
 def cancelar() -> str:
-    """Mata o comando em execução. Chamado pela ferramenta cancelar_terminal."""
-    global _processo_ativo
+    """Para os comandos em execução (inclusive os em segundo plano)."""
+    import processos
+    parados = processos.cancelar_todos()
+    if parados:
+        _log(f"cancelado pelo Vitor: {parados} processo(s)")
+        return "Comando interrompido." if parados == 1 else f"{parados} comandos interrompidos."
     with _lock_processo:
         p = _processo_ativo
     if p is None or p.poll() is not None:
@@ -402,36 +453,53 @@ def cancelar() -> str:
         return f"Não consegui matar o processo ({e}). Ele pode ter terminado sozinho."
 
 
+def tem_pendente(comando: str) -> bool:
+    """Há uma confirmação guardada para este comando exato (sem consumir)?"""
+    with _lock_pendente:
+        return bool(_pendente and _pendente[0] == _normalizar_para_comparar(comando)
+                    and time.monotonic() - _pendente[1] <= _EXPIRA_CONFIRMACAO)
+
+
+_TEXTO_CONFIRMAR = (
+    "Esse comando precisa da aprovação do Vitor ({motivo}). NÃO execute de novo "
+    "ainda. Explique o que ele faz e pergunte se pode. Quando ele confirmar, "
+    "chame de novo com o MESMO comando e confirmado=true.")
+
+
 def executar(comando: str, confirmado: bool = False, entrada: str = "",
-             autorizacao_direta: bool = False, cancelar_evento=None):
+             autorizacao_direta: bool = False, cancelar_evento=None, aprovar=None,
+             esperar_ms=None, interativo: bool = False):
     """
     Roda o comando ou explica por que não rodou.
 
-    entrada — texto mandado ao stdin do processo. Existe pra comandos que
-    PERGUNTAM algo durante a execução ("continuar? [S/N]"): a Emily
-    chama de novo com o MESMO comando e a resposta aqui, em vez de travar.
-    Nunca deve conter senha; autenticação administrativa no Linux usa pkexec.
-    Só faz sentido quando o comando pergunta ANTES de fazer o trabalho pesado;
-    os que perguntam no meio aceitam a resposta via prompt do próprio comando
-    (ex.: winget tem --accept-source-agreements).
+    Quem decide se roda, se pergunta e se vai pra sandbox é o
+    permissoes.decidir_comando (modo nas configurações + regras + comandos
+    seguros), no desenho do Codex. BLOQUEADO continua bloqueado sempre.
 
-    Devolve (texto, ok). ok=False é recusa ou falha; o modelo recebe o texto
-    completo e decide o que dizer ao Vitor.
+    entrada — texto mandado ao stdin do processo, pra comando que pergunta
+    ("continuar? [S/N]"). Nunca senha; admin no Linux usa pkexec.
+
+    aprovar(pedido) -> "sim" | "sempre" | "nao" | "" — pergunta ao Vitor na hora
+    (cartão do chat). "" = não deu pra perguntar: cai no vaivém antigo, em que
+    o modelo pergunta e repete com confirmado=true.
 
     autorizacao_direta — sinal interno do executor: dono confirmado, autonomia
-    experimental ligada e pedido explícito neste turno. Nunca libera BLOQUEADO.
+    experimental ligada e pedido explícito neste turno. Pula a pergunta, menos
+    no modo "sempre perguntar". Nunca libera BLOQUEADO.
+
+    Devolve (texto, ok). ok=False é recusa ou falha.
     """
+    import permissoes
     cmd = (comando or "").strip()
     if not cmd:
         return ("O comando veio vazio. Peça ao Vitor o que ele quer executar.", False)
 
-    if _E_LINUX and _POWERSHELL_NO_LINUX.search(cmd):
-        return ("Este PC usa Linux; esse comando parece ser de PowerShell/Windows. "
-                "Refaça a ação com ferramentas de arquivo ou sintaxe Linux.", False)
+    if _E_LINUX and _parece_windows_no_linux(cmd):
+        return (_MSG_WINDOWS_NO_LINUX, False)
 
-    nivel = classificar(cmd)
+    decisao = permissoes.decidir_comando(cmd)
 
-    if nivel == BLOQUEADO:
+    if decisao.acao == permissoes.PROIBIDO:
         _log(f"BLOQUEADO: {cmd[:120]}")
         descartar_pendente()
         return (
@@ -443,43 +511,122 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
             False,
         )
 
-    if nivel == CONFIRMAR and autorizacao_direta:
-        # O dono confirmou a intenção na própria ordem e habilitou o modo
-        # experimental. Pula somente o vaivém; BLOQUEADO já retornou acima.
-        descartar_pendente()
-        _log(f"autorização direta do dono: {cmd[:120]}")
-    elif nivel == CONFIRMAR and not confirmado:
-        guardar_pendente(cmd)
-        _log(f"aguardando confirmação: {cmd[:120]}")
-        return (
-            "Esse comando mexe no sistema de forma visível (instala/desinstala, "
-            "matou processo, mexe em serviço ou apaga arquivo). NÃO execute de "
-            "novo ainda. Explique ao Vitor o que o comando faz e pergunte se "
-            "pode. Quando ele confirmar, chame de novo com o MESMO comando e "
-            "confirmado=true.",
-            False,
-        )
+    sandbox = decisao.sandbox
+    if decisao.acao == permissoes.PERGUNTAR:
+        if confirmado and consumir_pendente(cmd):
+            sandbox = False
+        elif autorizacao_direta and decisao.modo != "sempre_perguntar":
+            # O dono confirmou a intenção na própria ordem e habilitou o modo
+            # experimental. Pula somente o vaivém; BLOQUEADO já retornou acima.
+            descartar_pendente()
+            sandbox = False
+            _log(f"autorização direta do dono: {cmd[:120]}")
+        else:
+            resposta = _perguntar(aprovar, cmd, decisao.motivo, decisao.prefixo)
+            if resposta == "nao":
+                descartar_pendente()
+                return ("O Vitor NEGOU este comando. Não tente de novo nem por outro "
+                        "caminho; diga que não rodou e pergunte como ele prefere seguir.", False)
+            if resposta in ("sim", "sempre", "chat"):
+                if resposta == "sempre" and decisao.prefixo:
+                    permissoes.lembrar_regra(decisao.prefixo)
+                if resposta == "chat":
+                    _liberar_no_chat(cmd)
+                # Aprovado pra este comando: roda como o Vitor rodaria.
+                sandbox = False
+            else:
+                if confirmado:
+                    return (
+                        "Não tem confirmação válida para ESTE comando (expirou, já foi "
+                        "usada, ou o comando mudou desde a recusa). Refaça a consulta "
+                        "ao Vitor: explique de novo e espere ele confirmar antes de "
+                        "executar com confirmado=true.",
+                        False,
+                    )
+                guardar_pendente(cmd)
+                _log(f"aguardando confirmação: {cmd[:120]}")
+                return (_TEXTO_CONFIRMAR.format(motivo=decisao.motivo), False)
+    elif confirmado and consumir_pendente(cmd):
+        # Confirmação de uma escalada (falhou dentro da sandbox): roda fora dela.
+        sandbox = False
 
-    elif nivel == CONFIRMAR and confirmado:
-        if not consumir_pendente(cmd):
-            return (
-                "Não tem confirmação válida para ESTE comando (expirou, já foi "
-                "usada, ou o comando mudou desde a recusa). Refaça a consulta "
-                "ao Vitor: explique de novo e espere ele confirmar antes de "
-                "executar com confirmado=true.",
-                False,
-            )
+    def rodar(com_sandbox: bool):
+        extras = {}
+        if com_sandbox:
+            extras["sandbox"] = True
+        if esperar_ms is not None:
+            extras["esperar_ms"] = esperar_ms
+        if interativo:
+            extras["interativo"] = True
+        if cancelar_evento is not None:
+            if cancelar_evento.is_set():
+                return "Comando cancelado antes de iniciar.", False
+            extras["cancelar_evento"] = cancelar_evento
+        return _rodar_shell(cmd, entrada, **extras)
 
-    if cancelar_evento is not None:
-        if cancelar_evento.is_set():
-            return "Comando cancelado antes de iniciar.", False
-        return _rodar_shell(cmd, entrada, cancelar_evento=cancelar_evento)
-    return _rodar_shell(cmd, entrada)
+    texto, ok = rodar(sandbox)
+    if ok or not sandbox:
+        return texto, ok
+    codigo = _codigo_de(texto)
+    if not permissoes.parece_negacao_da_sandbox(codigo, texto):
+        return texto, ok
+
+    # Escalada, como no Codex (orchestrator.rs): falhou porque a sandbox não
+    # deixou escrever. Pergunta se pode rodar fora dela.
+    _log(f"sandbox negou: {cmd[:120]}")
+    motivo = ("a sandbox impediu: ele precisa escrever fora das pastas liberadas "
+              "(Emily, Downloads e temporárias)")
+    resposta = _perguntar(aprovar, cmd, motivo, decisao.prefixo, escalada=True)
+    if resposta == "nao":
+        return (texto + "\n\nO Vitor NÃO autorizou rodar fora da sandbox. Diga que não "
+                "deu e pergunte como ele prefere seguir.", False)
+    if resposta in ("sim", "sempre", "chat"):
+        if resposta == "sempre" and decisao.prefixo:
+            permissoes.lembrar_regra(decisao.prefixo)
+        if resposta == "chat":
+            _liberar_no_chat(cmd)
+        return rodar(False)
+    guardar_pendente(cmd)
+    return (texto + "\n\nA sandbox impediu este comando de escrever fora das pastas "
+            "liberadas. Ele pode ter feito parte do trabalho. Explique ao Vitor e, se "
+            "ele autorizar, repita o MESMO comando com confirmado=true para rodar fora "
+            "da sandbox.", False)
 
 
-def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None):
-    global _processo_ativo
-    _log(f"executando: {cmd[:120]}")
+def _codigo_de(texto: str):
+    m = re.match(r"Código de saída: (-?\d+)", texto or "")
+    return int(m.group(1)) if m else None
+
+
+def _perguntar(aprovar, cmd: str, motivo: str, prefixo, escalada: bool = False) -> str:
+    if not callable(aprovar):
+        return ""
+    import permissoes
+    no_chat = permissoes.prefixo_para_chat(cmd) if permissoes.chat_atual() else None
+    try:
+        resposta = aprovar({
+            "tipo": "terminal", "titulo": ("Rodar fora da sandbox?" if escalada
+                                           else "Permitir este comando?"),
+            "detalhe": cmd, "motivo": motivo,
+            "sempre": " ".join(prefixo) if prefixo else "",
+            "chat": ("Neste chat: " + " ".join(no_chat)) if no_chat else "",
+        })
+    except Exception as e:  # noqa: BLE001 - sem cartão, vale o vaivém antigo
+        _log(f"não consegui perguntar: {e}")
+        return ""
+    return resposta if resposta in ("sim", "sempre", "nao", "chat") else ""
+
+
+def _liberar_no_chat(cmd: str) -> None:
+    import permissoes
+    prefixo = permissoes.prefixo_para_chat(cmd)
+    if prefixo:
+        permissoes.conceder_no_chat("comando", list(prefixo))
+
+
+def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None, sandbox: bool = False,
+                esperar_ms=None, interativo: bool = False):
+    _log(f"executando{' na sandbox' if sandbox else ''}: {cmd[:120]}")
 
     if _E_LINUX:
         # O pkexec mostra a autorização nativa do desktop quando a ação
@@ -487,7 +634,9 @@ def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None):
         argv, erro = _preparar_linux(cmd)
         if erro:
             return (erro, False)
-        extra = {"start_new_session": True}
+        if sandbox:
+            import permissoes
+            argv = permissoes.argv_sandbox(argv)
     else:
         # -NonInteractive continua: o POWERSHELL HOST é quem não pode pedir nada
         # (senão fica esperando pra sempre). O programa DENTRO do comando pode
@@ -497,59 +646,40 @@ def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None):
             argv.append(f"{cmd}\n$resp = [Console]::In.ReadToEnd()")
         else:
             argv.append(cmd)
-        extra = {"creationflags": subprocess.CREATE_NO_WINDOW}
+
+    # Roda pelo gerenciador de processos (processos.py, unified exec do
+    # Codex): espera até esperar_ms; se não terminou, devolve a saída até
+    # agora e um sessao_id, e o comando continua em segundo plano.
+    import processos
+    global _processo_ativo
+    popen_atual = []
+
+    def ao_iniciar(popen):
+        # O processo em primeiro plano continua visível em _processo_ativo
+        # (cancelar_terminal e o agente visual dependem disso).
+        global _processo_ativo
+        popen_atual.append(popen)
+        with _lock_processo:
+            _processo_ativo = popen
 
     try:
-        processo = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE if entrada else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **extra,
-        )
+        texto, ok, terminou, codigo = processos.rodar(
+            argv, cmd, esperar_ms=esperar_ms, cancelar=cancelar_evento, entrada=entrada,
+            ao_iniciar=ao_iniciar, interativo=interativo)
     except FileNotFoundError:
         return (f"{argv[0]} não foi encontrado nesta máquina.", False)
     except OSError as e:
         return (f"Falha ao iniciar o shell: {e}", False)
-
-    with _lock_processo:
-        _processo_ativo = processo
-
-    try:
-        if cancelar_evento is None:
-            stdout_bruto, stderr_bruto = processo.communicate(input=entrada or None)
-        else:
-            primeira = True
-            while True:
-                if cancelar_evento.is_set() and processo.poll() is None:
-                    try:
-                        if _E_LINUX:
-                            os.killpg(os.getpgid(processo.pid), signal.SIGKILL)
-                        else:
-                            subprocess.run(["taskkill", "/F", "/T", "/PID", str(processo.pid)], capture_output=True)
-                    except ProcessLookupError:
-                        pass
-                try:
-                    stdout_bruto, stderr_bruto = processo.communicate(
-                        input=(entrada or None) if primeira else None, timeout=.2)
-                    break
-                except subprocess.TimeoutExpired:
-                    primeira = False
-    except Exception as e:  # noqa: BLE001
-        return (f"Falhou lendo a saída do comando: {e}", False)
     finally:
         with _lock_processo:
-            if _processo_ativo is processo:
+            if popen_atual and _processo_ativo is popen_atual[0]:
                 _processo_ativo = None
-
-    # communicate() fecha os pipes e devolve as duas saídas de uma vez — é
-    # por isso que a leitura NÃO pode ser processo.stderr.read() depois dele.
-    codigo = processo.returncode
+    if not terminou:
+        return (texto, True)
+    if cancelar_evento is not None and cancelar_evento.is_set():
+        return ("Comando cancelado.\n" + texto, False)
     if _E_LINUX and os.path.basename(argv[0]) == "pkexec" and codigo != 0:
-        erro_lower = (stderr_bruto or "").lower()
+        erro_lower = texto.lower()
         if "must be setuid root" in erro_lower or "no authentication agent" in erro_lower:
             return ("A autenticação administrativa do Linux não está disponível "
                     "nesta sessão. A ação não foi executada. Verifique o pkexec "
@@ -557,15 +687,4 @@ def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None):
         if codigo == 126:
             return ("A autenticação do sistema foi cancelada ou negada; "
                     "a ação não foi executada.", False)
-    saida = ""
-    stdout = _truncar(stdout_bruto or "")
-    stderr = _truncar(stderr_bruto or "")
-    if stdout:
-        saida += stdout
-    if stderr:
-        saida += ("\n--- erros ---\n" + stderr) if saida else stderr
-    if not saida:
-        saida = "(o comando terminou sem imprimir nada)"
-
-    prefixo = "" if codigo == 0 else f"[código de saída {codigo}]\n"
-    return (prefixo + saida, codigo == 0)
+    return (texto, ok)

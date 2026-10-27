@@ -93,7 +93,8 @@ def test_terminal_linux_executa_bash_de_verdade():
     import terminal
 
     assert terminal._E_LINUX
-    assert terminal.executar("printf linux") == ("linux", True)
+    texto, ok = terminal.executar("printf linux")
+    assert ok and texto.startswith("Código de saída: 0\nTempo:") and texto.endswith("Saída:\nlinux")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="autenticação do Linux")

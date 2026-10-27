@@ -67,7 +67,17 @@ _ICONE = {
     "rodando": "◌",
     "ok":      "✓",
     "aviso":   "!",
+    "fala":    "›",
 }
+
+# Animação da linha que está rodando e do cabeçalho. Troca de quadro no máximo
+# a cada _PAUSA_ANIMACAO: bem abaixo do limite de edição por canal do Discord.
+_QUADROS = ("◐", "◓", "◑", "◒")
+_PAUSA_ANIMACAO = 1.6
+_TETO_LONGO = float(os.getenv("EMILY_PROGRESSO_TETO_LONGO", "3600"))
+
+# Ferramentas que fazem o cabeçalho dizer "mexendo no código".
+_PREFIXOS_CODIGO = ("programacao_", "pc_programacao_", "github_", "code_")
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -270,7 +280,13 @@ class Painel:
     fala com o Discord é o worker, no loop do bot.
     """
 
-    def __init__(self, message, loop):
+    def __init__(self, message, loop, teto: float = _TETO_SEGUNDOS,
+                 animado: bool = False):
+        self._teto = float(teto)
+        self._animado = bool(animado)
+        self._quadro = 0
+        self._ultima_animacao = 0.0
+        self._codigo = False         # algum passo foi de programação/GitHub
         self._message = message
         self._canal = getattr(message, "channel", None)
         self._loop = loop
@@ -308,7 +324,15 @@ class Painel:
             return
         try:
             if fase == "ferramenta":
-                self._passo(rotulo(dados.get("nome", ""), dados.get("args")))
+                nome = str(dados.get("nome", "") or "")
+                if nome.startswith(_PREFIXOS_CODIGO):
+                    self._codigo = True
+                if nome in ("programacao_comentar", "pc_programacao_comentar"):
+                    # O comentário chega pela fase 'fala' com o texto real.
+                    return
+                self._passo(rotulo(nome, dados.get("args")))
+            elif fase == "fala":
+                self._comentario(str(dados.get("texto", "") or ""))
             elif fase == "resultado":
                 self._fechar_ultimo(parece_problema(dados.get("resultado", "")))
         except Exception as e:
@@ -339,6 +363,17 @@ class Painel:
             self._linhas.append({"texto": texto, "estado": "rodando"})
             self._sujo = True
 
+    def _comentario(self, texto: str) -> None:
+        """Comentário de progresso dela (achado, mudança de plano), em itálico."""
+        texto = re.sub(r"\s+", " ", texto).strip()
+        if not texto:
+            return
+        if len(texto) > 160:
+            texto = texto[:159].rstrip() + "…"
+        with self._lock:
+            self._linhas.append({"texto": f"*{texto}*", "estado": "fala"})
+            self._sujo = True
+
     def _fechar_ultimo(self, problema: bool) -> None:
         with self._lock:
             for linha in reversed(self._linhas):
@@ -357,9 +392,24 @@ class Painel:
             escondidas = len(visiveis) - (_MAX_LINHAS - 1)
             prefixo = [f"-# ⋯ {escondidas} passos antes"]
             visiveis = visiveis[-(_MAX_LINHAS - 1):]
-        corpo = [f"-# {_ICONE.get(l['estado'], '◌')} {l['texto']}"
-                 for l in visiveis]
-        return "\n".join(prefixo + corpo)[:1900]
+        girando = _QUADROS[self._quadro % len(_QUADROS)] if self._animado else "◌"
+        corpo = []
+        for l in visiveis:
+            icone = girando if l["estado"] == "rodando" else _ICONE.get(l["estado"], "◌")
+            corpo.append(f"-# {icone} {l['texto']}")
+        cabeca = []
+        if self._animado:
+            seg = int(time.monotonic() - self._nascimento)
+            tempo = f"{seg // 60}m{seg % 60:02d}s" if seg >= 60 else f"{seg}s"
+            if self._fim:
+                titulo = "✓ **pronto**"
+            else:
+                titulo = f"{girando} **{'mexendo no código' if self._codigo else 'trabalhando'}**"
+            cabeca = [f"{titulo} · {len(self._linhas)} passos · {tempo}"]
+        return "\n".join(cabeca + prefixo + corpo)[:1900]
+
+    def _rodando(self) -> bool:
+        return any(l["estado"] == "rodando" for l in self._linhas)
 
     async def _worker(self) -> None:
         """Único lugar que fala com o Discord. Vive no loop do bot."""
@@ -367,6 +417,14 @@ class Painel:
             async with self._canal.typing():
                 while True:
                     with self._lock:
+                        # Animação: só quando já existe painel e algo roda.
+                        agora = time.monotonic()
+                        if (self._animado and self._msg is not None and not self._fim
+                                and self._rodando()
+                                and agora - self._ultima_animacao >= _PAUSA_ANIMACAO):
+                            self._quadro += 1
+                            self._ultima_animacao = agora
+                            self._sujo = True
                         sujo = self._sujo and not self._desistiu
                         fim = self._fim
                         texto = self._desenhar() if sujo else ""
@@ -378,7 +436,7 @@ class Painel:
 
                     if fim:
                         break
-                    if time.monotonic() - self._nascimento > _TETO_SEGUNDOS:
+                    if time.monotonic() - self._nascimento > self._teto:
                         print("[Progresso] teto de tempo atingido; encerrando.")
                         break
                     await asyncio.sleep(_PAUSA_WORKER)
@@ -410,11 +468,17 @@ class Painel:
                 self._fim = True
 
 
-def criar(message, loop) -> Optional["Painel"]:
-    """Painel pronto e já com o 'digitando...' ligado, ou None se desativado."""
+def criar(message, loop, dono: bool = False) -> Optional["Painel"]:
+    """
+    Painel pronto e já com o 'digitando...' ligado, ou None se desativado.
+
+    dono=True (ID do Vitor confirmado): painel animado com cabeçalho e teto
+    longo, porque tarefa de código pode levar bem mais que 5 minutos.
+    """
     if not ATIVO or message is None or loop is None:
         return None
-    p = Painel(message, loop)
+    p = Painel(message, loop, teto=_TETO_LONGO if dono else _TETO_SEGUNDOS,
+               animado=dono)
     p.iniciar()
     return p
 

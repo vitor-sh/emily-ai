@@ -25,6 +25,7 @@ from desktop_backend import (
     navegador_padrao_linux,
     selecionar_backend_desktop,
 )
+from percepcao_ui import PercepcaoUI, ResultadoPercepcao, localizar_por_nome, miniatura_passo
 
 
 IMG_W = 1280
@@ -37,9 +38,24 @@ INTERVALO_PASSOS = max(0.0, float(os.getenv("EMILY_AGENTE_UI_INTERVALO", "1.5"))
 TIMEOUT_CONFIRMACAO_DESTRUTIVA = max(
     5.0, float(os.getenv("EMILY_AGENTE_UI_TIMEOUT_CONFIRMACAO", "120"))
 )
-MAX_HISTORICO = 12
+# Vigia: o agente dorme e compara capturas localmente (sem modelo) até a tela mudar.
+VIGIA_INTERVALO_MIN = 3.0
+VIGIA_INTERVALO_MAX = 600.0
+VIGIA_ESPERA_MAX = 3600.0
+VIGIA_TOTAL_MAX = max(60.0, float(os.getenv("EMILY_AGENTE_UI_VIGIA_MAX", str(12 * 3600))))
+VIGIA_FRACAO_MUDANCA = max(0.0005, float(os.getenv("EMILY_AGENTE_UI_VIGIA_SENSIBILIDADE", "0.005")))
+VIGIA_RUIDO_MAX = 0.015  # acima disso na primeira olhada já é mudança de verdade (ruído medido: <0,5%)
+MAX_HISTORICO = 20
 MAX_CONTEXTOS = 5
 MAX_TROCAS_JANELA = max(1, int(os.getenv("EMILY_AGENTE_UI_MAX_TROCAS_JANELA", "2")))
+# Painel: quantos passos ficam listados e quantos guardam a miniatura do print.
+MAX_PASSOS_PAINEL = 30
+MINIATURAS_PAINEL = 4
+# Memória visual: capturas reduzidas dos passos anteriores enviadas ao modelo.
+MEMORIA_VISUAL = max(0, min(3, int(os.getenv("EMILY_AGENTE_UI_MEMORIA_VISUAL", "2"))))
+# Ações que apontam algo na tela e podem usar elemento/alvo em vez de célula.
+ACOES_COM_ALVO = {"clicar", "clicar_celula", "clicar_tarefa", "clicar_direito", "duplo_clique",
+                  "mover_mouse", "digitar", "digitar_unicode", "rolar"}
 
 ESTADOS_FINAIS = {"concluido", "erro", "cancelado", "limite", "watchdog"}
 
@@ -60,6 +76,11 @@ class EstadoAgenteUI:
     backend: dict[str, Any] = field(default_factory=dict)
     historico: list[str] = field(default_factory=list)
     tempos: dict[str, dict[str, float]] = field(default_factory=dict)
+    modo_vigia: bool = False  # a tarefa usa vigia: pode durar horas, sem ser "travada"
+    # Painel: cada passo executado com descrição, pensamento, reflexão, alvo e miniatura.
+    passos: list[dict[str, Any]] = field(default_factory=list)
+    pensamento: str = ""
+    percepcao: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ativo(self) -> bool:
@@ -84,6 +105,8 @@ def _decisor_padrao(
     contexto_fixo: str,
     catalogo_ferramentas: Optional[list] = None,
     resultados_ferramentas: Optional[list] = None,
+    elementos_texto: str = "",
+    imagens_anteriores: Optional[list] = None,
 ) -> Optional[dict]:
     import modelo
     return modelo.decidir_proxima_acao_ui(
@@ -91,6 +114,8 @@ def _decisor_padrao(
         contexto_fixo=contexto_fixo,
         catalogo_ferramentas=catalogo_ferramentas,
         resultados_ferramentas=resultados_ferramentas,
+        elementos_texto=elementos_texto,
+        imagens_anteriores=imagens_anteriores,
     )
 
 
@@ -99,6 +124,38 @@ def _verificador_resultado_padrao(
 ) -> Optional[dict]:
     import modelo
     return modelo.verificar_resultado_ui(imagem_atual, objetivo, historico, imagem_anterior)
+
+
+def _localizador_padrao(imagem: Any, alvo: str, elementos_texto: str) -> Optional[dict]:
+    """Grounding separado do planejamento, como o worker/ACI do Agent S."""
+    import modelo
+    return modelo.localizar_alvo_ui(imagem, alvo, elementos_texto)
+
+
+def _miniatura_vigia(imagem: Any, area: Optional[tuple] = None) -> Any:
+    """Captura reduzida em cinza para comparar telas sem modelo. Sem PIL, a própria captura."""
+    try:
+        import base64
+        from io import BytesIO
+        from PIL import Image
+        bruto = base64.b64decode(imagem) if isinstance(imagem, str) else imagem
+        figura = Image.open(BytesIO(bruto)).convert("L")
+        if area:
+            x0, y0, x1, y1 = area
+            w, h = figura.size
+            figura = figura.crop((int(x0 * w), int(y0 * h), max(int(x0 * w) + 1, int(x1 * w)),
+                                  max(int(y0 * h) + 1, int(y1 * h))))
+        return list(figura.resize((96, 54)).tobytes())
+    except Exception:  # noqa: BLE001 - backend de teste ou formato inesperado
+        return imagem
+
+
+def _fracao_mudada(antes: Any, depois: Any, limiar: int = 24) -> float:
+    """Fração de pixels que mudaram de forma visível (0 a 1)."""
+    if not isinstance(antes, list) or not isinstance(depois, list) or len(antes) != len(depois):
+        return 0.0 if antes == depois else 1.0
+    mudados = sum(1 for a, b in zip(antes, depois) if abs(a - b) > limiar)
+    return mudados / max(1, len(antes))
 
 
 def _contexto_fixo_padrao() -> str:
@@ -142,7 +199,14 @@ class SessaoAgenteUI:
         verificador_resultado: Optional[VerificadorResultadoUI] = None,
         timeout_confirmacao_destrutiva: float = TIMEOUT_CONFIRMACAO_DESTRUTIVA,
         renovar_limites: Optional[bool] = None,
+        avisar_celular: Optional[Callable[[str, str], None]] = None,
+        presenca: Optional[Callable[[], bool]] = None,
+        percepcao: Optional[PercepcaoUI] = None,
+        usar_percepcao: Optional[bool] = None,
+        localizador: Optional[Callable[[Any, str, str], Optional[dict]]] = None,
     ) -> None:
+        self.avisar_celular = avisar_celular
+        self.presenca = presenca
         self.backend = backend or selecionar_backend_desktop()
         self._cursor = CursorAgente(type(self.backend).__name__ == "BackendKDEWayland")
         self.decisor = decisor or _decisor_padrao
@@ -176,6 +240,7 @@ class SessaoAgenteUI:
         self._pergunta_descricao = ""
         self._pergunta_resposta = ""
         self._dominios_ferramentas: set[str] = set()
+        self._ferramentas_abertas: list[str] = []
         self._resultados_ferramentas: deque[str] = deque(maxlen=6)
         self._espera_inicio = 0.0
         self._espera_nivel = 0
@@ -185,6 +250,7 @@ class SessaoAgenteUI:
         self._falhas_operacionais = 0
         self._aguarda_progresso_visual = False
         self._destrutivas_negadas: set[str] = set()
+        self._vigia_acumulada = 0.0
         self._ouvintes: list[OuvinteEstado] = []
         if callback_estado:
             self._ouvintes.append(callback_estado)
@@ -202,6 +268,15 @@ class SessaoAgenteUI:
         self._contexto_fixo = ""
         self._imagem_antes_ultima_acao: Optional[Any] = None
         self._verificacoes_finais_recusadas = 0
+        # Sessões com decisor injetado (testes) não leem a acessibilidade real.
+        if usar_percepcao is None:
+            usar_percepcao = decisor is None and os.getenv("EMILY_AGENTE_UI_PERCEPCAO", "1") != "0"
+        self.percepcao = percepcao or (PercepcaoUI() if usar_percepcao else None)
+        self.localizador = localizador or _localizador_padrao
+        self._percepcao_atual: Optional[ResultadoPercepcao] = None
+        self._memoria_visual: deque[str] = deque(maxlen=max(1, MEMORIA_VISUAL))
+        self._sem_efeito_seguidos = 0
+        self._imagem_passo: Optional[Any] = None
         self.estado = EstadoAgenteUI(max_passos=self.max_passos)
 
     # ── observabilidade ──────────────────────────────────────────
@@ -218,7 +293,7 @@ class SessaoAgenteUI:
             if callback in self._ouvintes:
                 self._ouvintes.remove(callback)
 
-    def retrato(self) -> dict[str, Any]:
+    def retrato(self, miniaturas: bool = True) -> dict[str, Any]:
         with self._lock:
             if not self.estado.backend:
                 try:
@@ -233,6 +308,10 @@ class SessaoAgenteUI:
                     }
             self.estado.historico = list(self._historico)
             dados = self.estado.como_dict()
+            if not miniaturas:
+                dados["passos"] = [
+                    {k: v for k, v in p.items() if k != "miniatura"} for p in dados.get("passos", [])
+                ]
             dados["tipo_pergunta"] = "duvida" if self._pergunta_descricao else "confirmacao" if self._confirmacao_destrutiva_descricao else ""
             return dados
 
@@ -296,7 +375,8 @@ class SessaoAgenteUI:
             self.estado.atualizado_em = time.time()
             if estado in ESTADOS_FINAIS:
                 self.estado.finalizado_em = self.estado.atualizado_em
-            if estado in ESTADOS_FINAIS or estado in {"parado", "pausado", "cancelando", "aguardando_confirmacao"}:
+            # Vigiando: o mouse volta a ser do Vitor enquanto o agente dorme.
+            if estado in ESTADOS_FINAIS or estado in {"parado", "pausado", "cancelando", "aguardando_confirmacao", "vigiando"}:
                 self._cursor.restaurar()
             elif not self._cancelar.is_set() and self._executar.is_set():
                 self._cursor.ativar()
@@ -313,16 +393,58 @@ class SessaoAgenteUI:
                 self._progresso_tempo += 1
                 self._progresso_passos += 1
 
-    def _falar(self, texto: str) -> None:
+    def _presente(self) -> bool:
+        if self.presenca is not None:
+            return bool(self.presenca())
+        if self.decisor is not _decisor_padrao:
+            return True         # testes e integrações: comportamento de sempre (fala no PC)
+        try:
+            import presenca_pc
+            return presenca_pc.ativo()
+        except Exception:  # noqa: BLE001 - sem presença, o PC continua falando
+            return True
+
+    def _falar(self, texto: str, *, natural: bool = True) -> None:
+        """Avisa o Vitor de um resultado, erro ou pergunta, onde ele estiver.
+
+        No PC (teclado/mouse físico ou mídia nos últimos 5 min): fala aqui e, em vigia,
+        o celular recebe só a notificação. Longe do PC: o celular notifica e fala, e o PC
+        fica quieto. Tarefa iniciada pelo celular é avisada por lá (o acompanhamento).
+        """
         if not texto:
             return
-        if self.callback_falar:
+        if natural and self.decisor is _decisor_padrao:
             try:
-                self.callback_falar(texto)
-                return
-            except Exception as exc:  # noqa: BLE001
-                print(f"[AGENTE_UI] callback de fala falhou: {exc}")
+                import modelo
+                texto = modelo.aviso_natural(f"Tarefa: {self.estado.objetivo}\n{texto}",
+                                             tipo="agente visual") or texto
+            except Exception:  # noqa: BLE001
+                pass
+        with self._lock:
+            do_celular = bool(self.estado.action_id)
+            vigia = self.estado.modo_vigia
+        presente = self._presente()
+        if presente:
+            if vigia and not do_celular:
+                self._mandar_celular(texto, falar=False)
+            if self.callback_falar:
+                try:
+                    self.callback_falar(texto)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[AGENTE_UI] callback de fala falhou: {exc}")
+        elif not do_celular:
+            self._mandar_celular(texto, falar=True)
         print(f"[AGENTE_UI] {texto}")
+
+    def _mandar_celular(self, texto: str, *, falar: bool) -> None:
+        if self.avisar_celular is not None:
+            enviar = lambda: self.avisar_celular("Emily", texto[:900])  # noqa: E731
+        else:
+            def enviar():
+                import presenca_pc
+                presenca_pc.avisar_celular(texto, falar=falar)
+        threading.Thread(target=enviar, name="emily-agente-ui-push", daemon=True).start()
 
     # ── ciclo de vida ────────────────────────────────────────────
 
@@ -356,13 +478,19 @@ class SessaoAgenteUI:
             self._pergunta_descricao = ""
             self._pergunta_resposta = ""
             self._dominios_ferramentas.clear()
+            self._ferramentas_abertas.clear()
             self._resultados_ferramentas.clear()
+            self._memoria_visual.clear()
+            self._percepcao_atual = None
+            self._sem_efeito_seguidos = 0
+            self._imagem_passo = None
             self._espera_nivel = 0
             self._orcamento_tempo = self.timeout_total
             self._progresso_tempo = self._progresso_passos = 0
             self._falhas_operacionais = 0
             self._aguarda_progresso_visual = False
             self._destrutivas_negadas.clear()
+            self._vigia_acumulada = 0.0
             while True:
                 try:
                     self._mensagens.get_nowait()
@@ -424,6 +552,9 @@ class SessaoAgenteUI:
                     if imagem != self._imagem_antes_ultima_acao:
                         self._registrar("PROGRESSO VISUAL: a captura mudou após a ação; conferir o conteúdo.", progresso=True)
                     self._aguarda_progresso_visual = False
+                # A captura crua continua sendo a referência da vigia, do
+                # progresso visual e da auditoria; só o modelo vê as marcas.
+                imagem_modelo = self._perceber(imagem)
                 if self._cancelar.is_set():
                     self._encerrar_cancelada()
                     break
@@ -432,7 +563,7 @@ class SessaoAgenteUI:
                     break
 
                 self._mudar_estado("decidindo", f"Decidindo o passo {passo}")
-                decisao = self._decidir(imagem)
+                decisao = self._decidir(imagem_modelo)
                 if self._cancelar.is_set():
                     self._encerrar_cancelada()
                     break
@@ -451,6 +582,7 @@ class SessaoAgenteUI:
                         self._encerrar_erro("O modelo não devolveu uma decisão válida.")
                         break
                     continue
+                self._absorver_reflexao(decisao, passo)
 
                 tipo = str(decisao.get("acao") or "").strip().lower()
                 if tipo == "concluido":
@@ -482,6 +614,22 @@ class SessaoAgenteUI:
                     self._encerrar_erro(str(decisao.get("mensagem") or "Não consegui continuar."))
                     break
 
+                if tipo == "vigiar":
+                    with self._medir("vigia"):
+                        continuar, detalhe = self._vigiar(decisao, imagem)
+                    if self._cancelar.is_set():
+                        self._encerrar_cancelada()
+                        break
+                    if not continuar:
+                        self._encerrar_limite_vigia(detalhe)
+                        break
+                    # A tela mudou (ou o prazo venceu): repetir a mesma ação depois é legítimo.
+                    self._assinatura_anterior = ""
+                    self._repeticoes = 0
+                    self._registrar(f"Passo {passo}: VIGIA — {detalhe}")
+                    self._publicar()
+                    continue
+
                 assinatura = self._assinatura_acao(decisao)
                 if self._eh_repeticao_bloqueada(assinatura, decisao, passo):
                     self._falhas_operacionais += 1
@@ -490,9 +638,11 @@ class SessaoAgenteUI:
                 descricao = str(decisao.get("descricao") or tipo)
                 with self._lock:
                     self.estado.ultima_acao = descricao
+                self._abrir_passo_painel(passo, tipo, decisao, imagem)
                 self._mudar_estado("executando", descricao)
                 with self._medir("execucao"):
                     sucesso, detalhe = self._executar_acao(decisao)
+                self._fechar_passo_painel(sucesso, detalhe, decisao)
                 if sucesso:
                     self._falhas_operacionais = 0
                     acao_util = tipo not in {"esperar", "mover_mouse"}
@@ -672,6 +822,90 @@ class SessaoAgenteUI:
         self._mensagens.put(resposta)
         return True
 
+    @staticmethod
+    def _area_vigia(texto: Any) -> Optional[tuple]:
+        """'C2:F5' (células da grade, inclusive) -> proporções (x0, y0, x1, y1)."""
+        partes = [p.strip().upper() for p in str(texto or "").split(":") if p.strip()]
+        if len(partes) != 2:
+            return None
+        cantos = [SessaoAgenteUI._coordenada_grade(p, 0, 0) for p in partes]
+        if any(None in c for c in cantos):
+            return None
+        # Cada célula ocupa 0,1 da tela: o retângulo vai do canto da menor ao fim da maior.
+        x0, x1 = min(c[0] for c in cantos), max(c[0] for c in cantos) + 0.1
+        y0, y1 = min(c[1] for c in cantos), max(c[1] for c in cantos) + 0.1
+        return (round(x0, 4), round(y0, 4), round(min(1.0, x1), 4), round(min(1.0, y1), 4))
+
+    def _vigiar(self, decisao: dict, imagem_base: Any) -> tuple[bool, str]:
+        """Dorme e compara capturas sem chamar o modelo; volta quando a tela muda.
+
+        Volta (True, motivo) quando a área vigiada mudou, quando chegou instrução
+        do Vitor ou quando o prazo da espera venceu sem mudança. (False, motivo)
+        só quando a vigia acumulada da tarefa passou do teto: aí a tarefa encerra.
+        """
+        try:
+            intervalo = float(decisao.get("intervalo", 30))
+        except (TypeError, ValueError):
+            intervalo = 30.0
+        intervalo = min(VIGIA_INTERVALO_MAX, max(VIGIA_INTERVALO_MIN, intervalo))
+        try:
+            espera_max = float(decisao.get("espera_max", 1800))
+        except (TypeError, ValueError):
+            espera_max = 1800.0
+        espera_max = min(VIGIA_ESPERA_MAX, max(intervalo, espera_max))
+        area = self._area_vigia(decisao.get("area"))
+        descricao = str(decisao.get("descricao") or "algo mudar na tela")[:160]
+        with self._lock:
+            restante_total = VIGIA_TOTAL_MAX - self._vigia_acumulada
+            self.estado.modo_vigia = True
+        if restante_total <= 0:
+            return False, (f"vigiei por {VIGIA_TOTAL_MAX / 3600:.0f} h no total sem o critério de "
+                           "parada acontecer; encerrei para não ficar capturando indefinidamente")
+        espera_max = min(espera_max, restante_total)
+        base = _miniatura_vigia(imagem_base, area)
+        # Ruído de fundo (relógio, contador, cursor piscando): a primeira olhada mede quanto
+        # a área muda sozinha, e o limiar passa a ser bem acima disso. Uma janela nova cobre
+        # muito mais que esse ruído; uma mudança grande já na primeira olhada acorda direto.
+        limiar = VIGIA_FRACAO_MUDANCA
+        olhadas = 0
+        inicio = time.monotonic()
+        self._iniciar_espera()
+        try:
+            while True:
+                decorrido = time.monotonic() - inicio
+                if decorrido >= espera_max:
+                    return True, (f"nada mudou em {decorrido / 60:.0f} min de vigia ({olhadas} olhadas); "
+                                  "confira a tela e decida se continua vigiando")
+                proxima = min(intervalo, espera_max - decorrido)
+                self._mudar_estado("vigiando", f"Vigiando: {descricao}. Próxima olhada em {proxima:.0f}s")
+                fim = time.monotonic() + proxima
+                while time.monotonic() < fim:
+                    if not self.backend.esperar(min(1.0, fim - time.monotonic()), self._cancelar):
+                        return True, "cancelada durante a vigia"
+                    if not self._executar.is_set() and not self._aguardar_retomada():
+                        return True, "cancelada durante a vigia"
+                    if not self._mensagens.empty():
+                        return True, "acordei com uma instrução nova do Vitor"
+                olhadas += 1
+                with self._medir("vigia_captura"):
+                    atual = _miniatura_vigia(self.backend.capturar_tela_com_grade(), area)
+                fracao = _fracao_mudada(base, atual)
+                if olhadas == 1 and fracao < VIGIA_RUIDO_MAX:
+                    limiar = max(limiar, min(2 * VIGIA_RUIDO_MAX, 3 * fracao))
+                    continue
+                if fracao >= limiar:
+                    return True, (f"a tela mudou ({fracao * 100:.1f}% da área vigiada) depois de "
+                                  f"{(time.monotonic() - inicio):.0f}s; aja no que apareceu e volte a vigiar "
+                                  "se o critério ainda não foi atingido")
+        finally:
+            with self._lock:
+                self._vigia_acumulada += time.monotonic() - inicio
+            self._terminar_espera()
+
+    def _encerrar_limite_vigia(self, motivo: str) -> None:
+        self._mudar_estado("limite", motivo, motivo)
+        self._falar(f"Parei de vigiar: {motivo}.")
+
     def _encerrar_watchdog(self, motivo: str) -> None:
         self._mudar_estado("watchdog", motivo, motivo)
         self._falar(f"Parei por segurança: {motivo}.")
@@ -740,13 +974,18 @@ class SessaoAgenteUI:
         for tentativa in range(1, 4):
             try:
                 extras = {}
-                if self.decisor is _decisor_padrao:
+                if self.decisor is _decisor_padrao or getattr(self.decisor, "aceita_percepcao", False):
                     from agente_ui_catalogo import catalogo
                     extras["catalogo_ferramentas"] = (
                         [] if isinstance(imagem, (list, tuple)) and len(imagem) > 1
-                        else catalogo(self._dominios_ferramentas)
+                        else catalogo(self._dominios_ferramentas, self._ferramentas_abertas)
                     )
                     extras["resultados_ferramentas"] = list(self._resultados_ferramentas)
+                    if not (isinstance(imagem, (list, tuple)) and len(imagem) > 1):
+                        if self._percepcao_atual and self._percepcao_atual.elementos:
+                            extras["elementos_texto"] = self._percepcao_atual.texto()
+                        if MEMORIA_VISUAL and self._memoria_visual:
+                            extras["imagens_anteriores"] = list(self._memoria_visual)[-MEMORIA_VISUAL:]
                 fase = "modelo_verificacao" if isinstance(imagem, (list, tuple)) and len(imagem) > 1 else "modelo_decisao"
                 with self._medir(fase):
                     decisao = self.decisor(
@@ -766,6 +1005,142 @@ class SessaoAgenteUI:
                 return None
         self._registrar("FALHA: modelo não retornou JSON de ação válido")
         return None
+
+    # ── percepção, reflexão e painel ─────────────────────────────
+
+    def _perceber(self, imagem: Any) -> Any:
+        """Marca os elementos reais na captura; sem percepção, devolve a própria captura."""
+        self._percepcao_atual = None
+        if self.percepcao is None or not isinstance(imagem, str):
+            return imagem
+        try:
+            with self._medir("percepcao"):
+                resultado = self.percepcao.perceber(imagem, self.backend.geometria())
+        except Exception as exc:  # noqa: BLE001 - a grade continua valendo
+            print(f"[AGENTE_UI] percepção falhou, sigo só com a grade: {exc}")
+            return imagem
+        self._percepcao_atual = resultado
+        with self._lock:
+            self.estado.percepcao = {
+                "elementos": len(resultado.elementos),
+                "fontes": list(resultado.fontes),
+                "duracao": round(float(resultado.duracao), 2),
+            }
+        return resultado.imagem
+
+    def _absorver_reflexao(self, decisao: dict, passo: int) -> None:
+        """Reflexão por passo (Agent S): o modelo julga a ação anterior antes da próxima."""
+        reflexao = str(decisao.get("reflexao") or "").strip()[:300]
+        pensamento = str(decisao.get("pensamento") or "").strip()[:300]
+        funcionou = decisao.get("anterior_funcionou")
+        with self._lock:
+            self.estado.pensamento = pensamento
+            if funcionou is False and self.estado.passos and self.estado.passos[-1].get("resultado") == "ok":
+                self.estado.passos[-1]["resultado"] = "sem_efeito"
+        if funcionou is False:
+            self._sem_efeito_seguidos += 1
+        elif funcionou is True:
+            self._sem_efeito_seguidos = 0
+        if reflexao:
+            self._registrar(f"REFLEXÃO antes do passo {passo}: {reflexao}")
+        if self._sem_efeito_seguidos >= 2:
+            self._registrar(
+                "ALERTA DE LOOP: as últimas ações não tiveram efeito visível. Troque de "
+                "estratégia (outro elemento, atalho de teclado, ferramenta) ou pergunte ao Vitor."
+            )
+
+    def _abrir_passo_painel(self, passo: int, tipo: str, decisao: dict, imagem: Any) -> None:
+        self._imagem_passo = imagem
+        if MEMORIA_VISUAL and isinstance(imagem, str):
+            reduzida = miniatura_passo(imagem, self.backend.geometria(), largura_max=640)
+            if reduzida:
+                self._memoria_visual.append(reduzida)
+        entrada = {
+            "numero": passo,
+            "acao": tipo,
+            "descricao": str(decisao.get("descricao") or tipo)[:200],
+            "pensamento": str(decisao.get("pensamento") or "").strip()[:300],
+            "reflexao": str(decisao.get("reflexao") or "").strip()[:300],
+            "resultado": "executando",
+            "detalhe": "",
+            "alvo": "",
+            "miniatura": "",
+            "hora": time.time(),
+        }
+        with self._lock:
+            self.estado.passos.append(entrada)
+            del self.estado.passos[:-MAX_PASSOS_PAINEL]
+        self._publicar()
+
+    def _fechar_passo_painel(self, sucesso: bool, detalhe: str, decisao: dict) -> None:
+        miniatura = ""
+        if isinstance(self._imagem_passo, str):
+            miniatura = miniatura_passo(self._imagem_passo, self.backend.geometria(),
+                                        decisao.get("_alvo_caixa"))
+        with self._lock:
+            if not self.estado.passos:
+                return
+            self.estado.passos[-1].update(
+                resultado="ok" if sucesso else "falha",
+                detalhe=str(detalhe or "")[:240],
+                alvo=str(decisao.get("_alvo_rotulo") or ""),
+                miniatura=miniatura,
+            )
+            for antigo in self.estado.passos[:-MINIATURAS_PAINEL]:
+                antigo["miniatura"] = ""
+
+    def _resolver_alvo(self, decisao: dict) -> tuple[bool, str]:
+        """Traduz "elemento" (número marcado) ou "alvo" (descrição) numa posição.
+
+        Ordem: número marcado > nome único na acessibilidade > localizador visual.
+        Sem nenhum dos dois campos, a célula da grade segue como antes.
+        """
+        if "_rx" in decisao:
+            return True, ""
+        percepcao = self._percepcao_atual
+        elementos = percepcao.elementos if percepcao else []
+        elemento = None
+        if decisao.get("elemento") not in (None, ""):
+            elemento = percepcao.por_numero(decisao["elemento"]) if percepcao else None
+            if elemento is None:
+                return False, (
+                    f"o elemento {decisao.get('elemento')} não está marcado nesta captura; "
+                    "use outro número, descreva o 'alvo' ou use a célula"
+                )
+        elif str(decisao.get("alvo") or "").strip() and not decisao.get("celula"):
+            alvo = str(decisao["alvo"]).strip()
+            elemento = localizar_por_nome(elementos, alvo)
+            if elemento is None:
+                self._mudar_estado("localizando", f"Procurando na tela: {alvo}")
+                try:
+                    with self._medir("modelo_localizacao"):
+                        achado = self.localizador(
+                            percepcao.imagem if percepcao else self._imagem_passo,
+                            alvo, percepcao.texto() if percepcao else "",
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[AGENTE_UI] localizador falhou: {exc}")
+                    achado = None
+                if not isinstance(achado, dict) or achado.get("encontrado") is False:
+                    motivo = str(achado.get("motivo") or "") if isinstance(achado, dict) else ""
+                    return False, f"não achei '{alvo}' na tela" + (f": {motivo}" if motivo else "")
+                if achado.get("elemento") not in (None, "") and percepcao:
+                    elemento = percepcao.por_numero(achado["elemento"])
+                if elemento is None:
+                    if not achado.get("celula"):
+                        return False, f"o localizador não devolveu posição válida para '{alvo}'"
+                    for chave in ("celula", "offset_x", "offset_y"):
+                        if chave in achado:
+                            decisao[chave] = achado[chave]
+                    decisao["_alvo_rotulo"] = f"{alvo} (grade {str(achado['celula']).upper()})"
+                    return True, ""
+        if elemento is None:
+            return True, ""
+        decisao["_rx"], decisao["_ry"] = elemento.centro
+        decisao["_alvo_caixa"] = (elemento.x, elemento.y, elemento.largura, elemento.altura)
+        decisao["_alvo_rotulo"] = elemento.rotulo()
+        decisao["_posicao_exata"] = elemento.posicao_confiavel and elemento.fonte == "acessibilidade"
+        return True, ""
 
     def _falhas_decisao_consecutivas(self) -> int:
         total = 0
@@ -811,6 +1186,8 @@ class SessaoAgenteUI:
             "offset_y": decisao.get("offset_y"),
             "x": decisao.get("x"),
             "y": decisao.get("y"),
+            "elemento": decisao.get("elemento"),
+            "alvo": decisao.get("alvo"),
             "texto": decisao.get("texto"),
             "direcao": decisao.get("direcao"),
             "ferramenta": decisao.get("ferramenta") or decisao.get("nome"),
@@ -870,6 +1247,8 @@ class SessaoAgenteUI:
         )
 
     def _coordenadas(self, decisao: dict) -> tuple[Optional[int], Optional[int]]:
+        if "_rx" in decisao and "_ry" in decisao:
+            return int(decisao["_rx"]), int(decisao["_ry"])
         proporcao_x, proporcao_y = self._coordenada_grade(
             decisao.get("celula", ""),
             decisao.get("offset_x", 50),
@@ -908,6 +1287,7 @@ class SessaoAgenteUI:
         return (
             ("offset_x" in decisao and "offset_y" in decisao)
             or ("x" in decisao and "y" in decisao)
+            or ("_rx" in decisao and "_ry" in decisao)
         )
 
     @classmethod
@@ -925,6 +1305,45 @@ class SessaoAgenteUI:
             "formatar disco", "deletar conta", "excluir conta definitivamente",
         )
         return any(termo in descricao for termo in termos_finais)
+
+    def _aprovar_permissao(self, pedido: dict) -> str:
+        """Callback de permissoes: usa a confirmação falada do agente visual."""
+        descricao = " — ".join(x for x in (str(pedido.get("detalhe") or ""),
+                                            str(pedido.get("motivo") or "")) if x)
+        autorizado, _ = self._autorizar_acao_destrutiva(
+            {"destrutiva": True, "descricao": descricao or "ação que precisa de aprovação"})
+        if self._cancelar.is_set():
+            return "nao"
+        return "sim" if autorizado else "nao"
+
+    ROTULO_PERGUNTA = "Pergunta do AGENTE VISUAL (não da Emily)"
+
+    def _abrir_cartao_confirmacao(self, pergunta: str, fechar: threading.Event) -> None:
+        """Mostra a confirmação destrutiva como cartão no chat, com dono claro.
+
+        Antes ela só era falada e ficava no estado: se o Vitor não ouviu, o
+        agente esperava em silêncio. A resposta do cartão vai só para este
+        agente, nunca vira turno da Emily. Sem interface, segue só por voz.
+        """
+        texto = f"{self.ROTULO_PERGUNTA}: {pergunta}"
+
+        def rodar():
+            try:
+                import interface_web
+                resposta = interface_web.perguntar_usuario_tarefa(
+                    texto, "duvida", cancelar=fechar,
+                    resposta_externa=lambda: "" if fechar.is_set() else None)
+            except Exception as exc:  # noqa: BLE001
+                self._registrar(f"Cartão de confirmação indisponível: {exc}")
+                return
+            if fechar.is_set() or not resposta or resposta.startswith(
+                    ("Não consegui abrir a pergunta", "Pergunta cancelada", "O Vitor não")):
+                return
+            if self._ler_confirmacao_explicita(resposta) is None:
+                resposta = "não"  # cartão respondido de forma ambígua: nunca libera
+            self.enviar_mensagem(resposta)
+
+        threading.Thread(target=rodar, name="agente-ui-cartao", daemon=True).start()
 
     def _autorizar_acao_destrutiva(self, decisao: dict) -> tuple[bool, str]:
         if not self._eh_acao_destrutiva(decisao):
@@ -945,7 +1364,9 @@ class SessaoAgenteUI:
         )
         self._registrar(f"CONFIRMAÇÃO HUMANA NECESSÁRIA: {descricao}")
         self._mudar_estado("aguardando_confirmacao", pergunta)
-        self._falar(pergunta)
+        self._falar(pergunta, natural=False)
+        fechar_cartao = threading.Event()
+        self._abrir_cartao_confirmacao(pergunta, fechar_cartao)
 
         detalhe = ""
         limite = time.monotonic() + self.timeout_confirmacao_destrutiva
@@ -965,6 +1386,7 @@ class SessaoAgenteUI:
                 detalhe = "ação destrutiva negada pelo usuário"
                 self._destrutivas_negadas.add(chave)
 
+        fechar_cartao.set()
         with self._lock:
             self._confirmacao_destrutiva_descricao = ""
             self._confirmacao_destrutiva_resposta = None
@@ -997,9 +1419,14 @@ class SessaoAgenteUI:
         # enviar_mensagem() e retomar(): nenhum movimento ocorre enquanto pausada.
         if not self._aguardar_retomada():
             return False, "cancelada antes de executar a ação destrutiva autorizada"
-        if not self.verificar_cliques:
+        # Posição vinda da acessibilidade é exata: dispensa o zoom de conferência,
+        # exceto em ação destrutiva, que sempre é conferida visualmente.
+        posicao_exata = bool(decisao.get("_posicao_exata")) and not destrutiva
+        if not self.verificar_cliques or posicao_exata:
             self.backend.mover(x, y, 0.2)
             self.backend.clicar(x, y, botao=botao, cliques=cliques)
+            if posicao_exata:
+                self._historico.append(f"CLIQUE pela acessibilidade em {decisao.get('_alvo_rotulo', '')}")
             return True, ""
 
         descricao = str(decisao.get("descricao") or "elemento solicitado").strip()
@@ -1083,7 +1510,13 @@ class SessaoAgenteUI:
     def _executar_acao(self, decisao: dict) -> tuple[bool, str]:
         tipo = str(decisao.get("acao") or "").strip().lower()
         texto = str(decisao.get("texto") or "")
+        if tipo in ACOES_COM_ALVO:
+            ok_alvo, detalhe_alvo = self._resolver_alvo(decisao)
+            if not ok_alvo:
+                return False, detalhe_alvo
         x, y = self._coordenadas(decisao)
+        if x is not None and y is not None and "_alvo_caixa" not in decisao:
+            decisao["_alvo_caixa"] = (x, y, 1, 1)
         precisa_xy = {"clicar", "clicar_celula", "clicar_tarefa", "clicar_direito",
                       "duplo_clique", "mover_mouse"}
         if tipo in precisa_xy and (x is None or y is None):
@@ -1175,6 +1608,14 @@ class SessaoAgenteUI:
                 if resultado[0]:
                     self._foco_pendente = False
                 return resultado
+            elif tipo == "usar_monitor":
+                try:
+                    numero = int(decisao.get("numero") or texto)
+                except (TypeError, ValueError):
+                    return False, "informe numero (1 = monitor principal, 2 = o segundo)"
+                info = self.backend.fixar_monitor(numero)
+                self._registrar(f"MONITOR FIXADO: capturas e cliques agora só no monitor {info['numero']} "
+                                f"({info.get('nome', '')}); a grade A0-J9 cobre só ele.")
             elif tipo == "confirmar_clique":
                 return False, "confirmar_clique só é válido durante a verificação de um alvo pendente"
             elif tipo == "ferramenta":
@@ -1196,6 +1637,7 @@ class SessaoAgenteUI:
         try:
             self._mudar_estado("aguardando_confirmacao", pergunta)
             self._falar(pergunta)
+            pergunta = f"{self.ROTULO_PERGUNTA}: {pergunta}"
             def externa():
                 return self._pergunta_resposta if self._pergunta_evento.is_set() else None
             import interface_web
@@ -1233,13 +1675,20 @@ class SessaoAgenteUI:
             return False, "Já existe uma sessão visual ativa; use as ferramentas dentro desta tarefa."
         self._iniciar_espera()
         try:
-            if nome == "abrir_ferramentas":
-                dominio = str(argumentos.get("dominio") or "")
-                if dominio not in ferramentas.GRUPOS_SOB_DEMANDA:
-                    return False, "Domínio desconhecido; use um domínio do catálogo."
-                self._dominios_ferramentas.add(dominio)
-                ferramentas.esquemas(grupos=[dominio])
-                ok, texto = True, "Ferramentas carregadas: " + dominio + ". Use os novos parâmetros do catálogo."
+            if nome in {"abrir_ferramentas", "buscar_ferramentas"}:
+                from agente_ui_catalogo import mesa
+                dominio = str(argumentos.get("dominio") or "").strip().lower()
+                if nome == "abrir_ferramentas" or dominio:
+                    if dominio not in ferramentas.GRUPOS_SOB_DEMANDA:
+                        return False, "Domínio desconhecido; use um domínio do catálogo."
+                    self._dominios_ferramentas.add(dominio)
+                    ferramentas.esquemas(grupos=[dominio])
+                    ok, texto = True, "Ferramentas carregadas: " + dominio + ". Use os novos parâmetros do catálogo."
+                else:
+                    m = mesa(self._dominios_ferramentas, self._ferramentas_abertas)
+                    texto = m.tratar(nome, argumentos)
+                    self._ferramentas_abertas[:] = m.abertas
+                    ok = bool(m.abertas) or "disponíveis" in texto
             elif nome in {"perguntar_usuario_tarefa", "code_perguntar"}:
                 pergunta = str(argumentos.get("pergunta") or "").strip()
                 if not pergunta:
@@ -1247,39 +1696,43 @@ class SessaoAgenteUI:
                 ok, texto = self._perguntar_vitor(pergunta, str(argumentos.get("tipo") or "duvida"))
                 texto = "Resposta do usuário: " + texto if ok else texto
             else:
+                from agente_ui_catalogo import mesa
+                m = mesa(self._dominios_ferramentas, self._ferramentas_abertas)
+                if not m.tem(nome) and m.permite(nome):
+                    # Chamada pelo nome de uma ferramenta permitida fora do
+                    # núcleo: entra no catálogo das próximas decisões.
+                    m.abrir([nome])
+                    self._ferramentas_abertas[:] = m.abertas
                 f = ferramentas.CATALOGO.get(nome)
+                ja_aprovado = False
                 if f and f.destrutiva:
                     autorizado, motivo = self._autorizar_acao_destrutiva({
                         "destrutiva": True, "descricao": f"{nome}: {json.dumps(argumentos, ensure_ascii=False)}"})
                     if not autorizado:
                         return False, motivo
+                    # Já confirmado em voz: as permissões não perguntam de novo.
+                    ja_aprovado = True
                 args = dict(argumentos)
                 if nome == "executar_terminal":
                     # Só o executor pode ligar confirmação depois da resposta
                     # humana. Nunca confiar nessa flag vinda do modelo.
                     args.pop("autorizacao_direta", None)
                     args["confirmado"] = False
+                # Permissões (permissoes.py) perguntam pela confirmação de voz
+                # do próprio agente: terminal fora das regras, arquivo fora das
+                # pastas liberadas, corte da tomada do PC.
                 resultado = ferramentas.executar_estruturado(
                     nome, args, contexto={"pedido_explicito": True, "dono_confirmado": True,
+                                        "aprovar": self._aprovar_permissao,
+                                        "ja_aprovado": ja_aprovado,
                                         **({"cancelar_terminal_evento": self._cancelar} if nome == "executar_terminal" else {})})
-                if nome == "executar_terminal" and not resultado.ok:
-                    import terminal
-                    comando = str(args.get("comando") or "")
-                    if comando and terminal.classificar(comando) == terminal.CONFIRMAR:
-                        autorizado, motivo = self._autorizar_acao_destrutiva({
-                            "destrutiva": True, "descricao": "Executar este comando: " + comando})
-                        if autorizado and not self._cancelar.is_set():
-                            args["confirmado"] = True
-                            resultado = ferramentas.executar_estruturado(
-                                nome, args, contexto={"pedido_explicito": True, "dono_confirmado": True,
-                                                    "cancelar_terminal_evento": self._cancelar})
-                        else:
-                            return False, motivo
                 ok, texto = bool(resultado.ok), str(resultado.texto or resultado.erro or "")
             # Guardar o conteúdo, não apenas "OK". Ele pode conter o caminho,
             # fontes da pesquisa, dependências ou instruções de continuação.
-            if len(texto) > 6000:
-                texto = texto[:4500] + "\n[saída abreviada]\n" + texto[-1500:]
+            # Cada resultado volta em toda decisão seguinte junto da captura:
+            # teto menor que o do chat, mesmo corte de começo e fim.
+            import saida_ferramentas
+            texto = saida_ferramentas.limitar_resultado(texto, 1500)
             self._resultados_ferramentas.append(
                 f"RESULTADO DA FERRAMENTA {nome} ({'OK' if ok else 'FALHA'}):\n{texto}")
             self._registrar(f"FERRAMENTA {nome}: {texto[:1600]}")
@@ -1376,8 +1829,8 @@ def parar_agente_ui() -> str:
             else "Não tô fazendo nada na tela agora, Vitor!")
 
 
-def estado_agente_ui() -> dict[str, Any]:
-    return sessao_agente_ui().retrato()
+def estado_agente_ui(miniaturas: bool = True) -> dict[str, Any]:
+    return sessao_agente_ui().retrato(miniaturas=miniaturas)
 
 
 def status_agente_ui() -> str:

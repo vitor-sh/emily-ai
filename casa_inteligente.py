@@ -270,7 +270,16 @@ def _ler_local(d: dict) -> Dict[str, object]:
 
 
 def _ler_nuvem(d: dict) -> Dict[str, object]:
-    resposta = _cliente_nuvem().getstatus(d["id"])
+    cliente = _cliente_nuvem()
+    # Interruptor da parede desligado = aparelho sem energia e fora da nuvem. A nuvem
+    # continua devolvendo o último estado (ex.: "ligada") como se nada tivesse mudado.
+    try:
+        online = cliente.getconnectstatus(d["id"])
+    except Exception:  # noqa: BLE001 - sem essa informação, segue com o estado guardado
+        online = None
+    if online is False and d.get("tipo") == "luz":
+        return {"switch_led": False, "_sem_energia": True}
+    resposta = cliente.getstatus(d["id"])
     if not isinstance(resposta, dict) or not resposta.get("success"):
         raise CasaErro(f"A nuvem da Tuya não devolveu o estado de {d['nome']}: {_erro_tuya(resposta) or 'sem resposta'}.")
     saida = {}
@@ -282,6 +291,35 @@ def _ler_nuvem(d: dict) -> Dict[str, object]:
             except ValueError:
                 pass
         saida[str(item.get("code"))] = valor
+    return saida
+
+
+def historico_luz(desde: float, ate: Optional[float] = None) -> List[tuple]:
+    """Mudanças da lâmpada entre desde e ate, pelo log da nuvem: [(ts, ligada), ...].
+
+    O interruptor da parede corta a energia: a Tuya registra isso como o aparelho
+    saindo (2) e voltando (1) da rede, sem nenhum switch_led. Acender e apagar no
+    interruptor entre duas leituras do vigia só aparece aqui.
+    """
+    luzes = [d for d in dispositivos() if d.get("tipo") == "luz"]
+    if not luzes:
+        return []
+    ate = ate or time.time()
+    cliente = _cliente_nuvem()
+    r = cliente.getdevicelog(luzes[0]["id"], start=int(desde), end=int(ate) + 1, evtype="1,2,7", size=200)
+    logs = ((r or {}).get("result") or {}).get("logs") if isinstance(r, dict) else None
+    saida = []
+    for e in sorted(logs or [], key=lambda e: e.get("event_time", 0)):
+        ts = float(e.get("event_time", 0)) / 1000
+        if not (desde < ts <= ate):
+            continue
+        evento = e.get("event_id")
+        if evento == 2:
+            saida.append((ts, False))
+        elif evento == 1:
+            saida.append((ts, True))  # voltou a energia: a lâmpada acende sozinha
+        elif evento == 7 and e.get("code") == "switch_led":
+            saida.append((ts, str(e.get("value")).lower() == "true"))
     return saida
 
 
@@ -332,14 +370,68 @@ def _via(d: dict, local: Callable, nuvem: Callable, transporte: str):
     raise CasaErro(" ".join(unicos) or f"Sem caminho para falar com {d['nome']}.")
 
 
-def ler(d: dict, transporte: str = "") -> Dict[str, object]:
+# A nuvem da Tuya devolve o estado ANTIGO por ~1 s depois de um comando. Sem isto,
+# uma conferência logo em seguida ("ligou?") lia "desligada" e a Emily dizia que
+# tinha se confundido com a luz já acesa. O que acabou de ser comandado vale por
+# alguns segundos sobre o que a leitura devolver.
+RECENTE_S = 8.0
+_recentes: Dict[str, tuple] = {}
+
+
+def _sobrepor_recentes(d: dict, valores: Dict[str, object]) -> Dict[str, object]:
+    registro = _recentes.get(d["id"])
+    if registro is None:
+        return valores
+    quando, comandos = registro
+    if time.time() - quando > RECENTE_S:
+        _recentes.pop(d["id"], None)
+        return valores
+    return {**valores, **comandos}
+
+
+def _ler_cru(d: dict, transporte: str) -> Dict[str, object]:
     valores, _ = _via(d, lambda: _ler_local(d), lambda: _ler_nuvem(d), transporte)
     return valores
 
 
+def ler(d: dict, transporte: str = "") -> Dict[str, object]:
+    valores = _ler_cru(d, transporte)
+    with _lock:
+        return _sobrepor_recentes(d, valores)
+
+
+def _igual(atual, esperado) -> bool:
+    try:
+        if isinstance(esperado, dict):
+            return isinstance(atual, dict) and all(int(atual.get(k, -1)) == int(v) for k, v in esperado.items())
+        return atual == esperado
+    except (TypeError, ValueError):
+        return False
+
+
+def _aplicou(d: dict, comandos: Dict[str, object], transporte: str) -> bool:
+    """Depois de uma falha na hora de enviar: o aparelho já está como pedido?
+
+    Timeout na nuvem costuma acontecer com o comando já aplicado. Como todo
+    comando é absoluto, se o estado lido bate com o pedido o resultado é o mesmo
+    de um sucesso, e dizer "não consegui" seria mentira.
+    """
+    try:
+        atual = _ler_cru(d, transporte)
+    except Exception:  # noqa: BLE001 - sem leitura não há como afirmar nada
+        return False
+    return all(_igual(atual.get(codigo), valor) for codigo, valor in comandos.items())
+
+
 def enviar(d: dict, comandos: Dict[str, object], transporte: str = "") -> str:
     with _lock:
-        _, caminho = _via(d, lambda: _enviar_local(d, comandos), lambda: _enviar_nuvem(d, comandos), transporte)
+        try:
+            _, caminho = _via(d, lambda: _enviar_local(d, comandos), lambda: _enviar_nuvem(d, comandos), transporte)
+        except CasaErro:
+            if not _aplicou(d, comandos, transporte):
+                raise
+            caminho = "verificado"
+        _recentes[d["id"]] = (time.time(), dict(comandos))
     return caminho
 
 
@@ -566,6 +658,10 @@ def _aprender_consumo(nome: str, watts, base: Optional[Path] = None) -> None:
             tipicos[nome] = round((antes + watts) / 2, 1)
         else:
             tipicos[nome] = round(float(watts), 1)
+        # Ventilador tem velocidades: o teto já visto é o que separa "outra velocidade" de "outro aparelho".
+        maximos = dados.setdefault("maximos", {})
+        anterior = maximos.get(nome)
+        maximos[nome] = round(max(float(watts), anterior if isinstance(anterior, (int, float)) else 0.0), 1)
         _salvar_estado_tomada(dados, base)
 
 
@@ -613,10 +709,17 @@ def _escala(d: dict, codigo: str, valor) -> Optional[float]:
 
 
 def resumo_tomada(d: dict, v: Dict[str, object]) -> dict:
-    return {"id": d["id"], "nome": d["nome"], "tipo": "tomada", "ligada": bool(v.get("switch_1")),
-            "potencia_w": _escala(d, "cur_power", v.get("cur_power")),
+    ligada = bool(v.get("switch_1"))
+
+    def medida(codigo: str) -> Optional[float]:
+        # Tomada desligada não consome; a nuvem guarda a última leitura por um tempo.
+        valor = _escala(d, codigo, v.get(codigo))
+        return 0.0 if (valor is not None and not ligada) else valor
+
+    return {"id": d["id"], "nome": d["nome"], "tipo": "tomada", "ligada": ligada,
+            "potencia_w": medida("cur_power"),
             "tensao_v": _escala(d, "cur_voltage", v.get("cur_voltage")),
-            "corrente_ma": _escala(d, "cur_current", v.get("cur_current")),
+            "corrente_ma": medida("cur_current"),
             "energia_kwh": _escala(d, "add_ele", v.get("add_ele")),
             "ao_voltar_energia": {"memory": "volta como estava", "power_on": "volta ligada",
                                   "power_off": "volta desligada"}.get(str(v.get("relay_status") or ""), "")}
@@ -629,8 +732,11 @@ def estado(transporte: str = "") -> dict:
     def um(d):
         try:
             valores = ler(d, transporte)
-            return resumo_luz(d, valores) if d["tipo"] == "luz" else \
+            item = resumo_luz(d, valores) if d["tipo"] == "luz" else \
                 resumo_tomada(d, valores) if d["tipo"] == "tomada" else {"id": d["id"], "nome": d["nome"], "tipo": d["tipo"]}
+            if valores.get("_sem_energia"):
+                item["sem_energia"] = True
+            return item
         except CasaErro as e:
             return {"id": d["id"], "nome": d["nome"], "tipo": d["tipo"], "erro": str(e)}
 
@@ -654,6 +760,8 @@ def descrever_estado(dados: dict) -> str:
     for item in dados.get("dispositivos") or []:
         if item.get("erro"):
             linhas.append(f"- {item['nome']}: sem resposta ({item['erro']})")
+        elif item.get("sem_energia"):
+            linhas.append(f"- {item['nome']}: desligada (sem energia, provavelmente no interruptor)")
         elif item["tipo"] == "luz":
             if not item["ligada"]:
                 linhas.append(f"- {item['nome']}: desligada")
@@ -664,7 +772,8 @@ def descrever_estado(dados: dict) -> str:
                               f"temperatura {item['temperatura']}% (0 quente, 100 fria)")
         elif item["tipo"] == "tomada":
             papel = f" (aparelho: {rotulo_aparelho(item['aparelho'])})" if item.get("aparelho") else ""
-            consumo = f", consumindo {item['potencia_w']:.0f} W" if item.get("potencia_w") is not None else ""
+            consumo = (f", consumindo {item['potencia_w']:.0f} W"
+                       if item.get("ligada") and item.get("potencia_w") is not None else "")
             palpite = (f"; pelo consumo parece ser {rotulo_aparelho(item['palpite'])}"
                        if item.get("palpite") else "")
             linhas.append(f"- {item['nome']}{papel}: {'ligada' if item['ligada'] else 'desligada'}{consumo}{palpite}")
@@ -702,9 +811,34 @@ def _pc_parece_ligado(info: dict, pc_online: Callable[[], Optional[bool]]) -> tu
     return False, ""
 
 
+# Aprovação de um corte, dada pelo cartão da Emily ou pela confirmação no chat
+# (ferramentas._autorizar_efeito). Vale uma vez e por pouco tempo.
+_autorizacao_corte = {"ate": 0.0}
+AUTORIZACAO_CORTE_TTL = 120
+
+
+def autorizar_corte_pc(agora: Callable[[], float] = time.time) -> None:
+    _autorizacao_corte["ate"] = agora() + AUTORIZACAO_CORTE_TTL
+
+
+def _consumir_autorizacao_corte(agora: Callable[[], float] = time.time) -> bool:
+    valida = agora() < _autorizacao_corte.get("ate", 0.0)
+    _autorizacao_corte["ate"] = 0.0
+    return valida
+
+
+def _corte_sempre_pergunta() -> bool:
+    """Configuração 'Cortar a energia do PC sempre pergunta' (padrão: sim)."""
+    try:
+        import permissoes
+        return permissoes.tomada_pc_pergunta()
+    except Exception:  # noqa: BLE001 - na dúvida, pergunta
+        return True
+
+
 def energia_pc(acao: str, *, pc_online: Callable[[], Optional[bool]], aguardar_pc: bool = False,
                confirmation_id: str = "", transporte: str = "nuvem",
-               agora: Callable[[], float] = time.time) -> dict:
+               agora: Callable[[], float] = time.time, aprovado: bool = False) -> dict:
     d = tomada_pc()
     if d is None:
         raise CasaErro("Não sei qual tomada é a do PC. Indique em casa.json (energia_pc).")
@@ -741,11 +875,29 @@ def energia_pc(acao: str, *, pc_online: Callable[[], Optional[bool]], aguardar_p
     info = _ler_tomada(d, transporte)
     if not info["ligada"]:
         return {"ok": True, "mensagem": "A energia do PC já está desligada."}
+    aprovado = aprovado or _consumir_autorizacao_corte(agora)
     ligado, motivo = _pc_parece_ligado(info, pc_online)
+    if not ligado and _corte_sempre_pergunta() and not aprovado:
+        # Escolha do Vitor (15/10/2026): mesmo com o PC desligado, cortar a
+        # energia dele pergunta antes. Com o PC ligado a trava de baixo já pede.
+        _pendente.clear()
+        _pendente.update(id=secrets.token_hex(6), expira=agora() + CONFIRMACAO_TTL, aparelho="pc")
+        return {"ok": False, "requer_confirmacao": True, "confirmation_id": _pendente["id"],
+                "confirmacao_expira_em_segundos": CONFIRMACAO_TTL, "mensagem": (
+                    "Cortar a energia da tomada do PC sempre pede confirmação (está assim "
+                    "nas configurações). Não cortei. Pergunte ao Vitor se pode; com o sim "
+                    "dele numa nova mensagem, peça de novo.")}
     if not ligado:
         enviar(d, {"switch_1": False}, transporte)
         return {"ok": True, "mensagem": "O PC estava desligado; cortei a energia do estabilizador."}
     if aguardar_pc:
+        if _corte_sempre_pergunta() and not aprovado:
+            _pendente.clear()
+            _pendente.update(id=secrets.token_hex(6), expira=agora() + CONFIRMACAO_TTL, aparelho="pc")
+            return {"ok": False, "requer_confirmacao": True, "confirmation_id": _pendente["id"],
+                    "confirmacao_expira_em_segundos": CONFIRMACAO_TTL, "mensagem": (
+                        "Cortar a energia do PC sempre pede confirmação, mesmo esperando ele "
+                        "desligar. Não comecei a espera; pergunte ao Vitor se pode.")}
         iniciar_espera(d, pc_online, transporte)
         return {"ok": True, "aguardando": True, "mensagem": (
             f"O PC ainda está ligado ({motivo}). Vou cortar a energia assim que ele terminar de "
@@ -861,17 +1013,22 @@ def _consumo_nao_combina(nome: str, info: dict) -> str:
     puxa ~40 W e a tomada marca 150 W. Sem consumo típico aprendido não opina.
     """
     watts = info.get("potencia_w")
-    tipico = (_estado_tomada().get("tipicos") or {}).get(nome)
+    estado = _estado_tomada()
+    tipico = (estado.get("tipicos") or {}).get(nome)
     if watts is None or not isinstance(tipico, (int, float)) or tipico <= 0:
         return ""
-    if abs(watts - tipico) > max(15.0, 0.6 * tipico):
+    maximo = (estado.get("maximos") or {}).get(nome)
+    teto = max(float(maximo), float(tipico)) if isinstance(maximo, (int, float)) else float(tipico)
+    # Só consumo ACIMA do que o aparelho já puxou sugere outra carga (o PC): o
+    # ventilador em velocidade baixa puxa menos e não é motivo para recusar.
+    if watts - teto > max(15.0, 0.6 * teto):
         return f"{nome} costuma puxar uns {tipico:.0f} W e a tomada marca {watts:.0f} W"
     return ""
 
 
 def controlar_tomada(acao: str, aparelho: str = "", *, pc_online: Callable[[], Optional[bool]],
                      aguardar_pc: bool = False, no_pc: bool = False, transporte: str = "",
-                     agora: Callable[[], float] = time.time) -> dict:
+                     agora: Callable[[], float] = time.time, aprovado: bool = False) -> dict:
     """Liga/desliga a tomada para o aparelho que o Vitor citou.
 
     O nome do pedido vale: ele troca de aparelho quando quiser e a Emily não
@@ -916,7 +1073,7 @@ def controlar_tomada(acao: str, aparelho: str = "", *, pc_online: Callable[[], O
             lembrar_aparelho("pc")
             return {"ok": True, "mensagem": "Anotei: o PC está na tomada."}
         return energia_pc(acao, pc_online=pc_online, aguardar_pc=aguardar_pc,
-                          transporte=via_nuvem, agora=agora)
+                          transporte=via_nuvem, agora=agora, aprovado=aprovado)
 
     if acao == "trocar":
         lembrar_aparelho(nome)

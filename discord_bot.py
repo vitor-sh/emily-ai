@@ -5,6 +5,7 @@ import io
 import json
 import os
 import queue
+import re
 import threading
 import time
 from pathlib import Path
@@ -256,6 +257,9 @@ def _nome_de(autor) -> str:
     """
     if _client.user is not None and getattr(autor, "id", None) == _client.user.id:
         return "Emily"
+    dono = int(_config.get("usuario_id", 0) or 0)
+    if dono and getattr(autor, "id", None) == dono:
+        return "Vitor"      # o ID decide; o apelido no servidor (ex.: hiucksam) não importa
 
     impostor = _e_impostor_do_dono(autor)
 
@@ -328,6 +332,209 @@ def _alvo_do_reply(message) -> str:
         return ""
 
 
+_RE_NOME_EMILY = re.compile(r"\bemi(?:ly|lly|li|lyzinha)?\b", re.IGNORECASE)
+
+
+def _citou_nome_emily(texto: str) -> bool:
+    """Falaram o nome dela no texto ("emily", "emi"), sem marcar."""
+    import unicodedata
+    plano = "".join(c for c in unicodedata.normalize("NFD", texto or "")
+                    if unicodedata.category(c) != "Mn")
+    return bool(_RE_NOME_EMILY.search(plano))
+
+
+def _cargos_dela_marcados(message) -> list:
+    """Cargos marcados na mensagem que a Emily tem (o @everyone do servidor não conta)."""
+    try:
+        meus = {r.id for r in getattr(message.guild.me, "roles", []) if not r.is_default()}
+        return [r for r in getattr(message, "role_mentions", []) if r.id in meus]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _chamou_todos(message) -> bool:
+    """@everyone ou @here, tenha ou não pingado de verdade (quem não tem permissão só escreve)."""
+    if getattr(message, "mention_everyone", False):
+        return True
+    return bool(re.search(r"@(everyone|here)\b", message.content or ""))
+
+
+def _motivo_convocacao(message) -> str:
+    """Por que essa mensagem chama a Emily de propósito; vazio se não chama."""
+    if _client.user in getattr(message, "mentions", []):
+        return "marcaram você"
+    if _e_reply_na_emily(message):
+        return "responderam uma mensagem sua"
+    if _chamou_todos(message):
+        return "chamaram todo mundo do servidor (@everyone/@here), você inclusa"
+    cargos = _cargos_dela_marcados(message)
+    if cargos:
+        return f"marcaram o cargo @{cargos[0].name}, que é seu"
+    return ""
+
+
+def _outros_marcados(message) -> list:
+    """Nomes das pessoas marcadas que NÃO são a Emily, mais os cargos que não são dela."""
+    nomes = []
+    bot_id = getattr(_client.user, "id", None)
+    for membro in getattr(message, "mentions", []):
+        if membro.id != bot_id:
+            nomes.append(_nome_de(membro))
+    meus = {r.id for r in _cargos_dela_marcados(message)}
+    for cargo in getattr(message, "role_mentions", []):
+        if cargo.id not in meus:
+            nomes.append(f"cargo @{cargo.name}")
+    return list(dict.fromkeys(nomes))
+
+
+def _texto_legivel(message) -> str:
+    """Conteúdo com as marcações trocadas por @Nome (o cru é '<@123456>', que o modelo não entende)."""
+    try:
+        texto = (message.clean_content or "").strip()
+        return texto or (message.content or "").strip()
+    except Exception:  # noqa: BLE001
+        return (getattr(message, "content", "") or "").strip()
+
+
+def _conversa_alheia(message, texto: str) -> str:
+    """Motivo se a mensagem é claramente pra outra pessoa e não cita a Emily; vazio se não é.
+
+    Regra dura, sem modelo: reply ou marcação pra alguém que não é ela, sem o nome
+    dela no texto e sem chamar todo mundo. É o caso de "ela respondeu do nada
+    alguém que nem tava falando com ela".
+    """
+    if _citou_nome_emily(texto) or _chamou_todos(message):
+        return ""
+    alvo = _alvo_do_reply(message)
+    if alvo and alvo != "Emily":
+        return f"reply para {alvo}"
+    marcados = _outros_marcados(message)
+    if marcados:
+        return "marcou " + ", ".join(marcados)
+    return ""
+
+
+# ─── CONVERSA EM ANDAMENTO (sem marcar) ───
+#
+# No Discord muita gente responde sem dar reply nem marcar. Quando a Emily acabou
+# de responder alguém num canal, a próxima mensagem dessa pessoa ali provavelmente
+# continua o papo. Fica por (canal, pessoa): outro canal, DM ou outra pessoa nunca
+# herdam a conversa. O modelo ainda decide, com a transcrição na frente, se a
+# mensagem é mesmo pra ela.
+_CONVERSA_TTL_S = float(os.getenv("EMILY_DISCORD_CONVERSA_TTL", "240"))
+_CONVERSA_RAJADA_S = 2.5          # espera a pessoa terminar de digitar a rajada
+_CONVERSA_RECUSAS_MAX = 2         # duas recusas seguidas encerram a conversa
+_conversas_ativas: dict = {}      # (canal_id, user_id) -> {"ultima": ts, "recusas": n}
+_conversas_rajada: dict = {}      # (canal_id, user_id) -> token da última mensagem
+_conversas_lock = threading.Lock()
+
+
+def _autor_respondido(message):
+    """Autor da mensagem que `message` responde (pelo objeto ou pela janela do canal)."""
+    ref = getattr(message, "reference", None)
+    if ref is None:
+        return None
+    alvo = getattr(ref, "resolved", None)
+    if alvo is not None and getattr(alvo, "author", None) is not None:
+        return alvo.author
+    msg_id = getattr(ref, "message_id", None)
+    for item in reversed(_historico_janela.get(getattr(message.channel, "id", 0), [])):
+        original = item.get("message")
+        if original is not None and getattr(original, "id", None) == msg_id:
+            return getattr(original, "author", None)
+    return None
+
+
+def _registrar_conversa(message) -> None:
+    """Chamada nas falas DELA: o reply aponta com quem ela está conversando."""
+    if message.guild is None:
+        return
+    autor = _autor_respondido(message)
+    if autor is None or getattr(autor, "bot", False) or autor.id == getattr(_client.user, "id", None):
+        return
+    with _conversas_lock:
+        _conversas_ativas[(message.channel.id, autor.id)] = {"ultima": time.time(), "recusas": 0}
+
+
+def _conversa_ativa(canal_id: int, user_id: int):
+    """Estado da conversa da Emily com essa pessoa nesse canal, se ainda vale."""
+    with _conversas_lock:
+        estado = _conversas_ativas.get((canal_id, user_id))
+        if estado is None:
+            return None
+        if time.time() - estado["ultima"] > _CONVERSA_TTL_S:
+            _conversas_ativas.pop((canal_id, user_id), None)
+            return None
+        return dict(estado)
+
+
+def _resultado_conversa(canal_id: int, user_id: int, respondeu: bool) -> None:
+    """Recusa conta; duas seguidas encerram (a pessoa já está falando com outro)."""
+    with _conversas_lock:
+        estado = _conversas_ativas.get((canal_id, user_id))
+        if estado is None or respondeu:
+            return
+        estado["recusas"] += 1
+        if estado["recusas"] >= _CONVERSA_RECUSAS_MAX:
+            _conversas_ativas.pop((canal_id, user_id), None)
+
+
+def _cancelar_rajada(canal_id: int, user_id: int) -> None:
+    with _conversas_lock:
+        _conversas_rajada[(canal_id, user_id)] = object()
+
+
+def _outros_falaram_com(canal_id: int, user_id: int, nome: str, desde: float) -> list:
+    """Quem, depois da última fala da Emily, se dirigiu a essa pessoa (reply ou marcação)."""
+    quem = []
+    for item in _historico_janela.get(canal_id, []):
+        if item.get("eh_emily") or item.get("user_id") == user_id:
+            continue
+        if float(item.get("quando") or 0) < desde:
+            continue
+        if item.get("respondendo_a") == nome or nome in (item.get("marcou") or []):
+            quem.append(item.get("nome", "alguém"))
+    return list(dict.fromkeys(quem))
+
+
+def _descrever_continuacao(canal_id: int, message, nome: str, estado: dict) -> str:
+    """Texto pro modelo: há quanto tempo era o papo e se alguém mais entrou nele."""
+    segundos = max(1, int(time.time() - estado["ultima"]))
+    texto = (f"Você estava conversando com {nome} neste canal: sua última resposta pra "
+             f"essa pessoa foi há {segundos}s. Esta mensagem não te marcou nem deu reply, "
+             "o que é comum no Discord, então provavelmente continua o papo com você")
+    outros = _outros_falaram_com(canal_id, message.author.id, nome, estado["ultima"])
+    if outros:
+        texto += (f". ATENÇÃO: depois da sua resposta, {', '.join(outros)} falou com {nome}; "
+                  "ela pode estar respondendo essa pessoa e não você")
+    return texto + "."
+
+
+def _agendar_continuacao(canal_id: int, message, nome: str, estado: dict) -> None:
+    """Espera a rajada acabar e só então avalia a ÚLTIMA mensagem da pessoa."""
+    chave = (canal_id, message.author.id)
+    token = object()
+    with _conversas_lock:
+        _conversas_rajada[chave] = token
+
+    def avaliar():
+        time.sleep(_CONVERSA_RAJADA_S)
+        with _conversas_lock:
+            if _conversas_rajada.get(chave) is not token:
+                return          # chegou outra mensagem dela, ou foi convocada: essa vale
+            _conversas_rajada.pop(chave, None)
+        atual = _conversa_ativa(canal_id, message.author.id)
+        if atual is None:
+            return
+        respondeu = _avaliar_e_responder_contexto(
+            canal_id, _texto_legivel(message), nome, message, True,
+            _formatar_janela(canal_id, excluir_msg=message),
+            continuacao=_descrever_continuacao(canal_id, message, nome, atual))
+        _resultado_conversa(canal_id, message.author.id, bool(respondeu))
+
+    threading.Thread(target=avaliar, name="discord-continuacao", daemon=True).start()
+
+
 def _quando_da_mensagem(message) -> float:
     """Instante do envio no Discord (UTC -> epoch); agora, se a mensagem não traz."""
     try:
@@ -339,7 +546,8 @@ def _quando_da_mensagem(message) -> float:
 def _registrar_na_janela(canal_id: int, *, nome: str, texto: str,
                          message=None, user_id: int = 0, imagens=None,
                          eh_emily: bool = False, respondendo_a: str = "",
-                         mencionou_emily: bool = False) -> None:
+                         mencionou_emily: bool = False, marcou: list = None,
+                         convocou: str = "") -> None:
     if canal_id not in _historico_janela:
         _historico_janela[canal_id] = []
     _historico_janela[canal_id].append({
@@ -351,6 +559,8 @@ def _registrar_na_janela(canal_id: int, *, nome: str, texto: str,
         "eh_emily":        eh_emily,
         "respondendo_a":   respondendo_a,
         "mencionou_emily": mencionou_emily,
+        "marcou":          list(marcou or []),
+        "convocou":        convocou,
         # Quando a mensagem foi ENVIADA (não quando a Emily a viu): o histórico frio
         # preenchido no boot traz mensagens de horas atrás.
         "quando":          _quando_da_mensagem(message),
@@ -374,7 +584,7 @@ def _memoria_dono(eh_dono: bool, user_id: int) -> str:
     return f"discord:{int(user_id)}"
 
 
-def _formatar_janela(canal_id: int, excluir_ultima: bool = False) -> str:
+def _formatar_janela(canal_id: int, excluir_ultima: bool = False, excluir_msg=None) -> str:
 
     """
     Transcreve a janela num formato em que dá pra saber quem falou com quem.
@@ -384,7 +594,10 @@ def _formatar_janela(canal_id: int, excluir_ultima: bool = False) -> str:
     era só "Nome: texto", e essa informação simplesmente não existia.
     """
     janela = _historico_janela.get(canal_id, [])
-    if excluir_ultima:
+    if excluir_msg is not None:
+        # A mensagem respondida sai da transcrição; as que chegaram depois ficam.
+        janela = [i for i in janela if i.get("message") is not excluir_msg]
+    elif excluir_ultima:
         janela = janela[:-1]
     if not janela:
         return ""
@@ -396,10 +609,24 @@ def _formatar_janela(canal_id: int, excluir_ultima: bool = False) -> str:
         marcas = []
         alvo = item.get("respondendo_a")
         if alvo:
-            marcas.append(f"respondendo a {alvo}")
-        if item.get("mencionou_emily") and not item.get("eh_emily"):
+            marcas.append(f"respondendo a {'você' if alvo == 'Emily' and not item.get('eh_emily') else alvo}")
+        marcados = item.get("marcou") or []
+        if marcados:
+            marcas.append("marcou " + ", ".join(marcados))
+        if item.get("convocou") and not item.get("eh_emily"):
+            marcas.append("chamou você: " + item["convocou"])
+        elif item.get("mencionou_emily") and not item.get("eh_emily"):
             marcas.append("falou direto com você")
-        rotulo = "Emily (você)" if item.get("eh_emily") else item.get("nome", "alguém")
+        if (alvo or marcados) and not item.get("eh_emily") and not item.get("convocou") \
+                and not item.get("mencionou_emily") and alvo != "Emily":
+            marcas.append("NÃO era com você")
+        dono = int(_config.get("usuario_id", 0) or 0)
+        if item.get("eh_emily"):
+            rotulo = "Emily (você)"
+        elif dono and item.get("user_id") == dono:
+            rotulo = "Vitor (seu criador, confirmado pelo ID)"
+        else:
+            rotulo = item.get("nome", "alguém")
         sufixo = f" [{', '.join(marcas)}]" if marcas else ""
         quando = float(item.get("quando") or 0)
         if quando:
@@ -445,7 +672,7 @@ async def _garantir_contexto(canal) -> None:
     for msg in recentes:
         if msg.id in ja_vistas:
             continue
-        conteudo = (msg.content or "").strip()
+        conteudo = _texto_legivel(msg)
         if not conteudo:
             continue
         _registrar_na_janela(
@@ -457,6 +684,8 @@ async def _garantir_contexto(canal) -> None:
             eh_emily=(_client.user is not None and msg.author.id == _client.user.id),
             respondendo_a=_alvo_do_reply(msg),
             mencionou_emily=bool(_client.user in msg.mentions),
+            marcou=_outros_marcados(msg),
+            convocou=_motivo_convocacao(msg),
         )
 
     for item in anteriores:
@@ -467,6 +696,15 @@ async def _garantir_contexto(canal) -> None:
 
     print(f"[Discord] Contexto de #{canal.name} preenchido com "
           f"{len(_historico_janela.get(canal.id, []))} mensagens do histórico")
+
+# Risadas que ela já mandou: a próxima nunca sai igual a uma destas.
+from collections import deque as _deque
+_risadas_recentes = _deque(maxlen=40)
+
+
+def _sem_risada_repetida(texto: str) -> str:
+    import modelo as modelo_module
+    return modelo_module.variar_risadas(texto, _risadas_recentes)
 
 # ─── FILA DE MENÇÕES ───
 import queue
@@ -480,6 +718,10 @@ def _criar_client() -> discord.Client:
     intents.message_content = True
     intents.voice_states     = True
     intents.members          = True
+    # Presença (jogo, status e de onde o Vitor está online) é intent privilegiado e
+    # já está ativado no portal. EMILY_DISCORD_PRESENCA=0 desliga se um dia for revogado.
+    if os.getenv("EMILY_DISCORD_PRESENCA", "1") != "0":
+        intents.presences = True
     return discord.Client(intents=intents)
 
 _client = _criar_client()
@@ -585,10 +827,11 @@ async def on_message(message: discord.Message):
     if message.author == _client.user:
         if texto:
             _registrar_na_janela(
-                canal.id, nome="Emily", texto=texto, message=message,
+                canal.id, nome="Emily", texto=_texto_legivel(message), message=message,
                 user_id=message.author.id, eh_emily=True,
-                respondendo_a=_alvo_do_reply(message),
+                respondendo_a=_alvo_do_reply(message), marcou=_outros_marcados(message),
             )
+        _registrar_conversa(message)
         return
 
     # ─── DIRECT (DM): conversa privada 1:1 ───
@@ -600,7 +843,13 @@ async def on_message(message: discord.Message):
     # nenhum que o Vitor possa ler depois. Nem o terminal recebe o conteúdo:
     # só quem escreveu e quantas mensagens há na leva.
     if message.guild is None:
-        _dm_receber(message)
+        # Imagem no direct era descartada aqui: só o texto seguia, e uma
+        # mensagem só com imagem nem chegava. Baixa antes (precisa de await)
+        # e sem gravar em disco, porque direct é confidencial.
+        imagens_dm = []
+        if message.attachments and not getattr(message.author, "bot", False):
+            imagens_dm = await _extrair_imagens_mensagem(message, salvar=False)
+        _dm_receber(message, imagens_dm)
         return
 
     if not _escuta_discord_ativa.is_set():
@@ -647,17 +896,21 @@ async def on_message(message: discord.Message):
     if message.attachments:
         imagens_b64 = await _extrair_imagens_mensagem(message)
 
-    falou_com_emily = bool(_client.user in message.mentions) or _e_reply_na_emily(message)
+    convocacao = _motivo_convocacao(message)
+    falou_com_emily = bool(convocacao)
+    texto_legivel = _texto_legivel(message)
 
     _registrar_na_janela(
         canal.id,
         nome=nome_exibido,
-        texto=texto,
+        texto=texto_legivel,
         message=message,
         user_id=message.author.id,
         imagens=imagens_b64,
         respondendo_a=_alvo_do_reply(message),
         mencionou_emily=bool(_client.user in message.mentions),
+        marcou=_outros_marcados(message),
+        convocou=convocacao,
     )
 
     # ─── PERFIL DO SERVIDOR ───
@@ -734,18 +987,13 @@ async def on_message(message: discord.Message):
         ).start()
         return
 
-    # ─── MENÇÃO DIRETA ou REPLY NA EMILY ───
-    bot_mencionado = _client.user in message.mentions
-    reply_na_emily = _e_reply_na_emily(message)
-
-    if bot_mencionado or reply_na_emily:
-        texto_limpo = texto.replace(f"<@{_client.user.id}>", "").strip()
-        if not texto_limpo:
-            texto_limpo = texto
-
+    # ─── CONVOCAÇÃO: MENÇÃO, REPLY NELA, @everyone/@here OU CARGO DELA ───
+    if convocacao:
+        _cancelar_rajada(canal.id, message.author.id)
+        texto_limpo = re.sub(rf"<@!?{_client.user.id}>", "", texto).strip()
+        texto_limpo = _texto_legivel(message) if texto_limpo else texto
         historico_fmt = _formatar_janela(canal.id)
-
-        print(f"[Discord] Emily mencionada por {message.author.display_name}: '{texto_limpo[:60]}'")
+        print(f"[Discord] Emily convocada por {message.author.display_name} ({convocacao}): '{texto_limpo[:60]}'")
         _enfileirar_mencao(canal.id, texto_limpo, nome_exibido, message, historico_fmt)
         return
 
@@ -767,6 +1015,19 @@ async def on_message(message: discord.Message):
         print(f"[Discord] roteamento de admin sem menção falhou: "
               f"{type(e).__name__}: {e}")
 
+    # ─── CONTINUAÇÃO: A PESSOA COM QUEM ELA ESTAVA FALANDO, SEM MARCAR ───
+    #
+    # Sem cooldown: é conversa em andamento, não participação espontânea. Se a
+    # pessoa der reply ou marcar outra pessoa, não é com ela, e conta como recusa.
+    estado_conversa = _conversa_ativa(canal.id, message.author.id)
+    if estado_conversa is not None and len(texto) >= 1:
+        if _conversa_alheia(message, texto):
+            _cancelar_rajada(canal.id, message.author.id)
+            _resultado_conversa(canal.id, message.author.id, False)
+        else:
+            _agendar_continuacao(canal.id, message, nome_exibido, estado_conversa)
+            return
+
     # ─── ALGUÉM ENCRENCADO FORA DO CANAL DE SUPORTE ───
     #
     # Vem antes da participação espontânea de propósito. Quem escreveu "nao
@@ -782,6 +1043,13 @@ async def on_message(message: discord.Message):
     # ─── PARTICIPAÇÃO ESPONTÂNEA ───
     if len(texto) < 2:
         return
+    # Conversa entre outras pessoas (reply ou marcação pra alguém que não é ela, sem
+    # citar o nome dela): ela fica de fora. Era daqui que saía "respondeu do nada".
+    alheia = _conversa_alheia(message, texto)
+    if alheia:
+        print(f"[Discord] {nome_exibido} falava com outra pessoa ({alheia}); fiquei de fora")
+        return
+    texto = texto_legivel
 
     print(f"[Discord] Mensagem de {nome_exibido} no #{canal.name}: '{texto[:60]}'")
     threading.Thread(
@@ -807,8 +1075,9 @@ def _responder_no_canal(message: discord.Message, texto: str,
     if not texto or not texto.strip() or not _loop:
         return
 
+    texto = _sem_risada_repetida(texto)
     partes = (modelo_module.quebrar_resposta_discord(texto)
-              if quebrar else [texto[:2000]])
+              if quebrar else modelo_module._caber_no_discord([texto]))
 
     async def _enviar():
         try:
@@ -1065,6 +1334,16 @@ def _tentar_pedido_de_admin(
     # Menção direta não transforma conversa em administração. Antes toda fala
     # dirigida pagava o catálogo e podia cair na cobrança obrigatória; agora só
     # assunto do domínio ou pendência real entra no laço pesado.
+    # O Vitor (ID confirmado) usa o servidor como qualquer outro canal dele:
+    # pedido de ação que não é de administração (luz, tomada, código, GitHub,
+    # pesquisa...) também entra no laço com ferramentas. Terceiros não.
+    pedido_do_dono = (
+        not era_pedido_admin
+        and _eh_dono(message.author)
+        and modelo_module._parece_pedido_de_acao(texto)
+    )
+    if pedido_do_dono:
+        era_pedido_admin = True
     if not pendencia and not era_pedido_admin:
         print(f"[CLASSIFICACAO-FERRAMENTA] canal=discord "
               f"politica={cf.SEM_FERRAMENTA} motivo=mencao_conversacional "
@@ -1137,7 +1416,7 @@ def _tentar_pedido_de_admin(
 
     # Namespace de memória unificada: o dono lê/escreve a memória dele; terceiros
     # têm a ficha própria isolada por ID (nunca a memória do Vitor).
-    dono_memoria = _memoria_dono(eh_dono, message.author.id)
+    dono_memoria = _memoria_dono(_eh_dono(message.author), message.author.id)
 
     # Sessão do painel de Minecraft. Note que o critério de dono aqui é OUTRO:
     # no Discord, cargo autorizado dá nível total; no servidor de Minecraft só o
@@ -1151,7 +1430,8 @@ def _tentar_pedido_de_admin(
     if _config.get("mostrar_progresso", True):
         try:
             import progresso_discord
-            painel = progresso_discord.criar(message, _loop)
+            painel = progresso_discord.criar(
+                message, _loop, dono=(nivel == discord_admin.NIVEL_DONO))
         except Exception as e:
             print(f"[Discord] painel de progresso indisponível: {e}")
 
@@ -1236,7 +1516,7 @@ def _tentar_pedido_de_admin(
     return True
 
 
-async def _extrair_imagens_mensagem(message: discord.Message) -> list:
+async def _extrair_imagens_mensagem(message: discord.Message, salvar: bool = True) -> list:
     """
     Baixa os anexos de imagem da mensagem e retorna lista de dicts com base64,
     media_type, caminho local e a URL original.
@@ -1299,7 +1579,10 @@ async def _extrair_imagens_mensagem(message: discord.Message) -> list:
         }
 
         # Guarda em disco pra as ferramentas de admin usarem o arquivo pronto.
+        # No direct não (salvar=False): o conteúdo é confidencial.
         try:
+            if not salvar:
+                raise OSError("direct: anexo fica só na memória")
             os.makedirs(pasta, exist_ok=True)
             seguro = _re.sub(r"[^A-Za-z0-9._-]", "_", anexo.filename) or "imagem"
             caminho = os.path.join(pasta, f"{int(time.time() * 1000)}_{seguro}")
@@ -1330,6 +1613,28 @@ def _ids_na_janela(canal_id: int) -> list:
             vistos.add(uid)
             saida.append(uid)
     return saida
+
+
+def _onde_estou(message) -> str:
+    """Servidor, canal e tópico da conversa, pro modelo não se perder de onde está."""
+    try:
+        canal = message.channel
+        partes = [f"servidor '{message.guild.name}'", f"canal #{canal.name}"]
+        categoria = getattr(getattr(canal, "category", None), "name", "")
+        if categoria:
+            partes.append(f"categoria '{categoria}'")
+        topico = (getattr(canal, "topic", "") or "").strip()
+        texto = "VOCÊ ESTÁ NO " + ", ".join(partes)
+        if topico:
+            texto += f". Descrição do canal: {topico[:200]}"
+        return texto + "."
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _eh_dono(autor) -> bool:
+    dono = int(_config.get("usuario_id", 0) or 0)
+    return bool(dono) and getattr(autor, "id", None) == dono
 
 
 def _contexto_de_quem_esta_falando(canal_id: int) -> str:
@@ -1394,10 +1699,13 @@ def _avaliar_e_responder_contexto(
     ignorar_cooldown: bool = False,
     historico_externo: str = "",
     permitir_admin: bool = False,
-):
+    continuacao: str = "",
+) -> bool:
+    """Avalia e, se for o caso, responde. True quando ela de fato respondeu."""
     import modelo as modelo_module
 
     agora = time.time()
+    convocacao = _motivo_convocacao(message_original)
 
     if ignorar_cooldown:
         pass
@@ -1479,14 +1787,15 @@ def _avaliar_e_responder_contexto(
         resultado = modelo_module.avaliar_contexto_canal(
             historico_fmt, ultima_msg, nome_autor, imagens,
             contexto_membros=_contexto_de_quem_esta_falando(canal_id),
-            para_call=True)
+            para_call=True, convocacao=convocacao, continuacao=continuacao,
+            onde=_onde_estou(message_original), eh_dono=_eh_dono(message_original.author))
 
         if not resultado.get("responder"):
-            return
+            return False
 
         resposta = resultado.get("resposta", "").strip()
         if not resposta:
-            return
+            return False
 
         _ultimo_contexto_canal[canal_id] = time.time()
         print(f"[Discord] Respondendo na call pra {nome_autor}")
@@ -1494,7 +1803,7 @@ def _avaliar_e_responder_contexto(
             _entrar_falar_e_sair(_voice_client.channel, resposta), _loop
         )
         _talvez_aprender_sobre(canal_id, message_original)
-        return
+        return True
 
     # ─── SE ALGUÉM PEDE PRA ENTRAR NA CALL ───
     if modelo_module.pede_para_entrar_call(ultima_msg):
@@ -1535,19 +1844,22 @@ def _avaliar_e_responder_contexto(
     imagens = janela[-1].get("imagens", []) if janela else []
     resultado = modelo_module.avaliar_contexto_canal(
         historico_fmt, ultima_msg, nome_autor, imagens,
-        contexto_membros=_contexto_de_quem_esta_falando(canal_id))
+        contexto_membros=_contexto_de_quem_esta_falando(canal_id),
+        convocacao=convocacao, continuacao=continuacao,
+        onde=_onde_estou(message_original), eh_dono=_eh_dono(message_original.author))
 
     if not resultado.get("responder"):
-        return
+        return False
 
     resposta = resultado.get("resposta", "").strip()
     if not resposta:
-        return
+        return False
 
     _ultimo_contexto_canal[canal_id] = time.time()
-    print(f"[Discord] Entrando na conversa — mencionando: {resultado.get('mencionar', '')}")
+    print(f"[Discord] {'Continuando a conversa' if continuacao else 'Entrando na conversa'} — "
+          f"mencionando: {resultado.get('mencionar', '')}")
 
-    partes = modelo_module.quebrar_resposta_discord(resposta)
+    partes = modelo_module.quebrar_resposta_discord(_sem_risada_repetida(resposta))
 
     async def _enviar():
         try:
@@ -1562,6 +1874,7 @@ def _avaliar_e_responder_contexto(
         asyncio.run_coroutine_threadsafe(_enviar(), _loop)
 
     _talvez_aprender_sobre(canal_id, message_original)
+    return True
 
 
 def _worker_fila_mencoes(canal_id: int):
@@ -1822,9 +2135,55 @@ def _procurar_pessoas(nome: str) -> list:
     return list(achados.values())
 
 
+def mandar_dm_dono(texto: str, extras: list | None = None,
+                   contexto: str = "") -> bool:
+    """
+    DM pro Vitor (usuario_id). True só se o Discord confirmou o envio.
+
+    extras: mensagens separadas mandadas depois do texto (ex.: um link por
+    mensagem, pra cada um ganhar a própria prévia em vez de virar um bloco).
+    contexto: o que ela sabe do assunto (títulos, fontes). Vai pro histórico
+    do direct junto da fala, pra que na resposta dele ela lembre do que falou.
+    """
+    if _pronto_discord() or not (texto or "").strip():
+        return False
+    dono = int(_config.get("usuario_id", 0) or 0)
+    if not dono:
+        return False
+
+    async def _enviar():
+        user = _client.get_user(dono) or await _client.fetch_user(dono)
+        await _mandar_dm_async(user, texto)
+        for extra in extras or []:
+            if (extra or "").strip():
+                await user.send(extra.strip()[:1990])
+                await asyncio.sleep(0.6)
+        return True
+
+    try:
+        ok = bool(asyncio.run_coroutine_threadsafe(_enviar(), _loop).result(timeout=30))
+    except Exception as e:  # noqa: BLE001
+        print(f"[Discord] DM pro dono falhou: {type(e).__name__}: {e}", flush=True)
+        return False
+    if ok:
+        # Fala que ela manda sozinha no direct (novidade, aviso) não entrava no
+        # histórico da DM. Na resposta do Vitor ela abria o histórico, não via
+        # o próprio aviso e perguntava "astra? qual é?". Agora entra.
+        try:
+            import historico_dm
+            registro = texto.strip()
+            if contexto.strip():
+                registro += "\n(contexto do aviso que você mandou: " + contexto.strip()[:1200] + ")"
+            historico_dm.adicionar(dono, "Vitor", "emily", registro)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Discord] aviso no direct não entrou no histórico: {e}", flush=True)
+    return ok
+
+
 async def _mandar_dm_async(user, texto: str) -> str:
-    limpo = texto.strip()
-    pedacos = [limpo[i:i + 1900] for i in range(0, len(limpo), 1900)]
+    import modelo as modelo_module
+    # Corte por tamanho cru partia link e frase no meio; agora quebra em linha/espaço.
+    pedacos = modelo_module._caber_no_discord([texto.strip()])
     for p in pedacos:
         await user.send(p)
         await asyncio.sleep(0.8)
@@ -1905,14 +2264,17 @@ def _dm_autorizado(autor) -> bool:
     return False
 
 
-def _dm_receber(message) -> None:
+def _dm_receber(message, imagens=None) -> None:
     """Recebe uma DM e agenda a resposta com debounce."""
     autor = message.author
     if getattr(autor, "bot", False):
         return
     if not _config.get("responder_dm", True):
         return
+    imagens = list(imagens or [])
     texto = message.content.strip()
+    if not texto and imagens:
+        texto = f"[mandou {len(imagens)} imagem(ns) sem texto]"
     if not texto:
         return
     if not _dm_autorizado(autor):
@@ -1922,8 +2284,9 @@ def _dm_receber(message) -> None:
     uid = autor.id
     with _dm_lock:
         pend = _dm_pendentes.setdefault(
-            uid, {"msgs": [], "ultima": None, "timer": None})
+            uid, {"msgs": [], "ultima": None, "timer": None, "imagens": []})
         pend["msgs"].append(texto)
+        pend.setdefault("imagens", []).extend(imagens)
         pend["ultima"] = message
         if pend["timer"] is not None:
             pend["timer"].cancel()
@@ -1986,10 +2349,25 @@ def _dm_responder(uid: int) -> None:
             pass
 
         import modelo
-        resposta = modelo.responder_dm_discord(
-            mensagens=mensagens, nome=nome, user_id=uid,
-            contexto_membros=contexto, eh_dono=eh_dono,
-            historico_dm_txt=historico_txt)
+        # Painel de progresso só pro Vitor (ID confirmado): é o único que
+        # roda ferramenta de verdade no direct.
+        painel = None
+        if eh_dono and _config.get("mostrar_progresso", True):
+            try:
+                import progresso_discord
+                painel = progresso_discord.criar(message, _loop, dono=True)
+            except Exception as e:
+                print(f"[Discord] painel do direct indisponível: {e}")
+        try:
+            resposta = modelo.responder_dm_discord(
+                mensagens=mensagens, nome=nome, user_id=uid,
+                contexto_membros=contexto, eh_dono=eh_dono,
+                historico_dm_txt=historico_txt,
+                imagens=pend.get("imagens") or [],
+                on_progresso=(painel.evento if painel else None))
+        finally:
+            if painel is not None:
+                painel.finalizar()
         resposta = (resposta or "").strip()
         if resposta:
             _dm_enviar(message, resposta)
@@ -2026,7 +2404,7 @@ def _dm_enviar(message, texto: str) -> None:
     texto = modelo_module.remover_tags_fish(texto)
     if not texto or not _loop:
         return
-    partes = modelo_module.quebrar_resposta_discord(texto)
+    partes = modelo_module.quebrar_resposta_discord(_sem_risada_repetida(texto))
 
     async def _enviar():
         try:
@@ -3197,18 +3575,26 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     global _emily_em_call_ativa
     usuario_id = _config.get("usuario_id", 0)
 
-    # Comportamento original — segue o Vitor
+    # Seguir o Vitor na call é opcional (configuração "Entrar na call junto com você").
+    # Mutar, desmutar, ensurdecer ou compartilhar a tela também disparam este evento,
+    # com o mesmo canal antes e depois: isso nunca pode fazer ela entrar.
     if usuario_id and member.id == usuario_id:
-        if after.channel is not None:
-            print(f"[Discord] Vitor entrou no canal '{after.channel.name}', conectando Emily...")
-            await _conectar_voz(after.channel.id)
-        elif before.channel is not None and after.channel is None:
-            if _voice_client and _voice_client.is_connected():
+        canal_antes = getattr(before.channel, "id", None)
+        canal_depois = getattr(after.channel, "id", None)
+        if canal_antes != canal_depois and _seguir_call_ligado():
+            ja_la = bool(_voice_client and _voice_client.is_connected()
+                         and _voice_client.channel.id == canal_depois)
+            if canal_depois is not None and not ja_la:
+                print(f"[Discord] Vitor entrou no canal '{after.channel.name}', conectando Emily...")
+                await _conectar_voz(canal_depois)
+                return
+            if (canal_depois is None and _voice_client and _voice_client.is_connected()
+                    and _voice_client.channel.id == canal_antes):
                 _desligar_escuta_de_call()
                 await _voice_client.disconnect()
                 _emily_em_call_ativa = False
                 print("[Discord] Vitor saiu da call, Emily desconectada.")
-        return
+                return
 
     # Se alguém saiu do canal onde Emily tá
     if (before.channel is not None
@@ -3225,6 +3611,15 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
             _desligar_escuta_de_call()
             await _voice_client.disconnect()
             _emily_em_call_ativa = False
+
+
+def _seguir_call_ligado() -> bool:
+    """Toggle das configurações; desligado por padrão."""
+    try:
+        import preferencias
+        return bool(preferencias.obter("discord_seguir_call", False))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def _conectar_voz(canal_id: int) -> bool:

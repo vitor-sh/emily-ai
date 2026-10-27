@@ -138,7 +138,14 @@ class PCController:
 
     def _acao_programacao(self, args, **_):
         import programacao
-        return programacao.execute(args.get("operacao"), args.get("argumentos", {}))
+        try:
+            import programacao_dedupe
+        except ImportError:  # módulo ainda não sincronizado: segue sem deduplicar
+            argumentos = dict(args.get("argumentos", {}))
+            argumentos.pop("pedido_id", None)
+            return programacao.execute(args.get("operacao"), argumentos)
+        return programacao_dedupe.executar(args.get("operacao"), args.get("argumentos", {}),
+                                           programacao.execute)
 
     def _acao_terminal_iniciar(self, args, *, turno_id, irrestrito=False):
         return self._terminal.iniciar(args, turno_id, irrestrito=irrestrito)

@@ -105,7 +105,7 @@ function montarNavegadorInterno(palco) {
         <div class="ni-carregando" id="ni-carregando">Preparando navegador…</div>
         <div class="ni-vazio" id="ni-vazio" hidden><span class="ni-vazio-marca">E</span><strong>Um espaço só nosso para explorar</strong><p>Pesquise, abra um endereço ou peça para eu investigar um site por aqui.</p></div>
       </div></div>
-      <footer class="ni-rodape"><span>O cursor E é da Emily. Clique na página para assumir o controle; clique fora para ela continuar.</span><span id="ni-download" hidden></span></footer>
+      <footer class="ni-rodape"><span>O cursor E é da Emily. Clique na página para assumir o controle; clique fora para ela continuar.</span><span class="ni-downloads" id="ni-downloads" hidden></span></footer>
     </section>`;
   const $ni = sel => palco.querySelector(sel);
   const viewport = $ni('#ni-viewport');
@@ -119,6 +119,8 @@ function montarNavegadorInterno(palco) {
   let ultimoPonto = {x: 0, y: 0};
   let larguraRemota = 1280, alturaRemota = 800;
   let ultimaUrl = '', tocouUrl = false;
+  let tokenFluxo = '', rotaQuadro = '', seqQuadro = 0, urlQuadro = '', fluxoRodando = false;
+  let uploadTratado = 0, escolhendoArquivo = false;
   const existe = () => ativo && viewport.isConnected;
   const visivel = () => existe() && !palco.hidden;
   const enviarEntrada = (nome, dados = {}) => {
@@ -144,6 +146,64 @@ function montarNavegadorInterno(palco) {
     if (!existe()) return;
     $ni('#ni-estado').textContent = mensagem;
     $ni('#ni-estado').classList.toggle('erro', erro);
+  };
+  // Quadros chegam por long-poll no HTTP local, só quando a página muda.
+  const fluxo = async () => {
+    if (fluxoRodando) return;
+    fluxoRodando = true;
+    try {
+      while (existe() && tokenFluxo) {
+        if (!visivel()) { await new Promise(r => setTimeout(r, 400)); continue; }
+        let resposta;
+        try {
+          resposta = await fetch(`${rotaQuadro}?t=${encodeURIComponent(tokenFluxo)}&desde=${seqQuadro}`, {cache: 'no-store'});
+        } catch (_) { await new Promise(r => setTimeout(r, 500)); continue; }
+        if (resposta.status === 204) continue;
+        if (!resposta.ok) { await new Promise(r => setTimeout(r, 800)); continue; }
+        seqQuadro = Number(resposta.headers.get('X-Quadro')) || seqQuadro + 1;
+        const blob = await resposta.blob();
+        const nova = URL.createObjectURL(blob);
+        const antiga = urlQuadro;
+        urlQuadro = nova;
+        imagem.src = nova;
+        if (antiga) setTimeout(() => URL.revokeObjectURL(antiga), 1000);
+        $ni('#ni-carregando').hidden = true;
+      }
+    } finally { fluxoRodando = false; }
+  };
+  const tamanho = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB'
+    : bytes >= 1024 ? Math.round(bytes / 1024) + ' KB' : bytes + ' B';
+  const renderDownloads = lista => {
+    const caixa = $ni('#ni-downloads');
+    if (!lista?.length) return;
+    caixa.hidden = false;
+    caixa.replaceChildren(...lista.slice(-3).map(d => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'ni-download ' + d.estado;
+      const pct = d.total ? Math.round(100 * d.recebido / d.total) : 0;
+      item.textContent = d.estado === 'baixando'
+        ? `↓ ${d.nome} ${d.total ? pct + '%' : tamanho(d.recebido)}`
+        : d.estado === 'concluido' ? `✓ ${d.nome}` : `✕ ${d.nome}`;
+      if (d.estado === 'baixando' && d.total) item.style.setProperty('--ni-pct', pct + '%');
+      item.title = d.estado === 'concluido' ? 'Abrir a pasta de ' + d.caminho
+        : d.estado === 'baixando' ? 'Baixando…' : 'Download não concluído';
+      item.disabled = d.estado !== 'concluido';
+      item.onclick = () => api('navegador_interno_acao', 'abrir_download', {caminho: d.caminho, pasta: true}).catch(() => {});
+      return item;
+    }));
+  };
+  // A página pediu um arquivo (input type=file): abre a janela do PC.
+  const verUpload = async r => {
+    const pedido = r?.upload_pendente;
+    if (!pedido || pedido.origem !== 'usuario' || pedido.id === uploadTratado || escolhendoArquivo) return;
+    uploadTratado = pedido.id; escolhendoArquivo = true;
+    status('Escolha o arquivo para enviar…');
+    try {
+      const res = await api('navegador_interno_acao', 'escolher_arquivos', {multiplo: !!pedido.multiplo}, {__teto: 600000});
+      if (!res?.ok) throw new Error(res?.erro || 'Não consegui enviar o arquivo.');
+      status(res.cancelado ? 'Envio cancelado' : 'Arquivo enviado para a página');
+    } catch (e) { status(e.message, true); }
+    finally { escolhendoArquivo = false; }
   };
   const renderAbas = abas => {
     const barra = $ni('#ni-abas');
@@ -181,9 +241,13 @@ function montarNavegadorInterno(palco) {
     if (!visivel() || consultando) return;
     consultando = true;
     try {
-      const r = await api('navegador_interno_acao', 'estado', {}, {__teto: 20000});
+      const r = await api('navegador_interno_acao', 'info', {}, {__teto: 20000});
       if (!existe()) return;
       if (!r.ok) throw new Error(r.erro || 'Não consegui abrir o navegador.');
+      if (r.token_fluxo && r.rota_quadro) {
+        tokenFluxo = r.token_fluxo; rotaQuadro = r.rota_quadro;
+        fluxo();
+      }
       larguraRemota = r.largura || larguraRemota;
       alturaRemota = r.altura || alturaRemota;
       if (r.cursor_emily) {
@@ -205,24 +269,21 @@ function montarNavegadorInterno(palco) {
       }
       $ni('#ni-titulo').textContent = r.titulo || 'Página em branco';
       renderAbas(r.abas);
-      if (r.ultimo_download) {
-        const aviso = $ni('#ni-download');
-        aviso.hidden = false;
-        aviso.textContent = r.ultimo_download.startsWith('Falha') ? r.ultimo_download
-          : 'Download salvo em ' + r.ultimo_download;
-      }
+      renderDownloads(r.downloads);
+      verUpload(r);
       $ni('#ni-vazio').hidden = r.url !== 'about:blank';
       if (!tocouUrl && ultimaUrl !== r.url) { url.value = r.url === 'about:blank' ? '' : r.url; ultimaUrl = r.url; }
-      status(r.usuario_ativo ? 'Emily pausada enquanto você usa a página' : 'Pronto');
+      if (!escolhendoArquivo) status(r.usuario_ativo ? 'Emily pausada enquanto você usa a página' : 'Pronto');
     } catch (e) { status(e.message, true); }
     finally { consultando = false; }
   };
   const acao = async (nome, dados = {}) => {
     if (['trocar_aba', 'nova_aba', 'fechar_aba', 'voltar', 'avancar', 'recarregar'].includes(nome)) tocouUrl = false;
-    status('Navegando…');
+    if (!['soltar', 'rolar'].includes(nome)) status('Navegando…');
     try {
       const r = await enviarEntrada(nome, dados);
       if (!r.ok) throw new Error(r.erro || 'Ação não concluída.');
+      verUpload(r);
       await atualizar();
     } catch (e) { status(e.message, true); }
   };
@@ -242,13 +303,28 @@ function montarNavegadorInterno(palco) {
     if (x < 0 || y < 0 || x >= larguraRemota || y >= alturaRemota) return null;
     return {x: Math.round(x), y: Math.round(y)};
   };
+  // Só o ponto mais recente vai pro Chromium: sem fila de movimentos velhos.
+  // Sem controle, 'cursor' só consulta o formato do ponteiro, sem mover nada.
+  let pontoPendente = null;
+  const enviarMovimento = () => {
+    if (movendo || !pontoPendente) return;
+    const p = pontoPendente; pontoPendente = null;
+    movendo = true; ultimoMove = Date.now();
+    const nome = controleUsuario ? 'mover' : 'cursor';
+    const envio = nome === 'mover' ? enviarEntrada(nome, p) : api('navegador_interno_acao', nome, p, {__teto: 5000});
+    envio.then(r => { if (r?.cursor) viewport.style.cursor = r.cursor; })
+      .catch(() => {})
+      .finally(() => {
+        movendo = false;
+        if (pontoPendente) setTimeout(enviarMovimento, Math.max(0, 16 - (Date.now() - ultimoMove)));
+      });
+  };
   viewport.onpointermove = e => {
     const p = ponto(e);
-    if (!p || !controleUsuario) return;
+    if (!p) return;
     ultimoPonto = p;
-    if (Date.now() - ultimoMove < (botaoPressionado ? 35 : 110) || movendo) return;
-    ultimoMove = Date.now(); movendo = true;
-    enviarEntrada('mover', p).catch(() => {}).finally(() => { movendo = false; });
+    pontoPendente = p;
+    enviarMovimento();
   };
   viewport.onpointerleave = liberarSeSaiu;
   viewport.onpointerdown = e => {
@@ -274,10 +350,23 @@ function montarNavegadorInterno(palco) {
     botaoPressionado = null;
   };
   viewport.oncontextmenu = e => e.preventDefault();
+  // Rolagem acumulada: um envio por vez com a soma, em vez de uma ação por evento.
+  const rolagem = {dx: 0, dy: 0, enviando: false};
+  const enviarRolagem = () => {
+    if (rolagem.enviando || (!rolagem.dx && !rolagem.dy)) return;
+    const dx = Math.round(rolagem.dx), dy = Math.round(rolagem.dy);
+    rolagem.dx = 0; rolagem.dy = 0; rolagem.enviando = true;
+    enviarEntrada('rolar', {dx, dy})
+      .then(r => { if (r && !r.ok) status(r.erro || 'Não consegui rolar.', true); })
+      .catch(() => {})
+      .finally(() => { rolagem.enviando = false; enviarRolagem(); });
+  };
   viewport.addEventListener('wheel', e => {
     e.preventDefault();
     controlar(true); viewport.focus();
-    acao('rolar', {dx: Math.round(e.deltaX), dy: Math.round(e.deltaY)});
+    rolagem.dx += e.deltaMode === 1 ? e.deltaX * 40 : e.deltaX;
+    rolagem.dy += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY;
+    enviarRolagem();
   }, {passive: false});
   viewport.onkeydown = e => {
     e.preventDefault();
@@ -299,8 +388,30 @@ function montarNavegadorInterno(palco) {
     const texto = e.clipboardData?.getData('text/plain');
     if (texto) enviarEntrada('texto', {valor: texto}).catch(err => status(err.message, true));
   };
-  // O viewport virtual fica estável em 1280x800. Redimensionar o painel só
-  // escala a imagem: a Emily não perde as coordenadas entre VER e CLICAR.
+  // O viewport remoto acompanha a proporção do painel (sem faixas vazias) e
+  // a largura real dele, com piso de 960px pra não cair em layout de
+  // celular; abaixo disso a imagem só escala. O pedido só sai quando o
+  // painel para de mudar, então a Emily não perde coordenadas no meio de um
+  // arraste, e cada leitura de estado devolve o tamanho vigente.
+  let timerTamanho = 0, ultimoTamanho = '';
+  const ajustarTamanho = () => {
+    clearTimeout(timerTamanho);
+    timerTamanho = setTimeout(() => {
+      if (!visivel()) return;
+      const caixa = viewport.getBoundingClientRect();
+      if (caixa.width < 50 || caixa.height < 50) return;
+      const largura = Math.max(960, Math.min(1600, Math.round(caixa.width)));
+      const altura = Math.max(250, Math.min(1200, Math.round(largura * caixa.height / caixa.width)));
+      const chave = largura + 'x' + altura;
+      if (chave === ultimoTamanho) return;
+      ultimoTamanho = chave;
+      enviarEntrada('dimensionar', {largura, altura})
+        .then(r => { if (r?.ok) { larguraRemota = largura; alturaRemota = altura; atualizar(); } })
+        .catch(() => { ultimoTamanho = ''; });
+    }, 350);
+  };
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(ajustarTamanho).observe(viewport);
+  ajustarTamanho();
   atualizar();
   const timer = setInterval(() => { if (!existe()) { ativo = false; clearInterval(timer); } else if (visivel()) atualizar(); }, 600);
 }

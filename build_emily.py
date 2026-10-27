@@ -164,6 +164,7 @@ hidden_imports = [
     "emily_cloud.location",
     "emily_cloud.storage",
     "ferramentas_cloud",
+    "ferramentas_oracle",
     # llm e ferramentas: o PyInstaller acha os dois pela cadeia de imports do
     # modelo.py, mas declarar é barato e eles são o coração do projeto.
     "llm",

@@ -11,6 +11,8 @@ import base64
 import os
 import queue
 import re
+import secrets
+import shutil
 import sys
 import threading
 import time
@@ -29,6 +31,87 @@ _condicao = threading.Condition(_lock)
 _encerrando = False
 _usuario_ativo = False
 _revisao_usuario = 0
+SOMENTE_LEITURA = {"estado", "ler", "abas", "info"}
+
+# Quadros do painel: o Chromium manda um JPEG por mudança na tela
+# (Page.startScreencast) e o painel busca pelo HTTP local, sem passar
+# base64 pela ponte do pywebview. Antes era uma captura completa a cada 600 ms.
+TOKEN_FLUXO = secrets.token_urlsafe(24)
+ROTA_QUADRO = "/__emily_navegador/quadro"
+_quadro_cond = threading.Condition()
+_quadro: dict = {"seq": 0, "jpeg": b"", "cursor_emily": None, "clique": 0}
+_interesse_quadro = 0.0
+# Mostra o cursor certo no painel (mão em link, I em texto). "auto" do CSS
+# vira texto/link/padrão como o Chrome decide.
+JS_CURSOR = """([x,y]) => {
+  const e = document.elementFromPoint(x,y);
+  if (!e) return 'default';
+  let c = getComputedStyle(e).cursor || 'auto';
+  if (c.includes('url(')) {
+    const p = c.split(',').map(s => s.trim()).filter(s => s && !s.startsWith('url('));
+    c = p[p.length - 1] || 'auto';
+  }
+  if (c !== 'auto') return c;
+  const naoTexto = ['button','submit','reset','checkbox','radio','range','color','file','image'];
+  if (e.isContentEditable || e.tagName === 'TEXTAREA'
+      || (e.tagName === 'INPUT' && !naoTexto.includes(e.type))) return 'text';
+  if (e.closest('a[href]')) return 'pointer';
+  const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x,y) : null;
+  if (r && r.startContainer.nodeType === 3) {
+    const t = document.createRange(); t.selectNodeContents(r.startContainer);
+    for (const b of t.getClientRects())
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return 'text';
+  }
+  return 'default';
+}"""
+
+
+def _publicar_quadro(**campos) -> None:
+    with _quadro_cond:
+        if "jpeg" in campos:
+            _quadro["seq"] += 1
+        _quadro.update(campos)
+        _quadro_cond.notify_all()
+
+
+def quadro_desde(seq: int, espera: float = 1.0) -> dict | None:
+    """Espera um quadro mais novo que seq (long-poll do painel)."""
+    global _interesse_quadro
+    fim = time.monotonic() + espera
+    with _quadro_cond:
+        _interesse_quadro = time.monotonic()
+        if seq > _quadro["seq"]:
+            seq = 0
+        while _quadro["seq"] <= seq or not _quadro["jpeg"]:
+            restante = fim - time.monotonic()
+            if restante <= 0:
+                return None
+            _quadro_cond.wait(restante)
+        return dict(_quadro)
+
+
+def _quer_quadros() -> bool:
+    with _quadro_cond:
+        return time.monotonic() - _interesse_quadro < 3
+
+
+def _pasta_downloads() -> Path:
+    try:
+        import permissoes
+        pasta = permissoes._pasta_downloads()
+    except Exception:
+        pasta = None
+    return Path(pasta) if pasta else Path.home() / "Downloads"
+
+
+def _destino_livre(pasta: Path, nome: str) -> Path:
+    nome = Path(nome or "download").name or "download"
+    destino = pasta / nome
+    numero = 2
+    while destino.exists():
+        destino = pasta / f"{Path(nome).stem} ({numero}){Path(nome).suffix}"
+        numero += 1
+    return destino
 
 
 def definir_usuario_ativo(ativo: bool) -> dict:
@@ -91,6 +174,74 @@ def _url_http(valor: str) -> str:
     return url
 
 
+# Sinais que entregavam o navegador como robô (medidos no Fedora, Playwright
+# 1.60): o headless shell antigo se anuncia como "HeadlessChrome" no
+# User-Agent e no sec-ch-ua, expõe navigator.webdriver=true, zero plugins e
+# nenhum window.chrome. Cloudflare/Google usam exatamente esses sinais. O
+# Chromium completo no headless novo não tem esses defeitos; tiramos também a
+# flag --enable-automation e o recurso AutomationControlled.
+ARGS_DISCRETOS = ["--disable-blink-features=AutomationControlled"]
+IGNORAR_ARGS = ["--enable-automation"]
+
+
+def _user_agent_limpo(executavel: str) -> str | None:
+    """UA do Chrome real da mesma versão, sem a palavra Headless."""
+    import subprocess
+    try:
+        saida = subprocess.run([executavel, "--version"], capture_output=True,
+                               text=True, timeout=5).stdout
+    except Exception:
+        return None
+    versao = re.search(r"(\d+)\.\d+\.\d+\.\d+", saida or "")
+    if not versao:
+        return None
+    # Chrome real reduz a versão para MAJOR.0.0.0 no User-Agent.
+    plataforma = ("Windows NT 10.0; Win64; x64" if os.name == "nt"
+                  else "Macintosh; Intel Mac OS X 10_15_7" if sys.platform == "darwin"
+                  else "X11; Linux x86_64")
+    return (f"Mozilla/5.0 ({plataforma}) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Chrome/{versao.group(1)}.0.0.0 Safari/537.36")
+
+
+def _chromium_completo(padrao: str) -> str | None:
+    """Acha o Chromium completo: o do Playwright ou, se o pacote só trouxe o
+    headless shell, a mesma revisão no cache do usuário (~/.cache/ms-playwright)."""
+    if padrao and os.path.exists(padrao):
+        return padrao
+    revisao = re.search(r"chromium-(\d+)", padrao or "")
+    if os.name == "nt":
+        cache = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
+        relativo = ("chrome-win64/chrome.exe", "chrome-win/chrome.exe")
+    else:
+        cache = Path.home() / ".cache/ms-playwright"
+        relativo = ("chrome-linux64/chrome", "chrome-linux/chrome")
+    pastas = [cache / f"chromium-{revisao.group(1)}"] if revisao else []
+    for pasta in pastas:
+        for rel in relativo:
+            if (pasta / rel).exists():
+                return str(pasta / rel)
+    return None
+
+
+def _lancar_contexto(playwright, perfil: Path):
+    """Abre o Chromium completo discreto; cai pro headless shell se faltar."""
+    comum = dict(viewport={"width": LARGURA, "height": ALTURA}, locale="pt-BR",
+                 timezone_id="America/Sao_Paulo", accept_downloads=True,
+                 args=ARGS_DISCRETOS, ignore_default_args=IGNORAR_ARGS)
+    try:
+        executavel = _chromium_completo(playwright.chromium.executable_path)
+        if not executavel:
+            raise FileNotFoundError("Chromium completo não instalado")
+        ua = _user_agent_limpo(executavel)
+        extra = {"user_agent": ua} if ua else {}
+        return playwright.chromium.launch_persistent_context(
+            str(perfil), executable_path=executavel, headless=True, **comum, **extra)
+    except Exception as exc:
+        print(f"[NAVEGADOR] Chromium completo indisponível ({exc}); usando headless shell.")
+    return playwright.chromium.launch_persistent_context(
+        str(perfil), headless=True, **comum)
+
+
 def _trabalhar() -> None:
     contexto = None
     pagina = None
@@ -107,37 +258,134 @@ def _trabalhar() -> None:
             base = Path(pasta_dados()) if os.name == "nt" else Path.home() / ".local/share/emily"
             perfil = base / "navegador-interno"
             perfil.mkdir(parents=True, mode=0o700, exist_ok=True)
-            contexto = playwright.chromium.launch_persistent_context(
-                str(perfil), headless=True, viewport={"width": LARGURA, "height": ALTURA},
-                locale="pt-BR", accept_downloads=True,
-            )
+            contexto = _lancar_contexto(playwright, perfil)
             contexto.set_default_timeout(8000)
+            parciais = base / "navegador-downloads-parciais"
+            downloads: dict = {}
+            seletor_arquivo = None
+            origem_seletor = "agente"
+            origem_atual = "agente"
+            id_upload = 0
+            sessao_navegador = None
+            transmissao = {"pagina": None, "sessao": None}
+
+            def registrar_download(evento):
+                guid = str(evento.get("guid") or "")
+                nome = Path(str(evento.get("suggestedFilename") or "download")).name or "download"
+                downloads[guid] = {"id": guid, "nome": nome, "estado": "baixando",
+                                   "recebido": 0, "total": 0, "caminho": ""}
+                for antigo in [k for k, v in downloads.items() if v["estado"] != "baixando"][:-5]:
+                    downloads.pop(antigo, None)
+
+            def progresso_download(evento):
+                # Chromium grava o arquivo com o GUID na pasta de parciais;
+                # só ao concluir ele vai para Downloads com o nome sugerido.
+                nonlocal ultimo_download
+                item = downloads.get(str(evento.get("guid") or ""))
+                if not item:
+                    return
+                item["recebido"] = int(evento.get("receivedBytes") or 0)
+                item["total"] = int(evento.get("totalBytes") or 0)
+                estado = evento.get("state")
+                if estado == "completed":
+                    try:
+                        pasta = _pasta_downloads()
+                        pasta.mkdir(parents=True, exist_ok=True)
+                        origem_arquivo = Path(evento.get("filePath") or parciais / item["id"])
+                        destino = _destino_livre(pasta, item["nome"])
+                        shutil.move(str(origem_arquivo), str(destino))
+                        item.update(estado="concluido", caminho=str(destino))
+                        ultimo_download = str(destino)
+                    except Exception as exc:
+                        item["estado"] = "falhou"
+                        ultimo_download = "Falha ao salvar download: " + str(exc)[:200]
+                elif estado == "canceled":
+                    item["estado"] = "cancelado"
+
+            try:
+                parciais.mkdir(parents=True, mode=0o700, exist_ok=True)
+                sessao_navegador = contexto.browser.new_browser_cdp_session()
+                sessao_navegador.on("Browser.downloadWillBegin", registrar_download)
+                sessao_navegador.on("Browser.downloadProgress", progresso_download)
+                sessao_navegador.send("Browser.setDownloadBehavior", {
+                    "behavior": "allowAndName", "downloadPath": str(parciais),
+                    "eventsEnabled": True})
+            except Exception as exc:
+                sessao_navegador = None
+                print(f"[NAVEGADOR] Downloads com progresso indisponíveis ({exc}); usando o Playwright.")
+
             def salvar_download(download):
                 # O callback roda dentro do dispatcher do Playwright. Chamar
                 # save_as() aqui reentra no mesmo loop e pode travar/cancelar
                 # o download. Guardamos o objeto e salvamos após a ação.
-                downloads_pendentes.append(download)
+                if sessao_navegador is None:
+                    downloads_pendentes.append(download)
 
             def processar_downloads():
                 nonlocal ultimo_download
                 while downloads_pendentes:
                     download = downloads_pendentes.pop(0)
                     try:
-                        pasta = Path.home() / "Downloads"
+                        pasta = _pasta_downloads()
                         pasta.mkdir(parents=True, exist_ok=True)
-                        nome = Path(download.suggested_filename).name or "download"
-                        destino = pasta / nome
-                        numero = 2
-                        while destino.exists():
-                            destino = pasta / f"{Path(nome).stem} ({numero}){Path(nome).suffix}"
-                            numero += 1
+                        destino = _destino_livre(pasta, download.suggested_filename)
                         download.save_as(str(destino))
                         ultimo_download = str(destino)
                     except Exception as exc:
                         ultimo_download = "Falha ao salvar download: " + str(exc)[:200]
 
+            def escolher_arquivo(chooser):
+                # Com este ouvinte o Playwright intercepta o seletor nativo;
+                # o arquivo vem do diálogo da Emily (usuário) ou da ferramenta.
+                nonlocal seletor_arquivo, origem_seletor, id_upload
+                id_upload += 1
+                seletor_arquivo = chooser
+                origem_seletor = origem_atual
+
             def conectar_pagina(nova):
                 nova.on("download", salvar_download)
+                nova.on("filechooser", escolher_arquivo)
+
+            def parar_transmissao():
+                sessao = transmissao["sessao"]
+                transmissao.update(pagina=None, sessao=None)
+                if sessao is not None:
+                    for metodo in ("stop", "detach"):
+                        try:
+                            sessao.send("Page.stopScreencast") if metodo == "stop" else sessao.detach()
+                        except Exception:
+                            pass
+
+            def ao_quadro(sessao):
+                def receber(evento):
+                    try:
+                        sessao.send("Page.screencastFrameAck", {"sessionId": evento["sessionId"]})
+                    except Exception:
+                        pass
+                    if transmissao["sessao"] is sessao:
+                        _publicar_quadro(jpeg=base64.b64decode(evento.get("data") or ""))
+                return receber
+
+            def sincronizar_transmissao():
+                """Transmite só a aba ativa e só enquanto o painel pede quadros."""
+                if not _quer_quadros() or pagina is None or pagina.is_closed():
+                    parar_transmissao()
+                    return
+                if transmissao["pagina"] is pagina:
+                    return
+                parar_transmissao()
+                try:
+                    sessao = contexto.new_cdp_session(pagina)
+                    sessao.on("Page.screencastFrame", ao_quadro(sessao))
+                    sessao.send("Page.startScreencast", {
+                        "format": "jpeg", "quality": 72, "maxWidth": 1600,
+                        "maxHeight": 1200, "everyNthFrame": 1})
+                    transmissao.update(pagina=pagina, sessao=sessao)
+                except Exception as exc:
+                    print(f"[NAVEGADOR] Transmissão de quadros falhou: {exc}")
+
+            def lista_downloads():
+                return [dict(d) for d in list(downloads.values())[-5:]]
 
             contexto.on("page", conectar_pagina)
             for aberta in contexto.pages:
@@ -147,6 +395,7 @@ def _trabalhar() -> None:
             largura_viewport, altura_viewport = LARGURA, ALTURA
             cursor_emily = None
             sequencia_clique = 0
+            abas_conhecidas = len(contexto.pages)
             def resumo_aba(indice, aba):
                 try:
                     titulo = (aba.title() or "Nova aba")[:90]
@@ -156,9 +405,29 @@ def _trabalhar() -> None:
                         "ativa": aba is pagina}
 
             while True:
-                operacao, parametros, futuro, origem = _fila.get()
+                transmitindo = transmissao["sessao"] is not None
+                baixando = any(d["estado"] == "baixando" for d in downloads.values())
+                try:
+                    operacao, parametros, futuro, origem = _fila.get(
+                        timeout=0.015 if (transmitindo or baixando) else 0.25)
+                except queue.Empty:
+                    # Ocioso: deixa o Playwright entregar quadros, progresso
+                    # de download e abas abertas por script.
+                    try:
+                        abertas = [p for p in contexto.pages if not p.is_closed()]
+                        if abertas and (pagina not in abertas or len(abertas) > abas_conhecidas):
+                            pagina = abertas[-1]
+                            pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                        abas_conhecidas = len(abertas)
+                        sincronizar_transmissao()
+                        if transmitindo or baixando:
+                            pagina.wait_for_timeout(10)
+                    except Exception:
+                        pass
+                    continue
                 if futuro.cancelled():
                     continue
+                origem_atual = origem
                 try:
                     quantidade_antes = len([p for p in contexto.pages if not p.is_closed()])
                     if operacao == "fechar":
@@ -204,6 +473,8 @@ def _trabalhar() -> None:
                         pagina.mouse.move(x, y)
                         if origem == "agente":
                             cursor_emily = {"x": x, "y": y}
+                    elif operacao == "cursor":
+                        x, y = float(parametros[0]), float(parametros[1])
                     elif operacao == "clicar":
                         x, y, botao = parametros
                         x, y = float(x), float(y)
@@ -271,14 +542,31 @@ def _trabalhar() -> None:
                     elif operacao == "preencher":
                         seletor, valor = parametros
                         pagina.locator(seletor).first.fill(valor, timeout=8000)
-                    elif operacao in {"estado", "ler", "abas"}:
+                    elif operacao == "enviar_arquivos":
+                        caminhos = [str(c) for c in parametros[0]]
+                        seletor = str(parametros[1]) if len(parametros) > 1 and parametros[1] else ""
+                        if not caminhos:
+                            raise ValueError("Nenhum arquivo escolhido.")
+                        if seletor_arquivo is not None and not seletor:
+                            escolhido, seletor_arquivo = seletor_arquivo, None
+                            escolhido.set_files(caminhos, timeout=15000)
+                        elif seletor:
+                            seletor_arquivo = None
+                            pagina.locator(seletor).first.set_input_files(caminhos, timeout=15000)
+                        else:
+                            raise ValueError("A página não está pedindo arquivo. Clique primeiro no botão de enviar arquivo dela.")
+                    elif operacao == "cancelar_upload":
+                        seletor_arquivo = None
+                    elif operacao in SOMENTE_LEITURA:
                         pass
                     else:
                         raise ValueError("Ação desconhecida no navegador interno.")
                     processar_downloads()
-                    if operacao in {"clicar", "soltar", "clicar_texto"}:
+                    if operacao in {"clicar", "soltar", "clicar_texto"} and origem != "usuario":
                         # Sites com SPA, redirects e target=_blank trocam a
                         # página um pouco depois do evento de clique.
+                        # Para o Vitor a transmissão já mostra a mudança; esperar
+                        # aqui só atrasaria o próximo clique ou tecla.
                         pagina.wait_for_timeout(350)
                         processar_downloads()
                     # Um link target=_blank abre uma página no mesmo contexto.
@@ -290,9 +578,23 @@ def _trabalhar() -> None:
                         pagina = abertas[-1]
                     if pagina.viewport_size != {"width": largura_viewport, "height": altura_viewport}:
                         pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                    abas_conhecidas = len([p for p in contexto.pages if not p.is_closed()])
+                    sincronizar_transmissao()
                     resultado = {"ok": True, "url": pagina.url, "titulo": pagina.title(),
                                  "ultimo_download": ultimo_download,
                                  "largura": largura_viewport, "altura": altura_viewport}
+                    if seletor_arquivo is not None:
+                        try:
+                            multiplo = seletor_arquivo.is_multiple()
+                        except Exception:
+                            multiplo = False
+                        resultado["upload_pendente"] = {"id": id_upload, "multiplo": multiplo,
+                                                        "origem": origem_seletor}
+                    if operacao in {"mover", "cursor"} and origem == "usuario":
+                        try:
+                            resultado["cursor"] = pagina.evaluate(JS_CURSOR, [x, y])
+                        except Exception:
+                            resultado["cursor"] = "default"
                     if operacao == "clicar":
                         alvo_depois = _alvo_do_ponto(pagina, x, y)
                         resultado["alvo"] = (alvo_antes.get("texto") or alvo_antes.get("tag")
@@ -314,18 +616,21 @@ def _trabalhar() -> None:
                             nova_aba or url_antes != pagina.url
                             or assinatura_antes != assinatura_depois
                             or corpo_antes != corpo_depois)
-                    if operacao in {"estado", "abas"}:
+                    if operacao in {"estado", "abas", "info"}:
                         resultado["abas"] = [
                             resumo_aba(i, aba) for i, aba in enumerate(
                                 p for p in contexto.pages if not p.is_closed())
                         ]
-                    if operacao == "estado":
-                        imagem = pagina.screenshot(type="jpeg", quality=65, timeout=10000)
-                        resultado["imagem"] = base64.b64encode(imagem).decode("ascii")
+                    if operacao in {"estado", "info"}:
+                        if operacao == "estado":
+                            imagem = pagina.screenshot(type="jpeg", quality=80, timeout=10000)
+                            resultado["imagem"] = base64.b64encode(imagem).decode("ascii")
                         resultado["largura"] = largura_viewport
                         resultado["altura"] = altura_viewport
                         resultado["cursor_emily"] = cursor_emily
                         resultado["sequencia_clique"] = sequencia_clique
+                        resultado["downloads"] = lista_downloads()
+                        resultado["token_fluxo"] = TOKEN_FLUXO
                         with _condicao:
                             resultado["usuario_ativo"] = _usuario_ativo
                     elif operacao == "ler":
@@ -377,11 +682,11 @@ def comando(operacao: str, *parametros, timeout: float = 30,
         if _encerrando:
             return {"ok": False, "erro": "A Emily está encerrando."}
         if (origem == "agente" and revisao_ao_pedir != _revisao_usuario
-                and operacao not in {"estado", "ler", "abas"}):
+                and operacao not in SOMENTE_LEITURA):
             return {"ok": False, "erro": (
                 "Você mudou a página enquanto eu aguardava. Vou olhar o estado "
                 "atual antes de agir, para não clicar no lugar errado.")}
-        if origem == "usuario" and operacao not in {"estado", "ler", "abas"}:
+        if origem == "usuario" and operacao not in SOMENTE_LEITURA | {"cursor", "cancelar_upload"}:
             _revisao_usuario += 1
         if _thread is None or not _thread.is_alive():
             _thread = threading.Thread(target=_trabalhar, name="emily-browser", daemon=True)

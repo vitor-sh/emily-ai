@@ -459,3 +459,127 @@ def test_ferramenta_compartilhar_tela_pc(monkeypatch):
     assert r.ok is True
 
 
+
+
+# ─── Emily TV 3.x pela Oracle ────────────────────────────────────────────
+
+class _RelayFalso:
+    """Simula /admin/tv/comando e a leitura do resultado, sem rede."""
+
+    def __init__(self, resultado=None, concluir=True, erro_criar=None):
+        self.resultado = resultado if resultado is not None else {"ok": True}
+        self.concluir = concluir
+        self.erro_criar = erro_criar
+        self.pedidos = []
+
+    def __call__(self, method, path, body=None, timeout=10.0):
+        self.pedidos.append((method, path, body))
+        if method == "POST" and path == "/admin/tv/comando":
+            if self.erro_criar:
+                raise tv.TvRelayError(self.erro_criar)
+            return {"ok": True, "id": 77, "device_id": "d1"}
+        if path == "/admin/tv/comando/77":
+            if self.concluir:
+                return {"ok": True, "id": 77, "estado": "concluido", "resultado": self.resultado}
+            return {"ok": True, "id": 77, "estado": "na_fila", "resultado": None}
+        raise AssertionError(path)
+
+
+def test_relay_comando_concluido(monkeypatch):
+    falso = _RelayFalso({"ok": True, "tipo": "imagem"})
+    monkeypatch.setattr(tv, "_relay_request", falso)
+    r = tv.tv_relay_comando("mostrar", {"url": "https://x/y.png"}, esperar=1)
+    assert r == {"ok": True, "id": 77, "estado": "concluido", "resultado": {"ok": True, "tipo": "imagem"}}
+    assert falso.pedidos[0] == ("POST", "/admin/tv/comando",
+                                {"tipo": "mostrar", "dados": {"url": "https://x/y.png"}})
+
+
+def test_relay_comando_tipo_desconhecido_nao_chama_rede(monkeypatch):
+    falso = _RelayFalso()
+    monkeypatch.setattr(tv, "_relay_request", falso)
+    with pytest.raises(ValueError):
+        tv.tv_relay_comando("formatar", {})
+    assert falso.pedidos == []
+
+
+def test_relay_comando_tv_sem_resposta_fica_na_fila(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso(concluir=False))
+    monkeypatch.setattr(tv.time, "sleep", lambda s: None)
+    r = tv.tv_relay_comando("falar", {"texto": "oi"}, esperar=0)
+    assert r["ok"] is False and r["estado"] == "na_fila"
+    assert "não respondeu" in tv.descrever_comando_tv(r)
+
+
+def test_relay_sem_config_da_erro_amigavel(tmp_path, monkeypatch):
+    monkeypatch.setattr(tv, "RELAY_CONFIG", tmp_path / "nao_existe.json")
+    with pytest.raises(tv.TvRelayError, match="Oracle"):
+        tv._relay_cfg()
+
+
+def test_relay_config_le_url_e_chave(tmp_path, monkeypatch):
+    arq = tmp_path / "cfg.json"
+    arq.write_text(json.dumps({"url": "https://relay/bridge/", "key": "abc"}))
+    monkeypatch.setattr(tv, "RELAY_CONFIG", arq)
+    assert tv._relay_cfg() == {"url": "https://relay/bridge", "key": "abc"}
+
+
+def test_ferramenta_falar_na_tv_manda_texto(monkeypatch):
+    falso = _RelayFalso()
+    monkeypatch.setattr(tv, "_relay_request", falso)
+    r = ferramentas.CATALOGO["falar_na_tv"].executar(texto="  bora jantar  ", tipo="aviso", segundos=99)
+    assert r.ok and r.mudou
+    assert falso.pedidos[0][2] == {"tipo": "aviso", "dados": {"texto": "bora jantar", "segundos": 60}}
+
+
+def test_ferramenta_falar_recusa_texto_vazio(monkeypatch):
+    falso = _RelayFalso()
+    monkeypatch.setattr(tv, "_relay_request", falso)
+    r = ferramentas.CATALOGO["falar_na_tv"].executar(texto="   ")
+    assert not r.ok and falso.pedidos == []
+
+
+def test_ferramenta_mostrar_exige_http(monkeypatch):
+    falso = _RelayFalso()
+    monkeypatch.setattr(tv, "_relay_request", falso)
+    assert not ferramentas.CATALOGO["mostrar_na_tv"].executar(url="file:///etc/passwd").ok
+    assert falso.pedidos == []
+
+
+def test_ferramenta_midia_estado_descreve(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso({"ok": True, "midia": {
+        "app": "com.google.android.youtube.tv", "titulo": "Lofi", "estado": "tocando"}}))
+    r = ferramentas.CATALOGO["midia_tv"].executar(acao="estado")
+    assert r.ok and not r.mudou and "Lofi" in r.texto and "tocando" in r.texto
+
+
+def test_ferramenta_tela_ler_lista_itens(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso({"ok": True, "pacote": "com.netflix", "itens": [
+        {"texto": "Assistir", "clicavel": True, "foco": True}, {"texto": "Episódio 7", "clicavel": False}]}))
+    r = ferramentas.CATALOGO["tela_tv"].executar(acao="ler")
+    assert r.ok and "com.netflix" in r.texto and "Assistir [clicável] [foco]" in r.texto
+
+
+def test_ferramenta_tela_clicar_recusada_pela_tv(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso({"ok": False, "erro": "nao_encontrado"}))
+    r = ferramentas.CATALOGO["tela_tv"].executar(acao="clicar", texto="Pular")
+    assert not r.ok and "nao_encontrado" in r.texto
+
+
+def test_ferramenta_relay_fora_do_ar(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso(erro_criar="Nenhuma TV pareada."))
+    r = ferramentas.CATALOGO["ouvir_pela_tv"].executar()
+    assert not r.ok and "Nenhuma TV pareada" in r.texto
+
+
+def test_relay_desembrulha_resultado_do_app(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso(
+        {"ok": True, "resultado": {"ok": True, "pacote": "com.netflix", "itens": []}}))
+    r = tv.tv_relay_comando("ui_ler", {}, esperar=1)
+    assert r["ok"] and r["resultado"]["pacote"] == "com.netflix" and "resultado" not in r["resultado"]
+
+
+def test_relay_falha_interna_do_app_vira_falha(monkeypatch):
+    monkeypatch.setattr(tv, "_relay_request", _RelayFalso(
+        {"ok": True, "resultado": {"ok": False, "erro": "nao_encontrado"}}))
+    r = tv.tv_relay_comando("ui_clicar", {"texto": "x"}, esperar=1)
+    assert not r["ok"] and "nao_encontrado" in tv.descrever_comando_tv(r)

@@ -16,7 +16,7 @@ import ferramentas
 
 RAIZ = Path(__file__).resolve().parents[1]
 # Genéricas de propósito: não há um ícone melhor que o cubo para elas.
-GENERICAS_PC = {"abrir_ferramentas", "hora_atual"}
+GENERICAS_PC = {"abrir_ferramentas", "buscar_ferramentas", "hora_atual"}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node não instalado")

@@ -44,6 +44,8 @@ async def acompanhar_call():
             # Uma reconexão transitória não apaga o canal salvo.
         await asyncio.sleep(2)
 
+PREFS_COMPARTILHADAS = ('nome', 'personalidade_extra')
+
 def executar_casa(ferramenta, args):
     """Executa uma ação agendada da casa, com as mesmas travas do pedido feito na hora."""
     import casa_inteligente as casa
@@ -52,8 +54,10 @@ def executar_casa(ferramenta, args):
         return casa.controlar_luz(args.get('acao', ''), alvo=str(args.get('alvo') or ''),
             cor=str(args.get('cor') or ''), brilho=args.get('brilho'), temperatura=args.get('temperatura'))
     if ferramenta == 'controlar_tomada':
+        # 'aprovado' só existe quando o Vitor aprovou o corte do PC ao agendar.
         return casa.controlar_tomada(args.get('acao', ''), str(args.get('aparelho') or ''),
-            pc_online=_pc_responde, aguardar_pc=args.get('aguardar_pc') is True)
+            pc_online=_pc_responde, aguardar_pc=args.get('aguardar_pc') is True,
+            aprovado=args.get('aprovado') is True)
     raise ValueError(f'ferramenta não agendável: {ferramenta}')
 
 
@@ -135,6 +139,30 @@ def create_app():
         except Exception:
             return jsonify(erro='Pesquisa indisponível no momento'), 502
 
+    @app.post('/programacao')
+    def programacao_nuvem():
+        """Ferramentas de código do celular quando o PC está desligado: mesmo contrato do PC."""
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('operacao'), str) or not isinstance(data.get('argumentos', {}), dict):
+            return jsonify(ok=False, mensagem='Pedido inválido'), 400
+        try:
+            import programacao_sessao as programacao
+        except ImportError:  # módulo ainda não sincronizado: contrato antigo
+            import programacao
+        import programacao_diario
+        try:
+            try:
+                import programacao_dedupe
+                result = programacao_dedupe.executar(data['operacao'], data.get('argumentos', {}), programacao.execute)
+            except ImportError:  # módulo ainda não sincronizado: segue sem deduplicar
+                args = dict(data.get('argumentos', {})); args.pop('pedido_id', None)
+                result = programacao.execute(data['operacao'], args)
+            try: programacao_diario.registrar(data['operacao'], data.get('argumentos', {}), result)
+            except Exception: pass
+            return jsonify(result)
+        except Exception as exc:  # nunca vaza traceback ao celular
+            return jsonify(ok=False, mensagem='falha interna: ' + type(exc).__name__)
+
     @app.post('/casa')
     def casa():
         """Lâmpada e tomada pela nuvem da Tuya, para o Android funcionar com o PC desligado."""
@@ -158,6 +186,27 @@ def create_app():
                 r = casa.controlar_luz(args['acao'], alvo=str(args.get('alvo') or ''),
                     cor=str(args.get('cor') or ''), brilho=args.get('brilho'), temperatura=args.get('temperatura'))
                 return jsonify(_com_agenda_resolvida(r, 'controlar_luz', args))
+            if operation == 'novidades':
+                import novidades
+                try:
+                    return jsonify(novidades.configurar(args))
+                except (novidades.NovidadesErro, ValueError, TypeError) as erro:
+                    return jsonify(ok=False, mensagem=str(erro) or 'Pedido inválido')
+            if operation == 'rotina':
+                import rotina
+                try:
+                    return jsonify(rotina.atender(args))
+                except (rotina.RotinaErro, ValueError, TypeError) as erro:
+                    return jsonify(ok=False, mensagem=str(erro) or 'Pedido inválido')
+            if operation == 'lore':
+                import lore_genshin
+                try:
+                    return jsonify(lore_genshin.atender(args))
+                except (lore_genshin.LoreErro, ValueError, TypeError) as erro:
+                    return jsonify(ok=False, mensagem=str(erro) or 'Pedido inválido')
+            if operation == 'novidade_retorno':
+                import novidades
+                return jsonify(novidades.retorno(str(args.get('id') or '')[:40], args.get('atendeu') is True))
             if operation == 'push_token':
                 # O celular registra (e renova) o token de aviso na Oracle, para ela
                 # avisar com o PC desligado.
@@ -204,6 +253,60 @@ def create_app():
         except Exception:
             return jsonify(ok=False, mensagem='A casa não respondeu agora. Tente de novo.'), 502
 
+    @app.post('/memoria')
+    def memoria():
+        """Memória unificada e personalidade na Oracle: o celular consulta, o PC sincroniza."""
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('args', {}), dict):
+            return jsonify(ok=False, mensagem='Pedido inválido'), 400
+        operation, args = data.get('operation'), data.get('args', {})
+        import memoria_unificada as mu
+        import modelo, preferencias
+        try:
+            if operation == 'persona':
+                import hashlib
+                from personalidade_emily import EMILY_PERSONALIDADE, aplicar_preferencias
+                extra = args.get('extra')
+                if isinstance(extra, dict):
+                    preferencias.mesclar_sync({'personalidade_extra': extra})
+                atual = preferencias.exportar_sync_explicito(('personalidade_extra',)).get(
+                    'personalidade_extra') or {'valor': '', 'quando': 0}
+                # O extra segue separado: cada app o encaixa do seu jeito. O nome já vai aplicado.
+                persona = aplicar_preferencias(EMILY_PERSONALIDADE, preferencias.obter('nome') or '', '')
+                digest = hashlib.sha256(persona.encode()).hexdigest()[:16]
+                return jsonify(ok=True, hash=digest, extra=atual,
+                               persona=None if args.get('hash') == digest else persona)
+            if operation == 'contexto':
+                consulta = str(args.get('consulta') or '')[:2000]
+                return jsonify(ok=True, bloco=modelo._bloco_memoria_unificada(consulta))
+            if operation == 'registrar':
+                # O id vem do celular: repetir o envio depois de um timeout não duplica a troca.
+                if mu.ponte_ativa():
+                    mu.ponte().registrar_troca(mu.dono_id(), 'android',
+                        str(args.get('usuario') or '')[:20000], str(args.get('resposta') or '')[:20000],
+                        external_id=str(args.get('id') or '')[:80])
+                try:
+                    import rotina
+                    rotina.registrar_conversa('android', str(args.get('usuario') or '')[:2000])
+                except Exception as erro:  # noqa: BLE001 - rotina é melhoria
+                    print(f'[ROTINA] celular não anotado: {erro}')
+                return jsonify(ok=True)
+            if operation == 'trocar':
+                from memoria_unificada import sincronia
+                componentes = mu.ponte().componentes_sincronia()
+                if componentes is None:
+                    return jsonify(ok=False, mensagem='Memória indisponível na Oracle'), 503
+                resultado = sincronia.responder_troca(*componentes, mu.dono_id(), args)
+                recebidas = args.get('prefs')
+                if isinstance(recebidas, dict):
+                    preferencias.mesclar_sync({k: v for k, v in recebidas.items() if k in PREFS_COMPARTILHADAS})
+                resultado['prefs'] = preferencias.exportar_sync_explicito(PREFS_COMPARTILHADAS)
+                return jsonify(resultado)
+            return jsonify(ok=False, mensagem='Operação desconhecida'), 400
+        except Exception as exc:  # noqa: BLE001
+            print(f'[MEMORIA-ORACLE] {operation}: {type(exc).__name__}: {exc}', flush=True)
+            return jsonify(ok=False, mensagem='A memória não respondeu agora.'), 502
+
     @app.post('/discord/rpc')
     def rpc():
         import discord_bot as bot
@@ -215,7 +318,14 @@ def create_app():
         if method == 'status':
             return jsonify(ok=True, result={'online': bot._client.is_ready(),
                 'monitor': bot._escuta_discord_ativa.is_set(),
+                'seguir_call': bot._seguir_call_ligado(),
                 'call': int(bot._voice_client.channel.id) if bot._voice_client and bot._voice_client.is_connected() else 0})
+        if method == 'seguir_call':
+            if set(args) != {'ligado'} or not isinstance(args['ligado'], bool):
+                return jsonify(erro='Estado inválido'), 400
+            import preferencias
+            ok = preferencias.definir(discord_seguir_call=args['ligado'])
+            return jsonify(ok=True, result=bool(ok) and bot._seguir_call_ligado() == args['ligado'])
         if method == 'monitor':
             if set(args) != {'ligado'} or not isinstance(args['ligado'], bool):
                 return jsonify(erro='Estado inválido'), 400
@@ -318,9 +428,27 @@ def main(preflight=False):
         import agenda_casa, casa_inteligente
         if casa_inteligente.configurada():
             import aviso_casa
-            agenda_casa.iniciar(executar_casa, aviso_casa.avisar)
+
+            def avisar_natural(texto):
+                # A frase base ("Pronto, liguei a luz.") vira fala dela antes de sair.
+                return aviso_casa.avisar(modelo.aviso_natural(
+                    texto, tipo="agendamento da casa (luz/tomada)") or texto)
+
+            agenda_casa.iniciar(executar_casa, avisar_natural)
     except Exception as erro:  # a agenda nunca impede o Discord e a pesquisa de subirem
         print(f'[AGENDA-CASA] não iniciou: {erro}', flush=True)
+    try:
+        import novidades
+        if os.getenv('EMILY_NOVIDADES', '1') != '0':
+            novidades.iniciar()
+    except Exception as erro:  # o vigia de novidades também nunca derruba o resto
+        print(f'[NOVIDADES] não iniciou: {erro}', flush=True)
+    try:
+        import tv_eventos
+        if os.getenv('EMILY_TV_EVENTOS', '1') != '0':
+            tv_eventos.iniciar()
+    except Exception as erro:  # a TV nunca derruba o resto
+        print(f'[TV-EVENTOS] não iniciou: {erro}', flush=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     asyncio.run(run_bot())
 

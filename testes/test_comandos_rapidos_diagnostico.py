@@ -26,7 +26,8 @@ def test_literal_complete_requests(text):
     assert fast.parse(text)[0] == 'abrir_app'
 
 
-def test_failure_and_timeout_are_not_retried():
+def test_failure_and_timeout_are_not_retried(monkeypatch):
+    monkeypatch.setattr(fast, 'ATALHO_ATIVO', True)
     calls=[];events=[]
     def execute(name,args):
         calls.append((name,args))
@@ -37,7 +38,8 @@ def test_failure_and_timeout_are_not_retried():
     assert len(calls)==1
 
 
-def test_label_or_example_answer_is_not_an_action():
+def test_label_or_example_answer_is_not_an_action(monkeypatch):
+    monkeypatch.setattr(fast, 'ATALHO_ATIVO', True)
     for history in [[{'role':'assistant','content':'Qual texto você quer no botão?'}],
                     [{'role':'user','content':'Vou dar um exemplo de comando.'}]]:
         assert fast.try_execute('abre o Discord',lambda *a:pytest.fail('executou'),history=history) is None

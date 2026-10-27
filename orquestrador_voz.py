@@ -24,6 +24,8 @@ from diagnostico_execucao import measured as _medir_execucao
 
 import ferramentas
 import laco_ferramentas
+import saida_ferramentas
+import uuid
 import llm
 import modelo
 import politica_agente
@@ -65,8 +67,8 @@ quando forem naturais. Não use Markdown elaborado na fala.
 
 Escolha entre as ferramentas disponíveis e delegar_tarefa conforme o objetivo e
 os resultados reais. Você pode resolver diretamente pesquisas, arquivos, apps,
-player, navegação e tarefas com várias etapas, abrindo domínios adicionais com
-abrir_ferramentas. Prefira delegar trabalho longo quando isso mantiver a conversa
+player, navegação e tarefas com várias etapas, trazendo as ferramentas que
+faltarem com buscar_ferramentas. Prefira delegar trabalho longo quando isso mantiver a conversa
 disponível, ou quando precisar do executor forte. Delegação é uma opção de
 execução, não uma categoria obrigatória de pedido. Só existe UMA delegação
 pendente por vez; não duplique trabalho nem refaça etapas já concluídas.
@@ -157,15 +159,16 @@ def nomes_ferramentas_rapidas() -> List[str]:
     return sorted(nomes)
 
 
+def mesa_rapida():
+    """Núcleo da conversa + player/casa/visão + delegar_tarefa, com busca no resto."""
+    import mesa_ferramentas
+    return mesa_ferramentas.mesa_geral(
+        extras_base=nomes_ferramentas_rapidas(), extras=[_FERRAMENTA_DELEGAR],
+        rotulo="VOZ-RAPIDA")
+
+
 def catalogo_rapido() -> List[dict]:
-    return _catalogo_flexivel([])
-
-
-def _catalogo_flexivel(dominios):
-    schemas = ferramentas.esquemas_com_dominios(dominios)
-    schemas += ferramentas.esquemas_por_nome(nomes_ferramentas_rapidas())
-    schemas += [_FERRAMENTA_DELEGAR]
-    return list({item["function"]["name"]: item for item in schemas}.values())
+    return mesa_rapida().esquemas()
 
 
 @dataclass
@@ -510,23 +513,17 @@ class OrquestradorVoz:
         self.delegacao.cancelar_reserva_para_interacao()
         estado_inicial = self.delegacao.snapshot()
         mensagens = self._mensagens_luna(texto, estado_inicial)
-        dominios = set()
-        def catalogo_atual():
-            return _catalogo_flexivel(sorted(dominios))
-        def abrir_dominio(args):
-            dominio = str(args.get("dominio", "")).strip().lower()
-            if dominio not in ferramentas.GRUPOS_SOB_DEMANDA:
-                return ferramentas._abrir_ferramentas(dominio)
-            dominios.add(dominio)
-            return ferramentas._abrir_ferramentas(dominio)
-        self._catalogo_rapido = catalogo_atual()
+        mesa = mesa_rapida()
+        self._catalogo_rapido = mesa.esquemas()
         self._motor_turno = laco_ferramentas.Motor(
-            catalogo=self._catalogo_rapido, abrir_dominio=abrir_dominio,
-            recalcular_catalogo=catalogo_atual,
+            catalogo=self._catalogo_rapido, mesa=mesa,
             contexto_execucao={
                 "pedido_explicito": False,
                 "autorizar_pedido": politica_agente.autorizador(texto, mensagens, "conversa", lambda: mensagens),
                 "dono_confirmado": True,
+                "pedido_usuario": texto,
+                "cartao_aprovacao": True,
+                "turno_id": uuid.uuid4().hex,
                 "autonomia_experimental": modelo.autonomia_experimental_ativa(),
             })
         acumulador = modelo._AcumuladorDeFrases(fila_frases, on_delta=on_delta)
@@ -547,8 +544,12 @@ class OrquestradorVoz:
                 )
             acumulador.adicionar(pedaco)
 
+        modelo.turno_cancelado.clear()
         try:
             for volta in range(MAX_VOLTAS_LUNA):
+                if modelo.turno_cancelado.is_set():
+                    resposta_final = (resposta_final.strip() + "\n\n" if resposta_final.strip() else "") + "Parei, como você pediu."
+                    break
                 ultima = volta == MAX_VOLTAS_LUNA - 1
                 fluxo = llm.chamar_com_ferramentas(
                     mensagens,
@@ -581,7 +582,9 @@ class OrquestradorVoz:
 
                 chamadas = fluxo.chamadas
                 if not chamadas:
-                    revisao = politica_agente.revisar_apos_ferramentas(texto, texto_da_volta, mensagens, "conversa")
+                    revisao = politica_agente.revisar_se_preciso(
+                        texto, texto_da_volta, mensagens, "conversa",
+                        execucoes=self._motor_turno.execucoes)
                     if revisao["continuar"] and not ultima and not getattr(self, "_revisao_retentada", False):
                         self._revisao_retentada = True
                         mensagens.append({"role":"system", "content":"Falta execução comprovada. Escolha como resolver o objetivo ou explique o impedimento real."})
@@ -609,7 +612,7 @@ class OrquestradorVoz:
                     mensagens.append({
                         "role": "tool",
                         "tool_call_id": chamada.id,
-                        "content": resultado.texto,
+                        "content": saida_ferramentas.limitar_resultado(resultado.texto or ""),
                     })
                     if on_progresso:
                         on_progresso("resultado", {
@@ -667,35 +670,20 @@ class OrquestradorVoz:
         contexto: str,
         progresso: Callable[[str], None],
     ) -> str:
-        dominios_abertos: set[str] = set()
-
-        def catalogo_atual() -> List[dict]:
-            return ferramentas.esquemas_com_dominios(sorted(dominios_abertos))
-
-        def abrir_dominio(argumentos: dict) -> str:
-            dominio = str((argumentos or {}).get("dominio") or "").strip().lower()
-            if dominio not in ferramentas.GRUPOS_SOB_DEMANDA:
-                return (
-                    f"Não existe o domínio '{dominio}'. Os disponíveis são: "
-                    f"{', '.join(sorted(ferramentas.GRUPOS_SOB_DEMANDA))}."
-                )
-            dominios_abertos.add(dominio)
-            quantidade = len(ferramentas.nomes_do_grupo(dominio))
-            progresso(f"abrindo ferramentas de {dominio}")
-            return (
-                f"As {quantidade} ferramentas de '{dominio}' estão disponíveis "
-                "agora. Continue a tarefa usando a ferramenta adequada."
-            )
+        import mesa_ferramentas
+        mesa = mesa_ferramentas.mesa_geral(rotulo="VOZ-FORTE")
 
         motor = laco_ferramentas.Motor(
-            catalogo=catalogo_atual(),
+            catalogo=mesa.esquemas(),
             rotulo="VOZ-FORTE",
-            abrir_dominio=abrir_dominio,
-            recalcular_catalogo=catalogo_atual,
+            mesa=mesa,
             contexto_execucao={
                 "pedido_explicito": False,
                 "autorizar_pedido": politica_agente.autorizador(objetivo, [], "conversa", lambda: mensagens),
                 "dono_confirmado": True,
+                "pedido_usuario": objetivo,
+                "cartao_aprovacao": True,
+                "turno_id": uuid.uuid4().hex,
                 "autonomia_experimental": False,
             },
         )
@@ -737,7 +725,8 @@ class OrquestradorVoz:
             if not resposta.quer_ferramenta():
                 texto = (resposta.texto or "").strip()
                 if texto:
-                    revisao = politica_agente.revisar_apos_ferramentas(objetivo, texto, mensagens, "conversa")
+                    revisao = politica_agente.revisar_se_preciso(
+                        objetivo, texto, mensagens, "conversa", execucoes=motor.execucoes)
                     if revisao["continuar"] and not retomou and not ultima:
                         retomou = True
                         mensagens.append({"role":"system", "content":"O resultado ainda é parcial e há uma etapa viável. Escolha como resolver ou explique um impedimento real, sem repetir ações concluídas."})

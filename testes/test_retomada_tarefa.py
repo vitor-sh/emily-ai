@@ -211,13 +211,18 @@ def test_continue_reabre_ferramenta_autorizada_sem_repetir_por_inferencia(monkey
     try:
         resposta = modelo.conversar_com_ferramentas("continue", canal="web")
         assert resposta == "Conferi a pasta Relatorios: ela foi criada."
-        assert contextos and contextos[0]["pedido_explicito"] is True
+        # A retomada vem do histórico e do modelo, não de palavra-chave: a
+        # ação roda num contexto de pedido com autorizador, sem ser marcada
+        # como explícita por inferência.
+        assert contextos and contextos[0]["dono_confirmado"] is True
+        assert callable(contextos[0]["autorizar_pedido"])
+        assert contextos[0]["pedido_explicito"] is False
     finally:
         modelo.definir_historico(anterior)
 
 
 @pytest.mark.parametrize("frase", ["Tenta de novo emily", "Vamos por outro site então"])
-def test_retry_com_vocativo_forca_navegador_se_modelo_repete_negativa(monkeypatch, frase):
+def test_retry_com_vocativo_nao_forca_ferramenta_por_palavra(monkeypatch, frase):
     import ferramentas
     import llm
     import modelo
@@ -272,9 +277,11 @@ def test_retry_com_vocativo_forca_navegador_se_modelo_repete_negativa(monkeypatc
     ])
     try:
         resposta = modelo.conversar_com_ferramentas(frase, canal="web")
-        assert resposta == "Abri o navegador e confirmei que ele está acessível."
-        assert execucoes[0][0] == "navegador_interno_abrir"
-        assert execucoes[0][1]["pedido_explicito"] is True
-        assert any(kw.get("obrigar_ferramenta") for kw in chamadas_llm)
+        # Contrato atual: "tenta de novo" não força ferramenta por palavra.
+        # Quem decide repetir é o modelo; aqui ele respondeu em texto e essa
+        # resposta é entregue, numa chamada só, sem tool_choice obrigatório.
+        assert resposta == "Ainda não tenho acesso ao navegador."
+        assert execucoes == []
+        assert not any(kw.get("obrigar_ferramenta") for kw in chamadas_llm)
     finally:
         modelo.definir_historico(anterior)

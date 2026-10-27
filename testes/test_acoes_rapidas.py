@@ -36,7 +36,17 @@ def _e(nome, ok=True, texto="Feito.", **kw):
     return SimpleNamespace(nome=nome, resultado=ResultadoFerramenta(texto=texto, ok=ok), **kw)
 
 
-def test_resposta_direta_para_uma_acao_rapida_que_deu_certo():
+def test_resposta_crua_da_ferramenta_nunca_vira_a_fala_por_padrao():
+    # Pedido do Vitor: "Lâmpada ligada." ou a lista de estado não substituem a Emily.
+    assert politica_agente.RESPOSTA_DIRETA_ATIVA is False
+    assert politica_agente.resposta_direta([_e("controlar_luz", texto="Lâmpada ligada em azul.")]) == ""
+    assert politica_agente.resposta_direta([_e("casa_estado", texto="- Lâmpada: ligada")]) == ""
+    assert fast.ATALHO_ATIVO is False
+    assert fast.try_execute("luz azul", lambda *a: pytest.fail("executou sem o modelo")) is None
+
+
+def test_resposta_direta_para_uma_acao_rapida_que_deu_certo(monkeypatch):
+    monkeypatch.setattr(politica_agente, "RESPOSTA_DIRETA_ATIVA", True)
     assert politica_agente.resposta_direta([_e("controlar_luz", texto="Lâmpada ligada em azul.")]) == "Lâmpada ligada em azul."
 
 
@@ -52,10 +62,18 @@ def test_sem_resposta_direta_fora_do_caso_simples(execucoes):
     assert politica_agente.resposta_direta(execucoes) == ""
 
 
-def test_escalonar_dominio_nao_conta_como_acao():
+def test_escalonar_dominio_nao_conta_como_acao(monkeypatch):
+    monkeypatch.setattr(politica_agente, "RESPOSTA_DIRETA_ATIVA", True)
     assert politica_agente.resposta_direta(
         [_e("abrir_ferramentas", escalonou=True), _e("controlar_tomada", texto="Tomada ligada (ventilador).")]
     ) == "Tomada ligada (ventilador)."
+
+
+def test_abrir_site_nao_vira_resposta_direta():
+    # Abrir página é o primeiro passo de tarefa de web: o modelo tem que
+    # continuar (ou a revisão pegar), nunca encerrar com "Feito." sozinho.
+    assert "abrir_site" not in politica_agente.ACOES_RAPIDAS
+    assert politica_agente.resposta_direta([_e("abrir_site")]) == ""
 
 
 def test_casa_entra_no_catalogo_rapido_da_voz():

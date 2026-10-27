@@ -36,7 +36,7 @@ def test_duas_mensagens_rapidas_sao_processadas_em_serie():
             self.registradas = []
             self.callback_texto = callback
 
-        def _registrar_na_conversa(self, papel, texto):
+        def _registrar_na_conversa(self, papel, texto, **_kwargs):
             self.registradas.append((papel, texto))
 
         def _push(self, *_):
@@ -81,7 +81,7 @@ def test_pergunta_de_tarefa_espera_resposta_e_retoma():
             eventos.append((nome, dados))
             chegou.set()
 
-        def _registrar_na_conversa(self, *_):
+        def _registrar_na_conversa(self, *_, **_k):
             pass
 
         def add_mensagem_usuario(self, *_):
@@ -125,3 +125,29 @@ def test_mensagem_interativa_so_entra_na_thread_dona():
         assert modelo.web_turno_drenar(cid) == ["instrução nova"]
     finally:
         modelo.web_turno_liberar(cid)
+
+
+def test_laco_em_thread_sem_vinculo_le_mensagem_no_meio():
+    """O main.py roda o laço numa thread própria, sem web_turno_vincular.
+    Mesmo assim a mensagem nova tem que ser drenada no próximo passo."""
+    import modelo
+
+    cid = "turno-thread-gerar"
+    assert modelo.web_turno_receber(cid, "pedido inicial") == "novo"
+    try:
+        visto = []
+
+        def laco():  # simula a thread gerar() do main.py
+            meu_cid = modelo.web_turno_cid_do_laco()
+            visto.append(meu_cid)
+            assert modelo.web_turno_receber(cid, "chegou no meio") == "adicionada"
+            visto.append(modelo.web_turno_drenar(meu_cid))
+
+        t = threading.Thread(target=laco)
+        t.start()
+        t.join(3)
+        assert visto == [cid, ["chegou no meio"]]
+        assert modelo.web_turno_concluir(cid) == []
+    finally:
+        modelo.web_turno_liberar(cid)
+    assert modelo.web_turno_cid_do_laco() == ""

@@ -36,6 +36,17 @@ def run(path):
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONPYCACHEPREFIX'] = str(path.parent/'python-cache'/job['id'])
     if job.get('finalidade') != 'publicacao':
+        # Os testes rodam com um arquivo de provedores VAZIO; a escolha de
+        # provedor herdada do processo principal (EMILY_PROVEDOR_LLM=omniroute)
+        # apontaria para uma seção que não existe nele e todo teste que
+        # importa llm morria no import (medido em 17/10).
+        for key in list(env):
+            if key.startswith(('EMILY_PROVEDOR_', 'EMILY_MODELO_', 'EMILY_LLM_')):
+                env.pop(key)
+        # Vazio (e não ausente): o load_dotenv do llm não sobrescreve variável
+        # que já existe, então um .env achado subindo pastas não traz o
+        # omniroute de volta. Vazio = tabela padrão.
+        env['EMILY_PROVEDOR_LLM'] = ''
         data = path.parent / 'dados-teste'; data.mkdir(exist_ok=True)
         env.update(EMILY_PROGRAMACAO_PREVIA='1', EMILY_BACKEND_PORTA='0', EMILY_DATA_DIR=str(data), EMILY_ARQUIVO_PREFERENCIAS=str(data/'preferencias.json'),
                    EMILY_ARQUIVO_CONVERSAS=str(data/'conversas.json'), EMILY_CONFIG_FILE=str(data/'config-vazia.env'),

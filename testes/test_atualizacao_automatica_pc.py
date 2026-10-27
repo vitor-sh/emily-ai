@@ -77,3 +77,14 @@ def test_tela_de_boot_e_cache_incluem_atualizacao_automatica():
     assert re.search(r'app\.js\?v=[^"\s]+', html)
     assert re.search(r'estilo\.css\?v=[^"\s]+', html)
     assert "prefers-reduced-motion" in css
+
+
+def test_pacote_alterado_vai_inteiro_para_o_override(tmp_path):
+    """Só com o __init__.py no override o finder troca o pacote; sem ele vale o embutido."""
+    import atualizador_emily as a
+    from pathlib import Path
+    itens = [Path("memoria_unificada/__init__.py"), Path("memoria_unificada/integracao.py"),
+             Path("memoria_unificada/journal.py"), Path("emily_cloud/x.py"), Path("modelo.py")]
+    mudou = lambda rel: rel.name == "integracao.py"
+    assert a._pacotes_com_mudanca(itens, mudou) == {"memoria_unificada"}
+    assert a._pacotes_com_mudanca(itens, lambda rel: rel.name == "modelo.py") == set()

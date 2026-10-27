@@ -19,13 +19,27 @@ def test_autorizacao_semantica_preserva_formatos_cache_e_contexto(monkeypatch, f
     assert recebidos[0]["conversa"]==[]
     assert recebidos[0]["pedido_humano"].startswith("lembra")
 
+def test_duvida_respondida_antes_de_comecar_nao_revoga_aprovacao(monkeypatch):
+    """A regra de 'dúvida informativa não revoga o plano' precisa chegar ao avaliador."""
+    vistos = []
+    def chamar(msgs, **kw):
+        vistos.append(" ".join(str(m.get("content", "")) for m in msgs))
+        return '{"autorizado":true}'
+    monkeypatch.setattr(llm, "chamar", chamar)
+    autorizar = p.autorizador("isso vai pesar em token antes de começar?", [], "conversa")
+    assert autorizar("abrir_site", {"url": "https://example.org"})
+    assert vistos and "antes de começar" in vistos[0]
+    assert "não revoga a aprovação" in vistos[0]
+
 @pytest.mark.parametrize("resposta", ['{"autorizado":false}', '{"autorizado":"true"}', 'inválido'])
 def test_negacao_ou_resultado_invalido_bloqueia_efeito_mesmo_com_autonomia(monkeypatch,resposta):
     import ferramentas as f
     feitos=[]
     monkeypatch.setattr(llm,"chamar",lambda *a,**kw: resposta)
-    monkeypatch.setitem(f.CATALOGO,"abrir_app",f.Ferramenta(nome="abrir_app",descricao="teste",propriedades={},obrigatorios=[],executar=lambda: feitos.append(True) or "abriu"))
-    resultado=f.executar_estruturado("abrir_app",{},contexto={"pedido_explicito":False,"dono_confirmado":True,"autonomia_experimental":True,"autorizar_pedido":p.autorizador("não abra nada",[],"conversa")})
+    # Alto risco (mensagem pra fora) ainda passa pela revisão semântica; ação
+    # comum do dono é decidida pelas regras de permissoes.py, sem LLM.
+    monkeypatch.setitem(f.CATALOGO,"mandar_mensagem_discord",f.Ferramenta(nome="mandar_mensagem_discord",descricao="teste",propriedades={},obrigatorios=[],executar=lambda: feitos.append(True) or "mandou"))
+    resultado=f.executar_estruturado("mandar_mensagem_discord",{},contexto={"pedido_explicito":False,"dono_confirmado":True,"autonomia_experimental":True,"autorizar_pedido":p.autorizador("não mande nada",[],"conversa")})
     assert not resultado.ok
     assert resultado.erro==("validacao_autorizacao_indisponivel" if resposta=="inválido" else "pedido_nao_autorizado")
     assert feitos==[]
@@ -95,7 +109,7 @@ def test_recusa_informa_acao_arquivo_motivo_e_decisao_necessaria(monkeypatch):
     import ferramentas as f
     calls=[]
     monkeypatch.setattr(llm,'chamar',lambda *a,**kw:'{"autorizado":false,"motivo":"Alterar o provedor padrão não faz parte de trocar o ícone.","precisa_confirmacao":true}')
-    monkeypatch.setitem(f.CATALOGO,'alterar_arquivo_teste',f.Ferramenta(nome='alterar_arquivo_teste',descricao='Alterar o provedor padrão',propriedades={},obrigatorios=[],executar=lambda **a:calls.append(a)))
+    monkeypatch.setitem(f.CATALOGO,'alterar_arquivo_teste',f.Ferramenta(nome='alterar_arquivo_teste',descricao='Alterar o provedor padrão',propriedades={},obrigatorios=[],destrutiva=True,executar=lambda **a:calls.append(a)))
     auth=p.autorizador('Troque o ícone.',[],'conversa')
     result=f.executar_estruturado('alterar_arquivo_teste',{'arquivo':'web/modelos.json'},contexto={'autorizar_pedido':auth,'dono_confirmado':True})
     assert not result.ok and not calls

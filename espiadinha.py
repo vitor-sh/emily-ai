@@ -134,6 +134,9 @@ def _laco() -> None:
                 continue
             if not _ociosa():
                 continue
+            import presenca_pc
+            if not presenca_pc.ativo():
+                continue        # comentar a aba de quem nem está no PC não faz sentido
             pagina = _pagina_do_vitor()
             if not pagina or len(pagina.get("texto", "")) < 80:
                 continue

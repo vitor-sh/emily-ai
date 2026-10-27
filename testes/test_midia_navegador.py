@@ -296,3 +296,15 @@ def test_javascript_encaminha_frame_explicito(monkeypatch):
     texto = ferramentas._executar_javascript_pagina("return 1", 7)
     assert recebido == {"codigo": "return 1", "frame_id": 7}
     assert "frame 7" in texto
+
+
+def test_javascript_serializa_objeto_e_explica_retorno_vazio(monkeypatch):
+    monkeypatch.setattr(ferramentas, "_exige_extensao", lambda: navegador)
+    respostas = iter([
+        {"tipo": "ok", "resultado": {"url": "x", "itens": [1, 2]}, "frame_id": 0},
+        {"tipo": "ok", "resultado": None, "frame_id": 0},
+    ])
+    monkeypatch.setattr(navegador, "executar_js_com_id",
+                        lambda codigo, timeout=15.0, frame_id=None: next(respostas))
+    assert '{"url": "x", "itens": [1, 2]}' in ferramentas._executar_javascript_pagina("return 1")
+    assert "não devolveu valor" in ferramentas._executar_javascript_pagina("1")

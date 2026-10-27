@@ -66,6 +66,8 @@ def compare(folder,data,p,name=''):
 def _editable(folder,data,p):
     if data.get('aplicacao'): raise ValueError('Sessão já aplicada; inicie outra para novas mudanças.')
     for jid in data['jobs']:
+        # A publicação roda sobre o projeto, não sobre a cópia: não impede atualizar.
+        if jid==data.get('publicacao') or any(c.get('publicacao')==jid for c in data.get('ciclos',[])): continue
         if p.status(folder,data,jid)['estado'] in {'iniciando','executando'}:
             raise ValueError('Aguarde os testes ou cancele a prévia antes de atualizar a cópia.')
 

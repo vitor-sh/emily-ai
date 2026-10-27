@@ -80,6 +80,28 @@ def _log(msg: str) -> None:
     print(f"[UI] {msg}")
 
 
+def _titulo_curto(texto: str, palavras: int = 6, limite: int = 40) -> str:
+    """Título de chat limpo: uma linha, sem aspas/rótulo/ponto final, curto e com maiúscula."""
+    linha = next((l for l in str(texto or "").splitlines() if l.strip()), "")
+    linha = re.sub(r"^\s*(t[íi]tulo|title)\s*:\s*", "", linha, flags=re.IGNORECASE)
+    linha = re.sub(r"^@?emily[,:\s]+", "", linha, flags=re.IGNORECASE)
+    linha = re.sub(r"\[anexos:[^\]]*\]", "", linha, flags=re.IGNORECASE)
+    linha = " ".join(linha.replace("*", "").replace("#", "").split()).strip(' ."\'“”‘’`:;,!?-')
+    if not linha:
+        return ""
+    corte = " ".join(linha.split()[:palavras])
+    if len(corte) > limite:
+        corte = corte[:limite].rsplit(" ", 1)[0] or corte[:limite]
+    # Corte no meio da frase não termina em "o", "de", "pra": tira a palavra solta.
+    soltas = {"o", "a", "os", "as", "e", "de", "do", "da", "dos", "das", "pra", "para", "com",
+              "no", "na", "em", "um", "uma", "por", "que", "se", "meu", "minha"}
+    partes = corte.split()
+    while len(partes) > 2 and partes[-1].lower() in soltas:
+        partes.pop()
+    corte = " ".join(partes).strip(' ."\',;:-')
+    return corte[:1].upper() + corte[1:] if corte else ""
+
+
 def _titulo_e_id_modelo(titulo: str) -> bool:
     """Reconhece IDs de modelo devolvidos por engano como título de chat."""
     valor = (titulo or "").strip()
@@ -159,6 +181,28 @@ _pergunta_pendente: Optional[threading.Event] = None
 _perguntas_tarefa: dict[str, dict] = {}
 _perguntas_tarefa_lock = threading.RLock()
 
+# Respostas que o Vitor deu nos cartões de pergunta. Só entram aqui por ação
+# humana na interface (Api.responder_pergunta_usuario) ou pela resposta externa
+# do agente visual; o autorizador lê como fala dele, não como saída de ferramenta.
+_respostas_cartao: list[dict] = []
+_RESPOSTAS_CARTAO_MAX = 50
+
+
+def _registrar_resposta_cartao(pergunta: str, resposta: str) -> None:
+    texto = str(resposta or "").strip()
+    if not texto:
+        return
+    with _perguntas_tarefa_lock:
+        _respostas_cartao.append({"t": time.time(), "pergunta": str(pergunta or "")[:1200],
+                                  "resposta": texto[:2000]})
+        del _respostas_cartao[:-_RESPOSTAS_CARTAO_MAX]
+
+
+def respostas_cartao_desde(instante: float) -> list[dict]:
+    """Respostas do Vitor nos cartões depois de `instante` (time.time())."""
+    with _perguntas_tarefa_lock:
+        return [dict(r) for r in _respostas_cartao if r["t"] >= instante]
+
 
 def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
                             cancelar=None, resposta_externa=None) -> str:
@@ -168,32 +212,129 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
     if janela is None or not getattr(janela, "_janela", None):
         return "Não consegui abrir a pergunta na interface."
     ticket = uuid.uuid4().hex
-    pendente = {"evento": threading.Event(), "resposta": ""}
+    pendente = {"evento": threading.Event(), "resposta": "", "pergunta": str(pergunta)[:1200]}
     with _perguntas_tarefa_lock:
         _perguntas_tarefa[ticket] = pendente
+    tipo = tipo if tipo in {"duvida", "login", "problema"} else "duvida"
     try:
         if not getattr(janela, "_visivel", True):
             janela._tray_mostrar()
         janela._push("pergunta_usuario", {
             "id": ticket, "pergunta": str(pergunta)[:1200],
-            "tipo": tipo if tipo in {"duvida", "login", "problema"} else "duvida",
+            "tipo": tipo,
             "cid": janela._cid or "",
         })
-        limite = time.monotonic() + 600
+        _chamado_abrir(ticket, str(pergunta), tipo=tipo)
+        # Sem prazo: a tarefa fica pausada aqui até o Vitor responder, cancelar
+        # ou apertar parar. Ele pode ter ido dormir; isso não encerra o trabalho.
         while not pendente["evento"].wait(timeout=.1):
             if cancelar is not None and cancelar.is_set():
                 return "Pergunta cancelada"
             if resposta_externa is not None:
                 resposta = resposta_externa()
                 if resposta is not None:
+                    _registrar_resposta_cartao(pergunta, resposta)
                     return resposta
-            if time.monotonic() >= limite:
-                return "O Vitor não respondeu em dez minutos. Pare este passo e explique onde ficou."
+            do_celular = _chamado_resposta(ticket)
+            if do_celular is not None:
+                _registrar_resposta_cartao(pergunta, do_celular)
+                try:
+                    janela._registrar_na_conversa("user", do_celular, durante_tarefa=True)
+                    janela.add_mensagem_usuario(do_celular)
+                except Exception as e:  # noqa: BLE001
+                    _log(f"resposta do celular no chat: {e}")
+                return do_celular
         return pendente["resposta"] or "O Vitor não conseguiu concluir a intervenção."
     finally:
+        _chamado_fechar(ticket)
         with _perguntas_tarefa_lock:
             _perguntas_tarefa.pop(ticket, None)
         janela._push("pergunta_usuario_fim", {"id": ticket})
+
+
+# Chamado no PC/celular (chamado_celular.py). Nunca derruba a pergunta: se
+# algo falhar, o cartão da interface continua valendo sozinho.
+def _chamado_abrir(ticket: str, texto: str, **kw) -> None:
+    # Em segundo plano: resumir a permissão chama o modelo, e a espera do
+    # cartão (com o botão parar) não pode ficar presa nisso.
+    def abrir():
+        try:
+            import chamado_celular
+            destino = chamado_celular.abrir(ticket, texto, **kw)
+            if destino:
+                _log(f"chamado {ticket[:6]} foi para o {destino}")
+        except Exception as e:  # noqa: BLE001
+            _log(f"chamado não abriu: {e}")
+    threading.Thread(target=abrir, name="chamado-abrir", daemon=True).start()
+
+
+def _chamado_resposta(ticket: str):
+    try:
+        import chamado_celular
+        return chamado_celular.resposta(ticket)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _chamado_fechar(ticket: str) -> None:
+    try:
+        import chamado_celular
+        chamado_celular.fechar(ticket)
+    except Exception as e:  # noqa: BLE001
+        _log(f"chamado não fechou: {e}")
+
+
+# Aprovações de comando/ação (permissoes.py). Mesmo esquema de ticket das
+# perguntas: uma resposta atrasada não aprova outra coisa.
+_aprovacoes: dict[str, dict] = {}
+_aprovacoes_lock = threading.RLock()
+# Sem limite de tempo: aprovações esperam o Vitor (ou o botão parar).
+
+
+def pedir_aprovacao(pedido: dict, *, cancelar=None) -> str:
+    """
+    Cartão "Permitir / Sempre / Negar" no chat. Devolve sim, sempre, nao ou ""
+    (sem janela, ou ninguém respondeu: quem chama cai no vaivém pelo chat).
+    """
+    api = _api_ativa()
+    janela = getattr(api, "_j", None) if api else None
+    if janela is None or not getattr(janela, "_janela", None):
+        return ""
+    ticket = uuid.uuid4().hex
+    pendente = {"evento": threading.Event(), "resposta": ""}
+    with _aprovacoes_lock:
+        _aprovacoes[ticket] = pendente
+    try:
+        if not getattr(janela, "_visivel", True):
+            janela._tray_mostrar()
+        janela._push("aprovacao", {
+            "id": ticket,
+            "titulo": str(pedido.get("titulo") or "Permitir esta ação?")[:120],
+            "detalhe": str(pedido.get("detalhe") or "")[:2000],
+            "motivo": str(pedido.get("motivo") or "")[:300],
+            "sempre": str(pedido.get("sempre") or "")[:120],
+            "chat": str(pedido.get("chat") or "")[:160],
+            "cid": janela._cid or "",
+        })
+        _chamado_abrir(ticket, str(pedido.get("titulo") or "Permitir esta ação?"),
+                       aprovacao=True, titulo=str(pedido.get("titulo") or ""),
+                       detalhe=str(pedido.get("detalhe") or "")[:1500],
+                       motivo=str(pedido.get("motivo") or "")[:300],
+                       sempre=str(pedido.get("sempre") or "")[:120],
+                       chat=str(pedido.get("chat") or "")[:160])
+        # Sem prazo: a ação fica pausada até ele Permitir/Negar ou parar a tarefa.
+        while not pendente["evento"].wait(timeout=.1):
+            if cancelar is not None and cancelar.is_set():
+                return "nao"
+            do_celular = _chamado_resposta(ticket)
+            if do_celular is not None:
+                return do_celular
+        return pendente["resposta"]
+    finally:
+        _chamado_fechar(ticket)
+        with _aprovacoes_lock:
+            _aprovacoes.pop(ticket, None)
+        janela._push("aprovacao_fim", {"id": ticket})
 
 
 def _perguntar_ao_vitor(pergunta: str, opcoes: list = None) -> str:
@@ -216,8 +357,22 @@ def _perguntar_ao_vitor(pergunta: str, opcoes: list = None) -> str:
         "opcoes": [str(o) for o in (opcoes or [])][:4],
         "cid": emily_code.code_conversa_atual() or "",
     })
-    if not _resposta_pergunta_evento.wait(timeout=120):
-        return "O Vitor não respondeu a pergunta a tempo."
+    # Sem prazo: o Emily Code fica pausado até a resposta (do modal ou do celular).
+    ticket = uuid.uuid4().hex
+    texto_chamado = str(pergunta)
+    if opcoes:
+        texto_chamado += " As opções são: " + ", ".join(str(o) for o in opcoes[:4]) + "."
+    _chamado_abrir(ticket, texto_chamado, opcoes=[str(o) for o in (opcoes or [])][:4])
+    try:
+        while not _resposta_pergunta_evento.wait(timeout=.2):
+            do_celular = _chamado_resposta(ticket)
+            if do_celular is not None:
+                _resposta_pergunta = do_celular
+                janela._push("emily_code", {"tipo": "fechar_modal"})
+                break
+    finally:
+        _chamado_fechar(ticket)
+    _registrar_resposta_cartao(pergunta, _resposta_pergunta or "")
     return _resposta_pergunta or ""
 
 
@@ -241,8 +396,19 @@ def _perguntar_permissao(tipo: str, acao: str, caminho, preview: str = "") -> st
         "preview": preview or "",
         "cid": _cid_code_contexto(),
     })
-    if not _resposta_permissao_evento.wait(timeout=120):
-        return "nao"
+    # Sem prazo: a permissão espera o Vitor (modal ou celular) em vez de virar "não".
+    ticket = uuid.uuid4().hex
+    _chamado_abrir(ticket, str(acao), aprovacao=True, titulo=f"Emily Code quer {tipo}",
+                   detalhe=f"{acao} {caminho or ''}"[:1500], sempre="Permitir sempre")
+    try:
+        while not _resposta_permissao_evento.wait(timeout=.2):
+            do_celular = _chamado_resposta(ticket)
+            if do_celular is not None:
+                _resposta_permissao = do_celular
+                janela._push("emily_code", {"tipo": "fechar_modal"})
+                break
+    finally:
+        _chamado_fechar(ticket)
     return _resposta_permissao or "nao"
 
 
@@ -563,6 +729,20 @@ class EditorPanelApi:
 
 class Api:
 
+    def _turno_vivo(self, acao: str, cid: str = ""):
+        """Chama o registro de turno ao vivo da janela, tolerando janelas sem ele."""
+        fn = getattr(self._j, f"_turno_ao_vivo_{acao}", None)
+        if not callable(fn):
+            return [] if acao == "eventos" else None
+        try:
+            if acao == "cid":
+                valor = fn()
+                return valor if isinstance(valor, str) and valor else None
+            return fn(cid)
+        except Exception as e:  # noqa: BLE001
+            _log(f"turno ao vivo ({acao}): {e}")
+            return [] if acao == "eventos" else None
+
     _DEMO_RETORNOS_BLOQUEADOS = {
         "logs_limpar": False,
         "logs_reiniciar_ngrok": False,
@@ -674,9 +854,53 @@ class Api:
         self._enviar_lock = threading.RLock()
         self._regenerar_lock = threading.Lock()
         self._regenerando = False
-        janela._editor_api = self
+        # Atalho do editor para achar esta API. Janela simples (testes, modo
+        # sem interface) não aceita atributo novo, e isso não pode impedir a API.
+        try:
+            janela._editor_api = self
+        except AttributeError:
+            pass
         global _api_registrada
         _api_registrada = self
+        # Celular/outro PC mexeu nas conversas: a lista (e o chat aberto, se
+        # foi ele) atualiza na hora, sem esperar clique nem recarregar a tela.
+        try:
+            import conversas as _conv
+            _conv.ao_mudar_externo(self._ao_mudar_conversas_externas)
+        except Exception as e:  # noqa: BLE001
+            _log(f"aviso de sincronização indisponível: {e}")
+
+    def _ao_mudar_conversas_externas(self, cids: set) -> None:
+        if _api_registrada is not self or self._demo_ativo():
+            return
+        janela = self._j
+        try:
+            janela._push("conversas", {})
+        except Exception as e:  # noqa: BLE001
+            _log(f"sync: push da lista falhou: {e}")
+            return
+        cid = getattr(janela, "_cid", None)
+        if not cid or (cids and cid not in cids):
+            return
+        # Durante um turno a própria Emily está escrevendo nesta conversa;
+        # redesenhar agora apagaria a resposta em streaming.
+        principal = sys.modules.get("main") or sys.modules.get("__main__")
+        ocupada = getattr(principal, "emily_ocupada", None)
+        if ocupada is not None and ocupada.is_set():
+            return
+        try:
+            import conversas as _conv
+            import modelo
+            mensagens = _conv.abrir(cid)
+            if not mensagens and not any(c.get("id") == cid for c in _conv.listar()):
+                return   # apagada lá fora: a lista já atualizou
+            modelo.definir_historico(_conv.para_o_modelo(cid))
+            janela._push("conversa_sincronizada", {"cid": cid, "mensagens": [
+                {"papel": m.get("papel"), "texto": m.get("texto"),
+                 "fontes": m.get("fontes") or [], "indice": i}
+                for i, m in enumerate(mensagens)]})
+        except Exception as e:  # noqa: BLE001
+            _log(f"sync: atualizar conversa aberta falhou: {e}")
 
     @staticmethod
     def _demo_ativo() -> bool:
@@ -1405,6 +1629,96 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log(f"emily_code_responder: {e}")
 
+    def parar_tudo(self) -> dict:
+        """
+        Botão de parar do chat: interrompe o que a Emily estiver fazendo.
+
+        Para o turno (entre voltas, ferramentas e no stream), a voz, o comando
+        do terminal em execução, o agente visual e uma aprovação pendente
+        (vale como "negar"). Nada é apagado: o que já rodou fica registrado.
+        """
+        parou = []
+        try:
+            import modelo
+            modelo.cancelar_turno()
+            parou.append("turno")
+        except Exception as e:  # noqa: BLE001
+            _log(f"parar turno: {e}")
+        try:
+            import voz
+            if voz.falar_ativo.is_set():
+                voz.parar_fala.set()
+                parou.append("voz")
+        except Exception as e:  # noqa: BLE001
+            _log(f"parar voz: {e}")
+        try:
+            import terminal
+            if "interrompido" in terminal.cancelar().lower():
+                parou.append("terminal")
+        except Exception as e:  # noqa: BLE001
+            _log(f"parar terminal: {e}")
+        try:
+            import agente_ui
+            if agente_ui.sessao_agente_ui().cancelar():
+                parou.append("agente visual")
+        except Exception as e:  # noqa: BLE001
+            _log(f"parar agente visual: {e}")
+        with _aprovacoes_lock:
+            for pendente in _aprovacoes.values():
+                if not pendente.get("respondida"):
+                    pendente["respondida"] = True
+                    pendente["resposta"] = "nao"
+                    pendente["evento"].set()
+        with _perguntas_tarefa_lock:
+            for pendente in _perguntas_tarefa.values():
+                if not pendente.get("respondida"):
+                    pendente["respondida"] = True
+                    pendente["resposta"] = "O Vitor parou a tarefa."
+                    pendente["evento"].set()
+        _log(f"parar_tudo: {', '.join(parou) or 'nada rodando'}")
+        return {"ok": True, "parou": parou}
+
+    def responder_aprovacao(self, ticket: str, resposta: str) -> bool:
+        if resposta not in ("sim", "sempre", "nao", "chat"):
+            return False
+        with _aprovacoes_lock:
+            pendente = _aprovacoes.get(str(ticket))
+            if not pendente or pendente.get("respondida"):
+                return False
+            pendente["respondida"] = True
+            pendente["resposta"] = resposta
+        pendente["evento"].set()
+        return True
+
+    def permissoes_estado(self) -> dict:
+        try:
+            import permissoes
+            return permissoes.resumo()
+        except Exception as e:  # noqa: BLE001
+            _log(f"permissoes_estado: {e}")
+            return {}
+
+    def permissoes_definir(self, campo: str, valor) -> dict:
+        """modo | tomada_pc_perguntar | pasta_adicionar | pasta_remover | regra_remover."""
+        try:
+            import permissoes
+            import preferencias
+            ok, msg = False, ""
+            if campo == "modo":
+                ok = permissoes.definir_modo(str(valor))
+            elif campo == "tomada_pc_perguntar":
+                ok = bool(preferencias.definir(tomada_pc_perguntar=bool(valor)))
+            elif campo == "pasta_adicionar":
+                ok, msg = permissoes.adicionar_pasta(str(valor))
+            elif campo == "pasta_remover":
+                ok = permissoes.remover_pasta(str(valor))
+            elif campo == "regra_remover":
+                ok = permissoes.remover_regra(list(valor or []))
+            return {"ok": bool(ok), "mensagem": msg, "estado": permissoes.resumo()}
+        except Exception as e:  # noqa: BLE001
+            _log(f"permissoes_definir {campo}: {e}")
+            return {"ok": False, "mensagem": "Não consegui salvar."}
+
     def responder_pergunta_usuario(self, ticket: str, resposta: str) -> bool:
         texto = str(resposta or "")[:2000]
         with _perguntas_tarefa_lock:
@@ -1413,9 +1727,10 @@ class Api:
                 return False
             pendente["respondida"] = True
             pendente["resposta"] = texto
+        _registrar_resposta_cartao(pendente.get("pergunta", ""), texto)
         try:
             if texto.strip():
-                self._j._registrar_na_conversa("user", texto)
+                self._j._registrar_na_conversa("user", texto, durante_tarefa=True)
                 self._j.add_mensagem_usuario(texto)
         finally:
             pendente["evento"].set()
@@ -1914,22 +2229,25 @@ class Api:
                     if recuperado != item["titulo"]:
                         conversas.renomear_se_titulo(
                             item["id"], item["titulo"], recuperado)
-            return [
+            lista = [
                 {"id": c.get("id"), "titulo": c.get("titulo") or "Conversa nova",
                  "mexida": c.get("mexida", 0),
+                 "fixada": bool(c.get("fixada")),
+                 "arquivada": bool(c.get("arquivada")),
                  "pendente": c.get("pendente", False) and not modelo.web_turno_ativo(c.get("id"))}
                 for c in conversas.listar()
                 if c.get("quantas", 0) > 0  # só mostra conversas com conteúdo
             ]
+            # Fixadas no topo; o sort é estável e mantém a ordem por 'mexida'.
+            lista.sort(key=lambda c: not c["fixada"])
+            return lista
         except Exception as e:  # noqa: BLE001
             _log(f"listar_conversas: {e}")
             return []
 
     def abrir_conversa(self, cid: str) -> list:
-        import modelo
-        if modelo.web_turno_ativo() and not modelo.web_turno_ativo(cid):
-            self._j._push("toast", {"texto": "Espere a Emily terminar esta tarefa antes de trocar de conversa.", "tipo": "erro"})
-            return {"bloqueada": True}
+        # Trocar de chat com tarefa rodando é permitido: o turno grava e emite
+        # eventos pelo chat DELE (_cid_registro), não pelo chat aberto na tela.
         if self._demo_ativo():
             import modo_demo
             import modelo
@@ -1943,21 +2261,39 @@ class Api:
             import conversas
             self._j._cid = cid
             saida = []
+            versoes = conversas.versoes(cid)
             for i, m in enumerate(conversas.abrir(cid)):
                 texto = (m.get("texto") or m.get("content") or "").strip()
+                papel = m.get("papel") or m.get("role") or "user"
+                # O histórico guarda as tags Fish (o modelo precisa delas no
+                # contexto pra continuar expressivo); só a tela as esconde, igual
+                # à resposta ao vivo.
+                if papel != "user":
+                    texto = _texto_visual_sem_tags_de_voz(texto).strip()
+                # Fala do meio de uma tarefa sumiu com a trilha; reabrir o
+                # chat não a traz de volta (o modelo ainda a recebe).
+                if papel == "user" and m.get("durante_tarefa"):
+                    continue
                 if texto:
-                    saida.append({"papel": m.get("papel") or m.get("role") or "user",
+                    saida.append({"papel": papel,
                                   "texto": texto, "fontes": m.get("fontes") or [],
                                   "indice": i, "anexos": [self._descrever(a) for a in m.get("anexos", []) if Path(a).is_file()]})
+                    # A resposta logo depois de um pedido com várias versões
+                    # ganha o seletor < 1/2 >.
+                    if papel != "user" and str(i - 1) in versoes:
+                        saida[-1]["versoes"] = dict(versoes[str(i - 1)], pedido=i - 1)
             # Reabrir uma conversa devolve o CONTEXTO pra Emily, não só o texto na
             # tela. Sem isto ela vê as mensagens antigas mas responde sem saber do
             # que o Vitor está falando — era o bug de "abri de novo e ela esqueceu
             # tudo". A interface de desktop (interface.py) já fazia isto; a web não.
-            try:
-                import modelo
-                modelo.definir_historico(conversas.para_o_modelo(cid))
-            except Exception as e:  # noqa: BLE001
-                _log(f"abrir_conversa: não restaurei o contexto: {e}")
+            # Com tarefa rodando, o histórico do modelo pertence ao turno: trocar
+            # agora corromperia o contexto dele. Ele é restaurado ao fim do turno.
+            if not self._turno_vivo("cid"):
+                try:
+                    import modelo
+                    modelo.definir_historico(conversas.para_o_modelo(cid))
+                except Exception as e:  # noqa: BLE001
+                    _log(f"abrir_conversa: não restaurei o contexto: {e}")
             return saida
         except Exception as e:  # noqa: BLE001
             _log(f"abrir_conversa: {e}")
@@ -1977,6 +2313,14 @@ class Api:
             _log(f"turno_pendente: {e}")
             return {}
 
+    def turno_ao_vivo(self, cid: str) -> list:
+        """Eventos do turno em andamento neste chat, para remontar a tela ao voltar."""
+        try:
+            return self._turno_vivo("eventos", cid)
+        except Exception as e:  # noqa: BLE001
+            _log(f"turno_ao_vivo: {e}")
+            return []
+
     def dispensar_turno_pendente(self, cid: str) -> bool:
         try:
             import conversas
@@ -1985,11 +2329,29 @@ class Api:
             _log(f"dispensar_turno_pendente: {e}")
             return False
 
+    def _sessao_longa_continuar(self, cid: str) -> Optional[str]:
+        """Fim de um turno: se há sessão longa ativa neste chat, devolve a próxima rodada."""
+        try:
+            import modelo
+            import sessao_longa
+            chat = f"web:{cid}"
+            if not sessao_longa.estado(chat):
+                return None
+            continuacao = sessao_longa.proxima_rodada(
+                chat, cancelado=modelo.turno_cancelado.is_set())
+            if continuacao is None:
+                aviso = sessao_longa.mensagem_de_fim(chat)
+                if aviso:
+                    self._j._push("toast", {"texto": aviso, "tipo": "info"})
+            return continuacao
+        except Exception as e:  # noqa: BLE001 - sessão longa nunca derruba o chat
+            _log(f"sessão longa: {e}")
+            return None
+
     def nova_conversa(self) -> Optional[str]:
-        import modelo
-        if modelo.web_turno_ativo():
-            self._j._push("toast", {"texto": "Espere a Emily terminar esta tarefa antes de abrir outra conversa.", "tipo": "erro"})
-            return {"bloqueada": True}
+        # Abrir um chat novo durante uma tarefa é permitido; só ENVIAR nele fica
+        # barrado em enviar() enquanto a outra tarefa não termina.
+        turno_rodando = bool(self._turno_vivo("cid"))
         if self._demo_ativo():
             import modelo
             self._j._cid = None
@@ -2008,12 +2370,14 @@ class Api:
             self._j._cid = None
             # Chat novo começa do zero: o contexto da conversa anterior não pode
             # vazar pra cá, senão a Emily responde a primeira mensagem do chat
-            # novo carregando o assunto do chat velho.
-            try:
-                import modelo
-                modelo.definir_historico([])
-            except Exception as e:  # noqa: BLE001
-                _log(f"nova_conversa: não limpei o contexto: {e}")
+            # novo carregando o assunto do chat velho. Com tarefa rodando, a
+            # limpeza fica para o fim do turno (_turno_ao_vivo_encerrar).
+            if not turno_rodando:
+                try:
+                    import modelo
+                    modelo.definir_historico([])
+                except Exception as e:  # noqa: BLE001
+                    _log(f"nova_conversa: não limpei o contexto: {e}")
             return None
         except Exception as e:  # noqa: BLE001
             _log(f"nova_conversa: {e}")
@@ -2029,6 +2393,37 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log(f"renomear_conversa: {e}")
             return False
+
+    def fixar_conversa(self, cid: str, fixada: bool = True) -> bool:
+        if self._demo_ativo():
+            return True
+        try:
+            import conversas
+            return bool(conversas.fixar(cid, bool(fixada)))
+        except Exception as e:  # noqa: BLE001
+            _log(f"fixar_conversa: {e}")
+            return False
+
+    def arquivar_conversa(self, cid: str, arquivada: bool = True) -> bool:
+        if self._demo_ativo():
+            return True
+        try:
+            import conversas
+            return bool(conversas.arquivar(cid, bool(arquivada)))
+        except Exception as e:  # noqa: BLE001
+            _log(f"arquivar_conversa: {e}")
+            return False
+
+    def buscar_conversas(self, texto: str) -> list:
+        """Busca no conteúdo das mensagens (a sidebar já filtra pelo título)."""
+        if self._demo_ativo():
+            return []
+        try:
+            import conversas
+            return conversas.buscar(str(texto or "")[:200])
+        except Exception as e:  # noqa: BLE001
+            _log(f"buscar_conversas: {e}")
+            return []
 
     def apagar_conversa(self, cid: str) -> bool:
         import modelo
@@ -2104,10 +2499,20 @@ class Api:
         if not em_demo and origem == "digitado":
             import estilo_vitor
             estilo_vitor.coletar(texto, "escrita", "web")
+        # Fala no meio de uma tarefa deste chat: fica no contexto, mas some da
+        # tela junto com a trilha quando a tarefa termina.
+        durante = False
+        if not em_demo and self._j._cid:
+            try:
+                import modelo
+                durante = modelo.web_turno_ativo(self._j._cid)
+            except Exception:  # noqa: BLE001
+                durante = False
+        extra = {"durante_tarefa": True} if durante else {}
         if requisicao_id:
-            self._j._registrar_na_conversa("user", texto, requisicao_id=requisicao_id)
+            self._j._registrar_na_conversa("user", texto, requisicao_id=requisicao_id, **extra)
         else:
-            self._j._registrar_na_conversa("user", texto)
+            self._j._registrar_na_conversa("user", texto, **extra)
         # O cid foi criado dentro de _registrar_na_conversa; devolve pro JS
         # pra que ele possa atualizar ESTADO.atual.
         cid = self._j._cid
@@ -2133,22 +2538,48 @@ class Api:
 
                 def _responder_em_serie():
                     pedido = texto
+                    self._turno_vivo("iniciar", cid)
                     try:
                         modelo.web_turno_vincular(cid)
                         while True:
                             self._j._chamar_cb(cb, pedido)
-                            pendentes = modelo.web_turno_concluir(cid)
+                            # Mensagem nova do Vitor tem prioridade sobre a sessão longa.
+                            pendentes = modelo.web_turno_drenar(cid)
+                            if not pendentes:
+                                continuacao = self._sessao_longa_continuar(cid)
+                                if continuacao:
+                                    pedido = continuacao
+                                    continue
+                                pendentes = modelo.web_turno_concluir(cid)
                             if not pendentes:
                                 break
                             pedido = "\n".join(pendentes)
                     finally:
                         modelo.web_turno_liberar(cid)
+                        self._turno_vivo("encerrar", cid)
 
                 threading.Thread(target=_responder_em_serie, daemon=True).start()
         # Título de verdade, feito por LLM, em background.
         if not em_demo and novo_chat and cid:
             threading.Thread(target=self._j._titular, args=(cid, texto), daemon=True).start()
         return cid
+
+    def trocar_versao(self, cid: str, pedido: int, versao: int) -> dict:
+        """Mostra outra versão da resposta a um pedido (árvore de mensagens)."""
+        import modelo
+        if modelo.web_turno_ativo(cid):
+            return {"ok": False, "erro": "Espere a Emily terminar antes de trocar de versão."}
+        if self._demo_ativo():
+            return {"ok": False, "erro": "Versões não existem no modo demonstração."}
+        try:
+            import conversas
+            if conversas.trocar_versao(cid, pedido, versao) is None:
+                return {"ok": False, "erro": "Essa versão não existe mais."}
+            mensagens = self.abrir_conversa(cid)  # já devolve o contexto ao modelo
+            return {"ok": True, "mensagens": mensagens}
+        except Exception as e:  # noqa: BLE001
+            _log(f"trocar_versao: {e}")
+            return {"ok": False, "erro": "Não consegui trocar de versão."}
 
     def regenerar(self, cid: str, indice: int) -> dict:
         """Rebobina uma resposta salva e a gera novamente no mesmo chat."""
@@ -2309,6 +2740,7 @@ class Api:
         else:
             modelo.web_turno_receber(cid, registro)
             def _responder_arquivos():
+                self._turno_vivo("iniciar", cid)
                 try:
                     modelo.web_turno_vincular(cid)
                     self._j._chamar_cb(cb, caminhos_validos, texto)
@@ -2319,6 +2751,7 @@ class Api:
                         self._j._chamar_cb(self._j.callback_texto, "\n".join(pendentes))
                 finally:
                     modelo.web_turno_liberar(cid)
+                    self._turno_vivo("encerrar", cid)
             threading.Thread(target=_responder_arquivos, daemon=True).start()
             if novo_chat and cid:
                 threading.Thread(target=self._j._titular, args=(cid, primeira), daemon=True).start()
@@ -2598,8 +3031,42 @@ class Api:
             return navegador_interno.comando(acao, dados.get("indice", -1), origem="usuario")
         if acao == "dimensionar":
             return navegador_interno.comando(acao, dados.get("largura", 1280), dados.get("altura", 800), origem="usuario")
-        if acao == "mover":
-            return navegador_interno.comando("mover", dados.get("x", 0), dados.get("y", 0), origem="usuario")
+        if acao == "info":
+            resultado = navegador_interno.comando("info", origem="usuario")
+            resultado["rota_quadro"] = navegador_interno.ROTA_QUADRO
+            return resultado
+        if acao in {"mover", "cursor"}:
+            return navegador_interno.comando(acao, dados.get("x", 0), dados.get("y", 0), origem="usuario")
+        if acao == "cancelar_upload":
+            return navegador_interno.comando("cancelar_upload", origem="usuario")
+        if acao == "escolher_arquivos":
+            # Janela nativa do PC: a página nunca vê caminhos além dos escolhidos.
+            try:
+                import webview
+                escolhidos = self._j._janela.create_file_dialog(
+                    webview.OPEN_DIALOG, allow_multiple=bool(dados.get("multiplo")),
+                    file_types=("Todos os arquivos (*.*)",))
+            except Exception as e:  # noqa: BLE001
+                _log(f"navegador_interno escolher_arquivos: {e}")
+                return {"ok": False, "erro": "Não consegui abrir a janela de arquivos."}
+            if not escolhidos:
+                navegador_interno.comando("cancelar_upload", origem="usuario")
+                return {"ok": True, "cancelado": True}
+            caminhos = [escolhidos] if isinstance(escolhidos, str) else [str(c) for c in escolhidos]
+            return navegador_interno.comando("enviar_arquivos", caminhos, "", origem="usuario")
+        if acao == "abrir_download":
+            from pathlib import Path
+            caminho = Path(str(dados.get("caminho", "")))
+            pasta = bool(dados.get("pasta"))
+            alvo = caminho.parent if pasta else caminho
+            if not caminho.is_file() or caminho.parent != navegador_interno._pasta_downloads():
+                return {"ok": False, "erro": "Download não encontrado."}
+            if os.name == "nt":
+                os.startfile(str(alvo))  # type: ignore[attr-defined]
+            else:
+                __import__("subprocess").Popen(
+                    ["open" if sys.platform == "darwin" else "xdg-open", str(alvo)])
+            return {"ok": True}
         if acao in {"clicar", "pressionar", "soltar"}:
             botao = str(dados.get("botao", "left"))
             if botao not in {"left", "right", "middle"}:
@@ -3300,8 +3767,59 @@ class Api:
             _log(f"abrir_app: {e}")
             return False
 
+    TEMAS = ("padrao", "ronova")
+
+    def tema_estado(self) -> str:
+        try:
+            import preferencias
+            tema = str(preferencias.obter("tema", "padrao") or "padrao")
+            return tema if tema in self.TEMAS else "padrao"
+        except Exception as e:  # noqa: BLE001
+            _log(f"tema_estado: {e}")
+            return "padrao"
+
+    def tema_definir(self, tema: str) -> bool:
+        if tema not in self.TEMAS:
+            return False
+        try:
+            import preferencias
+            return bool(preferencias.definir(tema=tema))
+        except Exception as e:  # noqa: BLE001
+            _log(f"tema_definir: {e}")
+            return False
+
+    # A janela roda com private_mode=True, então o localStorage some ao fechar.
+    # Volume e mudo da música do tema ficam nas preferências locais deste PC.
+    def tema_musica_estado(self) -> dict:
+        padrao = {"volume": 0.35, "mudo": False}
+        try:
+            import preferencias
+            vol = preferencias.obter("tema_musica_volume", 0.35)
+            mudo = preferencias.obter("tema_musica_mudo", False)
+            vol = float(vol) if isinstance(vol, (int, float)) and not isinstance(vol, bool) else 0.35
+            if not 0.0 <= vol <= 1.0:
+                vol = 0.35
+            return {"volume": vol, "mudo": mudo is True}
+        except Exception as e:  # noqa: BLE001
+            _log(f"tema_musica_estado: {e}")
+            return padrao
+
+    def tema_musica_definir(self, volume, mudo) -> bool:
+        if isinstance(volume, bool) or not isinstance(volume, (int, float)):
+            return False
+        if not 0.0 <= float(volume) <= 1.0 or not isinstance(mudo, bool):
+            return False
+        try:
+            import preferencias
+            return bool(preferencias.definir(tema_musica_volume=round(float(volume), 2),
+                                             tema_musica_mudo=mudo))
+        except Exception as e:  # noqa: BLE001
+            _log(f"tema_musica_definir: {e}")
+            return False
+
     def estado_automacao(self) -> dict:
         est = {"monitor_downloads": False, "monitor_discord": False,
+               "discord_seguir_call": False,
                "mudo": False, "espiadinha": False,
                "autonomia_experimental": False,
                "voz_delegacao_rapida": True,
@@ -3323,6 +3841,8 @@ class Api:
                 preferencias.obter("autonomia_experimental", False))
             est["voz_delegacao_rapida"] = bool(
                 preferencias.obter("voz_delegacao_rapida", True))
+            est["discord_seguir_call"] = bool(
+                preferencias.obter("discord_seguir_call", False))
             for chave in ("audio_preprocess_denoise",
                           "audio_preprocess_normalize",
                           "audio_preprocess_vad"):
@@ -3376,7 +3896,9 @@ class Api:
         if est["discord_cloud"]:
             try:
                 from cloud_runtime_client import rpc
-                est["monitor_discord"] = bool(rpc("status", {}).get("monitor"))
+                status = rpc("status", {})
+                est["monitor_discord"] = bool(status.get("monitor"))
+                est["discord_seguir_call"] = bool(status.get("seguir_call"))
             except Exception as erro:
                 est["monitor_discord"] = False
                 est["discord_cloud_erro"] = True
@@ -3411,6 +3933,13 @@ class Api:
             if qual == "monitor_discord":
                 import discord_monitor
                 return discord_monitor.selecionar(bool(ligado))
+            if qual == "discord_seguir_call":
+                # Quem entra na call é o bot; com ele na Oracle, a preferência mora lá.
+                import preferencias
+                from cloud_runtime_client import hospedado_na_oracle, rpc
+                if hospedado_na_oracle() and not rpc("seguir_call", {"ligado": bool(ligado)}):
+                    return False
+                return preferencias.definir(discord_seguir_call=bool(ligado))
             if qual == "espiadinha":
                 import espiadinha
                 import preferencias
@@ -4237,6 +4766,11 @@ class JanelaEmily:
         self._pronta = threading.Event()
         self._maximizada = False
         self._cid: Optional[str] = None
+        # Turno ao vivo: o chat DONO da tarefa em andamento (pode diferir do chat
+        # aberto na tela) e os eventos dele, para remontar a tela ao voltar.
+        self._turno_cid: Optional[str] = None
+        self._turno_eventos: list = []
+        self._turno_lock = threading.Lock()
         # O retrato da EMILY — o que aparece no hero e nas mensagens dela.
         # É SEMPRE o retrato de fábrica (emilyimage.png e reservas); a foto do
         # usuário vive em `preferencias['avatar_usuario']`, separada, pra trocar
@@ -4433,6 +4967,102 @@ class JanelaEmily:
         with trava:
             return self._janela.evaluate_js(script)
 
+    # Eventos que desenham o chat. Durante um turno eles levam o cid do turno
+    # e ficam guardados, para a tela ignorá-los em outro chat e remontá-los ao voltar.
+    _EVENTOS_DO_TURNO = frozenset({
+        "status", "msg", "resposta", "progresso", "delta", "imagem",
+        "imagem_progresso", "salvar", "mensagem_persistida",
+        "pergunta_usuario", "pergunta_usuario_fim", "aprovacao", "aprovacao_fim"})
+    _LIMITE_EVENTOS_TURNO = 2000
+    # Padrões de classe: a janela é única e há código (e testes) que a criam
+    # sem __init__; o __init__ substitui por atributos da instância.
+    _turno_cid: Optional[str] = None
+    _turno_eventos: tuple = ()
+    _turno_lock = threading.Lock()
+
+    def _turno_ao_vivo_cid(self) -> Optional[str]:
+        with self._turno_lock:
+            return self._turno_cid
+
+    def _turno_ao_vivo_iniciar(self, cid: str) -> None:
+        with self._turno_lock:
+            self._turno_cid = cid
+            self._turno_eventos = []
+
+    def _turno_guardar_evento(self, evento: str, dados: dict) -> None:
+        """Guarda um evento do turno (chamar com _turno_lock).
+
+        Deltas de texto e status chegam aos milhares numa tarefa longa. Se cada
+        um ocupasse uma vaga, o limite cortava o COMEÇO do turno (início da
+        bolha, primeiros passos, falas) e ao voltar pro chat só sobrava o passo
+        atual. Então deltas seguidos viram um só e status seguido substitui o
+        anterior; o corte por limite descarta primeiro deltas e status antigos.
+        """
+        eventos = self._turno_eventos
+        if evento == "status":
+            # Pra tela só o status mais recente importa: tira os anteriores
+            # para que deltas separados por status voltem a ficar juntos.
+            eventos[:] = [ev for ev in eventos if ev[0] != "status"]
+            eventos.append((evento, dados))
+            return
+        if evento == "delta" and eventos:
+            # O último delta pode estar logo antes do status final.
+            alvo = len(eventos) - 1
+            if eventos[alvo][0] == "status" and alvo > 0:
+                alvo -= 1
+            if eventos[alvo][0] == "delta":
+                ultimo_d = eventos[alvo][1]
+                junto = dict(ultimo_d)
+                junto["texto"] = str(ultimo_d.get("texto") or "") + str(dados.get("texto") or "")
+                eventos[alvo] = ("delta", junto)
+                return
+        eventos.append((evento, dados))
+        excesso = len(eventos) - self._LIMITE_EVENTOS_TURNO
+        if excesso <= 0:
+            return
+        # Primeiro tira status antigos (só o último importa pra tela).
+        for i in range(len(eventos) - 1):
+            if excesso <= 0:
+                break
+            if eventos[i][0] == "status":
+                eventos[i] = None
+                excesso -= 1
+        restantes = [ev for ev in eventos if ev is not None]
+        if len(restantes) > self._LIMITE_EVENTOS_TURNO:
+            # Último recurso: mantém o "inicio" do progresso e corta o meio.
+            inicio = [ev for ev in restantes[:5]
+                      if ev[0] == "progresso" and (ev[1] or {}).get("fase") == "inicio"]
+            restantes = inicio + restantes[-(self._LIMITE_EVENTOS_TURNO - len(inicio)):]
+        self._turno_eventos = restantes
+
+    def _turno_ao_vivo_eventos(self, cid: str) -> list:
+        with self._turno_lock:
+            if not cid or cid != self._turno_cid:
+                return []
+            return [{"e": e, "d": d} for e, d in self._turno_eventos]
+
+    def _turno_ao_vivo_encerrar(self, cid: str) -> None:
+        with self._turno_lock:
+            if self._turno_cid != cid:
+                return
+            self._turno_cid = None
+            self._turno_eventos = []
+            na_tela = self._cid
+        # O Vitor trocou de chat durante a tarefa: agora que ela acabou, o
+        # contexto do modelo passa a ser o do chat que está aberto.
+        if na_tela != cid:
+            try:
+                import modelo
+                import conversas
+                modelo.definir_historico(conversas.para_o_modelo(na_tela) if na_tela else [])
+            except Exception as e:  # noqa: BLE001
+                _log(f"turno ao vivo: não restaurei o contexto: {e}")
+        self._push("turno_ao_vivo_fim", {"cid": cid})
+
+    def _cid_registro(self) -> Optional[str]:
+        """Chat onde o turno grava: o da tarefa em andamento, senão o da tela."""
+        return self._turno_ao_vivo_cid() or self._cid
+
     def _push(self, evento: str, dados: dict) -> None:
         """
         Manda um evento pra tela.
@@ -4443,6 +5073,14 @@ class JanelaEmily:
         senão o primeiro status, que sai durante o carregamento do main.py, se
         perde e a barra abre dizendo "Aguardando" quando ela já está pensando.
         """
+        if evento in self._EVENTOS_DO_TURNO:
+            with self._turno_lock:
+                turno = self._turno_cid
+                if turno:
+                    if not (isinstance(dados, dict) and dados.get("cid")):
+                        dados = dict(dados or {}, cid=turno)
+                    if dados.get("cid") == turno:
+                        self._turno_guardar_evento(evento, dados)
         if not self._pronta.is_set():
             with self._lock:
                 if len(self._fila_inicial) < 60:
@@ -4594,14 +5232,14 @@ class JanelaEmily:
                 import conversas
                 if fase == "ferramenta":
                     conversas.atualizar_turno_pendente(
-                        self._cid, passo=str(dados.get("nome") or "Ferramenta").replace("_", " "),
+                        self._cid_registro(), passo=str(dados.get("nome") or "Ferramenta").replace("_", " "),
                         situacao="Executando; resultado ainda não confirmado",
                         conferir_acao=True,
                         etapa={"nome": dados.get("nome"), "iniciar": True})
                 elif fase == "resultado":
                     incerto = dados.get("erro") == "resultado_incerto"
                     conversas.atualizar_turno_pendente(
-                        self._cid, passo=str(dados.get("nome") or "Ferramenta").replace("_", " "),
+                        self._cid_registro(), passo=str(dados.get("nome") or "Ferramenta").replace("_", " "),
                         situacao=("Resultado incerto; confira antes de repetir" if incerto
                                   else "Resultado recebido" if dados.get("ok")
                                   else "Ferramenta falhou"),
@@ -4612,12 +5250,12 @@ class JanelaEmily:
                                "resultado": dados.get("resultado")})
                 elif fase == "reconectando":
                     conversas.atualizar_turno_pendente(
-                        self._cid, situacao=("Reconectando a voz" if dados.get("servico") == "voz"
+                        self._cid_registro(), situacao=("Reconectando a voz" if dados.get("servico") == "voz"
                                             else "Reconectando a consulta" if dados.get("servico") == "ferramenta"
                                             else "Reconectando ao serviço de IA"))
                 else:
                     conversas.atualizar_turno_pendente(
-                        self._cid, situacao=("Fala interrompida" if dados.get("servico") == "voz"
+                        self._cid_registro(), situacao=("Fala interrompida" if dados.get("servico") == "voz"
                                             else "Consulta interrompida" if dados.get("servico") == "ferramenta"
                                             else "Conexão interrompida"))
             except Exception as e:  # noqa: BLE001
@@ -4652,6 +5290,17 @@ class JanelaEmily:
                     self._push("status", {"estado": "falando", "texto": "", "texto_prefixo": prefixo})
         elif fase == "fala" and dados.get("texto"):
             self._falas_processo.append(str(dados["texto"]))
+        elif fase == "descartar_rascunho":
+            # O texto que estava saindo era preâmbulo de ferramenta: a bolha
+            # ao vivo é desfeita e nada dele fica na resposta salva.
+            self._filtro_tags_stream.resetar()
+            trava = getattr(self, "_lock_stream_visual_voz", None)
+            if trava is not None:
+                with trava:
+                    self._stream_visual_voz = ""
+                    self._stream_visual_voz_indice = 0
+            self._push("progresso", {"fase": fase, "dados": {}})
+            return
         elif fase == "delta" and dados.get("texto"):
             # O TTS continua na fila de frases completas. Em canal de voz o JS
             # guarda estes deltas como fonte fiel (markdown/quebras), mas só
@@ -4899,7 +5548,8 @@ class JanelaEmily:
             _log(f"callback {getattr(fn, '__name__', fn)} falhou: {type(e).__name__}: {e}")
 
     def _registrar_na_conversa(self, papel: str, texto: str,
-                              fontes: list = None, requisicao_id: str = "", anexos: list = None) -> None:
+                              fontes: list = None, requisicao_id: str = "", anexos: list = None,
+                              durante_tarefa: bool = False) -> None:
         if getattr(self, "sem_registro_remoto", False):
             return   # turno remoto: a conversa é do dispositivo que digitou
         try:
@@ -4916,64 +5566,81 @@ class JanelaEmily:
             return
         try:
             import conversas
-            if not self._cid:
-                self._cid = conversas.criar(texto if papel == "user" else "")
+            # Durante uma tarefa, a resposta vai para o chat DELA, mesmo que o
+            # Vitor esteja olhando outro chat agora.
+            alvo = self._turno_ao_vivo_cid()
+            if not alvo:
+                if not self._cid:
+                    self._cid = conversas.criar(texto if papel == "user" else "")
+                alvo = self._cid
+            extra = {"durante_tarefa": True} if durante_tarefa and papel == "user" else {}
             indice = conversas.acrescentar(
-                self._cid, papel, texto, fontes=fontes,
-                requisicao_id=requisicao_id, anexos=anexos)
+                alvo, papel, texto, fontes=fontes,
+                requisicao_id=requisicao_id, anexos=anexos, **extra)
             if papel == "emily" and indice is not None:
-                self._push("mensagem_persistida", {"cid": self._cid, "indice": indice})
+                self._push("mensagem_persistida", {"cid": alvo, "indice": indice})
         except Exception as e:  # noqa: BLE001
             _log(f"registrar na conversa: {e}")
 
     def _titular(self, cid: str, primeira: str) -> None:
         """
-        Título de verdade pra conversa nova, feito por LLM.
+        Título curto de verdade pra conversa nova, feito por LLM.
 
-        Roda em thread, na rota mais barata que existe e com orçamento de
-        token minúsculo: é enfeite, não pode custar latência de resposta nem
-        atrapalhar se falhar. Se falhar, o corte antigo continua valendo.
+        Roda em thread, na rota mais barata e com orçamento de token minúsculo:
+        é enfeite, não pode custar latência de resposta. Se o modelo falhar duas
+        vezes, entra um título curto das primeiras palavras (nunca a frase inteira).
         """
-        titulo_llm = None
         try:
             import conversas
             atual = next((c for c in conversas.listar() if c.get("id") == cid), None)
             if not atual:
                 _log(f"_titular: conversa {cid} nao encontrada em listar()")
                 return
-            esperado = conversas.titulo_de(primeira)
-            if atual.get("titulo") != esperado:
+            mensagens = conversas.abrir(cid)
+            primeira_salva = next((m.get("texto", "") for m in mensagens
+                                   if m.get("papel") == "user"), "")
+            # O título automático pode ter nascido de um texto diferente do que chegou
+            # aqui (anexos ganham "[Anexos: ...]"); qualquer um deles ainda é automático.
+            automaticos = {conversas.titulo_de(primeira), conversas.titulo_de(primeira_salva),
+                           _titulo_curto(primeira_salva or primeira, palavras=5), "Conversa nova"}
+            esperado = atual.get("titulo")
+            if esperado not in automaticos:
                 return  # renomeada manualmente ou sincronizada enquanto aguardava
-
-            import modelo
-            _log("_titular: chamando LLM...")
-            bruto = modelo.chamar_llm_simples(
-                "Resuma o assunto desta mensagem em no máximo 4 palavras, em "
-                "português, sem ponto final, sem aspas e sem explicar nada:\n\n"
-                f"{primeira[:400]}",
-                max_tokens=24,
-                rota=modelo.ROTA_TITULO,
-            )
-            _log(f"_titular: LLM respondeu {repr(bruto)}")
-            titulo_llm = " ".join((bruto or "").split()).strip(' ."\'').strip()
-            if not titulo_llm or len(titulo_llm) > 48 or _titulo_e_id_modelo(titulo_llm):
-                _log(f"_titular: titulo invalido, pulando")
-                titulo_llm = None
         except Exception as e:  # noqa: BLE001
             _log(f"_titular: {e}")
-            titulo_llm = None
+            return
 
-        if titulo_llm:
+        titulo = None
+        import modelo
+        for tentativa in range(2):
+            try:
+                bruto = modelo.chamar_llm_simples(
+                    "Dê um título curto para esta conversa, como um nome de chat: de 2 a 4 "
+                    "palavras, em português, com a primeira letra maiúscula, sem ponto final, "
+                    "sem aspas, sem emojis e sem explicar nada. Se a mensagem só traz "
+                    "anexos, use o assunto dos anexos. Responda só o título.\n\n"
+                    f"{(primeira or primeira_salva)[:500]}",
+                    max_tokens=24,
+                    rota=modelo.ROTA_TITULO,
+                )
+                titulo = _titulo_curto(bruto)
+                if titulo and not _titulo_e_id_modelo(titulo):
+                    break
+                titulo = None
+            except Exception as e:  # noqa: BLE001
+                _log(f"_titular: tentativa {tentativa + 1} falhou: {e}")
+        if not titulo:
+            titulo = _titulo_curto(primeira_salva or primeira, palavras=5) or None
+            _log(f"_titular: modelo sem título válido; usando {titulo!r}")
+
+        if titulo and titulo != esperado:
             try:
                 import conversas
-                conversas.renomear_se_titulo(cid, esperado, titulo_llm)
+                conversas.renomear_se_titulo(cid, esperado, titulo)
             except Exception as e:  # noqa: BLE001
                 _log(f"_titular: erro ao renomear: {e}")
 
-        # NOTIFICA a interface pra repintar a sidebar, mesmo que o LLM tenha
-        # falhado — o título do conversas.acrescentar (corte mecânico) já está
-        # salvo e precisa aparecer. Sem este push, a sidebar mantém o título
-        # antigo até o próximo recarregarConversas().
+        # NOTIFICA a interface pra repintar a sidebar com o título novo.
         try:
             self._push("conversas", {})
         except Exception as e:  # noqa: BLE001
@@ -5048,6 +5715,56 @@ class JanelaEmily:
             dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cor), ctypes.sizeof(cor))
         except Exception as e:  # noqa: BLE001
             _log(f"não escureci a barra de título (segue clara): {e}")
+
+    def _iniciar_controle_sandbox(self) -> None:
+        """Canal de controle da caixa de areia (emily_sandbox.py).
+
+        Só existe com EMILY_SANDBOX=1 e token: o agente da caixa manda
+        JavaScript para esta janela por 127.0.0.1. Na Emily normal do Vitor
+        nada disso sobe.
+        """
+        token = os.getenv("EMILY_SANDBOX_TOKEN", "")
+        destino = os.getenv("EMILY_SANDBOX_CONTROLE", "")
+        if os.getenv("EMILY_SANDBOX") != "1" or not token or not destino:
+            return
+        import hmac
+        janela = self
+
+        class _Controle(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                codigo, dados = 200, {}
+                if not hmac.compare_digest(self.headers.get("X-Token", ""), token):
+                    codigo, dados = 403, {"ok": False, "erro": "token inválido"}
+                else:
+                    try:
+                        corpo = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                        if self.path.strip("/") != "js":
+                            codigo, dados = 404, {"ok": False, "erro": "rota desconhecida"}
+                        else:
+                            dados = {"ok": True, "valor": janela._avaliar_js(str(corpo.get("script", "")))}
+                    except Exception as e:  # noqa: BLE001
+                        dados = {"ok": False, "erro": f"{type(e).__name__}: {e}"}
+                saida = json.dumps(dados, ensure_ascii=False, default=str).encode()
+                self.send_response(codigo)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(saida)))
+                self.end_headers()
+                self.wfile.write(saida)
+
+        try:
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Controle)
+            srv.daemon_threads = True
+            threading.Thread(target=srv.serve_forever, name="sandbox-controle", daemon=True).start()
+            tmp = destino + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"porta": srv.server_address[1]}, f)
+            os.replace(tmp, destino)
+            _log(f"controle da caixa de areia em 127.0.0.1:{srv.server_address[1]}")
+        except Exception as e:  # noqa: BLE001
+            _log(f"controle da caixa de areia não subiu: {e}")
 
     def iniciar(self) -> None:
         """
@@ -5152,8 +5869,43 @@ class JanelaEmily:
                     self.send_error(404, str(e))
                     return True
 
+            def _quadro_navegador(self) -> bool:
+                partes = urlsplit(self.path)
+                import navegador_interno
+                if partes.path != navegador_interno.ROTA_QUADRO:
+                    return False
+                consulta = dict(p.split("=", 1) for p in partes.query.split("&") if "=" in p)
+                import hmac as _hmac
+                if not _hmac.compare_digest(unquote(consulta.get("t", "")),
+                                            navegador_interno.TOKEN_FLUXO):
+                    self.send_error(403)
+                    return True
+                try:
+                    desde = int(consulta.get("desde", "0"))
+                except ValueError:
+                    desde = 0
+                quadro = navegador_interno.quadro_desde(desde, espera=1.0)
+                if not quadro:
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return True
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(quadro["jpeg"])))
+                self.send_header("X-Quadro", str(quadro["seq"]))
+                self.send_header("Access-Control-Expose-Headers", "X-Quadro")
+                self.end_headers()
+                try:
+                    self.wfile.write(quadro["jpeg"])
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return True
+
             def do_GET(self):
                 import music_offline
+                if self._quadro_navegador():
+                    return
                 if not music_offline.servir(self, False) and not self._cloud_media(False):
                     super().do_GET()
 
@@ -5236,6 +5988,7 @@ class JanelaEmily:
                 _log(f"agente_ui: não publiquei estado inicial ({e})")
             self._drenar_fila()
             _log("interface web de pé")
+            self._iniciar_controle_sandbox()
             # O sprite sobe depois da janela: o clique direito nele precisa
             # de uma janela pra mostrar/esconder.
             self._visivel = True

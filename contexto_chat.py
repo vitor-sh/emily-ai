@@ -141,18 +141,27 @@ def _boundaries(messages):
     if pending:raise ContextoCheio('Há uma ferramenta sem resultado; aguarde sua conclusão antes de compactar.')
     return result
 
+# Checkpoint de passagem de tarefa, como o compact/prompt.md do Codex: o
+# resumo é escrito para OUTRO modelo continuar o trabalho, não para o Vitor ler.
+HANDOFF_PROMPT = (
+    "Isto é um CHECKPOINT DE CONTEXTO: o resumo será lido por outro modelo que vai "
+    "continuar exatamente de onde parou. Priorize o progresso atual e as decisões "
+    "tomadas; restrições e preferências do Vitor; o que falta (próximos passos "
+    "claros); e os dados exatos necessários para continuar (caminhos, IDs, "
+    "sessao_id de processos, comandos, números).")
+
+
 def _summarize(messages,model):
+    """Uma passada só. A segunda leitura de revisão dobrava o custo e o tempo
+    da compactação (2 chamadas de até 10k tokens por trecho); o original fica
+    arquivado e recuperável com contexto_recuperar, que é a garantia real."""
     import llm
     cfg=llm.rota('conversa')
     from limites_modelos import provedor
     provider=provedor(model) or cfg.provedor
-    summary=llm.chamar([{'role':'system','content':SUMMARY_PROMPT},
+    return llm.chamar([{'role':'system','content':SUMMARY_PROMPT+'\n'+HANDOFF_PROMPT},
         {'role':'user','content':json.dumps(messages,ensure_ascii=False)}],rota_nome='conversa',
         modelo=model,provedor=provider,max_tokens=10000,raciocinio='medio')
-    # Segunda leitura do original: corrige omissões/contradições, sem revisar conversa comum.
-    return llm.chamar([{'role':'system','content':SUMMARY_PROMPT+'\nRevise o rascunho contra TODO o original. Corrija qualquer omissão ou alteração de sentido; devolva o JSON completo corrigido.'},
-        {'role':'user','content':json.dumps({'original':messages,'rascunho':summary},ensure_ascii=False)}],
-        rota_nome='conversa',modelo=model,provedor=provider,max_tokens=10000,raciocinio='medio')
 
 def prepare(messages,tools,model,output=10000,key='normal',progress=None,summarize=None):
     """Transação: arquiva primeiro; substitui somente após validar todos os resumos."""

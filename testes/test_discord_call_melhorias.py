@@ -312,8 +312,9 @@ def test_catalogo_publico_da_call_tem_pesquisa_sem_expor_pc(monkeypatch):
         nome_canal="call", nivel="nenhum", eh_dono=False,
         parece_acao=False, falada_na_call=True)
 
-    assert chamadas["grupos"] == ["discord"]
-    assert chamadas["nomes"] == ["pesquisar_internet", "hora_atual"]
+    # A barreira agora é a mesa do Discord: pesquisa e hora na mesa, nada do PC.
+    assert "pesquisar_internet" in chamadas["nomes"] and "hora_atual" in chamadas["nomes"]
+    assert not {"executar_terminal", "ver_tela", "abrir_pasta"} & set(chamadas["nomes"])
     assert resultado.texto.startswith("[confident]")
 
 

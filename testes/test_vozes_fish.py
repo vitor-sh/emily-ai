@@ -31,7 +31,8 @@ def test_sem_escolha_vale_a_voz_do_ambiente(prefs):
 
 @pytest.mark.parametrize("chave,voz_id", [("emily", PADRAO),
                                           ("voz1", "24522123b5804bf691a8450d9187f03e"),
-                                          ("voz2", "ba6bc3c80bc3400895f77f8f18b21a2c")])
+                                          ("voz2", "ba6bc3c80bc3400895f77f8f18b21a2c"),
+                                          ("voz21", "81977aee2ed341e896cc5d4a0e3409ac")])
 def test_escolha_vale_na_proxima_fala(prefs, chave, voz_id):
     assert vozes_fish.definir(chave) is True
     assert vozes_fish.id_atual("qualquer") == voz_id

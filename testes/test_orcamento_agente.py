@@ -42,3 +42,14 @@ def test_apenas_status_estruturado_confirma_espera():
     assert not trabalho_ativo('programacao_status', 'O teste está executando')
     assert not trabalho_ativo('programacao_status', json.dumps(dict(data, estado='falhou')))
     assert not trabalho_ativo('programacao_status', json.dumps(dict(data, ok=False)))
+
+
+def test_status_da_sessao_com_trabalho_ativo_conta_como_espera():
+    sessao = dict(ok=True, estado='preparando', trabalhos=[
+        dict(id='a', estado='concluido'), dict(id='b', estado='executando')])
+    assert trabalho_ativo('programacao_status', json.dumps(sessao))
+    parado = dict(sessao, trabalhos=[dict(id='a', estado='concluido')])
+    assert not trabalho_ativo('programacao_status', json.dumps(parado))
+    publicando = dict(ok=True, publicacao=dict(estado='publicando'))
+    assert trabalho_ativo('programacao_status', json.dumps(publicando))
+    assert not trabalho_ativo('programacao_status', json.dumps(dict(ok=True, trabalhos='x')))

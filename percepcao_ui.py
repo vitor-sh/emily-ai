@@ -1,0 +1,422 @@
+"""Percepção estruturada da tela para o agente visual.
+
+Em vez de o modelo chutar uma célula da grade, a Emily descobre os elementos
+reais da janela e numera cada um no print (set-of-marks), como no Agent S3 e
+no OmniParser:
+
+1. Árvore de acessibilidade (AT-SPI, ``pyatspi``): nome, papel e posição exata
+   de botões, campos, abas, itens de lista e menus da janela ativa e do painel.
+2. OCR (``tesseract``), só quando a acessibilidade entrega pouca coisa, como em
+   jogos, apps Electron e páginas sem rótulo.
+3. A grade 10x10 continua desenhada por baixo como último recurso.
+
+Tudo aqui é opcional e falha em silêncio: sem pyatspi, sem tesseract ou sem
+Pillow, o agente funciona exatamente como antes, só com a grade.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unicodedata
+from dataclasses import asdict, dataclass, field
+from io import BytesIO
+from typing import Any, Optional
+
+MAX_ELEMENTOS = max(10, int(os.getenv("EMILY_AGENTE_UI_MAX_ELEMENTOS", "70")))
+MAX_NOS_ATSPI = 3000
+TEMPO_MAX_ATSPI = 1.5
+MIN_ELEMENTOS_SEM_OCR = 4
+
+
+@dataclass
+class ElementoUI:
+    numero: int
+    papel: str
+    nome: str
+    x: int  # coordenadas lógicas da área de trabalho (as mesmas do backend)
+    y: int
+    largura: int
+    altura: int
+    fonte: str = "acessibilidade"  # acessibilidade | ocr
+    # Posição comprovada: Qt/KDE reportam coordenadas globais no Wayland. Em
+    # toolkits que só sabem a posição relativa à janela o clique ainda passa
+    # pela conferência visual.
+    posicao_confiavel: bool = True
+
+    @property
+    def centro(self) -> tuple[int, int]:
+        return self.x + self.largura // 2, self.y + self.altura // 2
+
+    def como_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def rotulo(self) -> str:
+        nome = self.nome.replace("\n", " ").strip()
+        if len(nome) > 60:
+            nome = nome[:57] + "..."
+        origem = " (texto lido)" if self.fonte == "ocr" else ""
+        return f"[{self.numero}] {self.papel} \"{nome}\"{origem}"
+
+
+@dataclass
+class ResultadoPercepcao:
+    imagem: Any
+    elementos: list[ElementoUI] = field(default_factory=list)
+    fontes: list[str] = field(default_factory=list)
+    duracao: float = 0.0
+
+    def por_numero(self, numero: Any) -> Optional[ElementoUI]:
+        try:
+            numero = int(numero)
+        except (TypeError, ValueError):
+            return None
+        return next((e for e in self.elementos if e.numero == numero), None)
+
+    def texto(self) -> str:
+        return "\n".join(e.rotulo() for e in self.elementos)
+
+
+def normalizar(texto: Any) -> str:
+    texto = unicodedata.normalize("NFKD", str(texto or "").lower())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", texto).strip()
+
+
+def localizar_por_nome(elementos: list[ElementoUI], alvo: Any) -> Optional[ElementoUI]:
+    """Grounding local e sem modelo: nome igual ao alvo, e só se for único.
+
+    Um "Salvar" ambíguo (dois botões com o mesmo nome) devolve None e deixa a
+    decisão para o localizador visual.
+    """
+    chave = normalizar(alvo)
+    if not chave:
+        return None
+    # "botão Salvar" e "o campo de busca" também devem bater pelo nome.
+    for prefixo in ("o ", "a ", "botao ", "aba ", "item ", "campo ", "menu ", "link ", "icone "):
+        if chave.startswith(prefixo) and len(chave) > len(prefixo) + 1:
+            chave_sem = chave[len(prefixo):]
+            break
+    else:
+        chave_sem = chave
+    iguais = [e for e in elementos if normalizar(e.nome) in {chave, chave_sem}]
+    if len(iguais) == 1:
+        return iguais[0]
+    return None
+
+
+# ── AT-SPI ───────────────────────────────────────────────────────────
+
+_PAPEIS = {
+    "push button": "botão", "button": "botão", "toggle button": "botão alternável",
+    "check box": "caixa de seleção", "radio button": "opção", "menu item": "item de menu",
+    "menu": "menu", "check menu item": "item de menu", "radio menu item": "item de menu",
+    "link": "link", "entry": "campo", "text": "campo de texto", "password text": "campo de senha",
+    "page tab": "aba", "list item": "item", "combo box": "lista suspensa",
+    "table cell": "célula", "tree item": "item", "slider": "controle deslizante",
+    "spin button": "campo numérico", "icon": "ícone", "tool bar": "",
+}
+_PAPEIS_COM_TEXTO_OPCIONAL = {"campo", "campo de texto", "campo de senha", "lista suspensa"}
+
+
+def _ligar_barramento_acessibilidade() -> None:
+    """Liga o AT-SPI da sessão, como faz um leitor de tela. Idempotente."""
+    if not shutil.which("busctl"):
+        return
+    try:
+        subprocess.run(
+            ["busctl", "--user", "set-property", "org.a11y.Bus", "/org/a11y/bus",
+             "org.a11y.Status", "IsEnabled", "b", "true"],
+            capture_output=True, timeout=3, check=False,
+        )
+    except Exception:  # noqa: BLE001 - sem D-Bus: segue sem acessibilidade
+        pass
+
+
+class LeitorAcessibilidade:
+    """Lê os elementos visíveis da janela ativa e do painel do Plasma."""
+
+    def __init__(self) -> None:
+        self._pyatspi = None
+        self._preparado = False
+
+    def disponivel(self) -> bool:
+        if not self._preparado:
+            self._preparado = True
+            if os.name == "nt" or os.getenv("EMILY_AGENTE_UI_ACESSIBILIDADE", "1") == "0":
+                return False
+            try:
+                import pyatspi  # type: ignore
+                self._pyatspi = pyatspi
+                _ligar_barramento_acessibilidade()
+            except Exception:  # noqa: BLE001
+                self._pyatspi = None
+        return self._pyatspi is not None
+
+    def ler(self, geometria: dict[str, int]) -> list[dict[str, Any]]:
+        if not self.disponivel():
+            return []
+        atspi = self._pyatspi
+        limite_tempo = time.monotonic() + TEMPO_MAX_ATSPI
+        contador = [0]
+        achados: list[dict[str, Any]] = []
+        try:
+            area_trabalho = atspi.Registry.getDesktop(0)
+        except Exception:  # noqa: BLE001
+            return []
+
+        def percorrer(no, profundidade: int, confiavel: bool) -> None:
+            if profundidade > 45 or contador[0] >= MAX_NOS_ATSPI or time.monotonic() > limite_tempo:
+                return
+            contador[0] += 1
+            try:
+                estado = no.getState()
+                if profundidade > 1 and not (estado.contains(atspi.STATE_SHOWING)
+                                             and estado.contains(atspi.STATE_VISIBLE)):
+                    return
+                papel = _PAPEIS.get(no.getRoleName())
+                if papel:
+                    caixa = no.queryComponent().getExtents(atspi.DESKTOP_COORDS)
+                    nome = str(no.name or "").strip()
+                    if not nome and papel in _PAPEIS_COM_TEXTO_OPCIONAL:
+                        nome = str(getattr(no, "description", "") or "").strip() or "(vazio)"
+                    if nome and caixa.width > 2 and caixa.height > 2:
+                        achados.append({
+                            "papel": papel, "nome": nome, "x": int(caixa.x), "y": int(caixa.y),
+                            "largura": int(caixa.width), "altura": int(caixa.height),
+                            "posicao_confiavel": confiavel,
+                            "habilitado": estado.contains(atspi.STATE_SENSITIVE),
+                        })
+                for indice in range(min(no.childCount, 400)):
+                    filho = no.getChildAtIndex(indice)
+                    if filho is not None:
+                        percorrer(filho, profundidade + 1, confiavel)
+            except Exception:  # noqa: BLE001 - nó sumiu no meio da leitura
+                return
+
+        for indice in range(area_trabalho.childCount):
+            try:
+                app = area_trabalho.getChildAtIndex(indice)
+                if app is None or not app.childCount:
+                    continue
+                nome_app = str(app.name or "").lower()
+                kit = str(getattr(app, "toolkitName", "") or "").lower()
+                if nome_app == "plasmashell":
+                    # Painel, lançador e bandeja: sempre por cima das janelas.
+                    percorrer(app, 0, True)
+                    continue
+                for j in range(app.childCount):
+                    janela = app.getChildAtIndex(j)
+                    if janela is None or not janela.getState().contains(atspi.STATE_ACTIVE):
+                        continue
+                    # Só a janela ATIVA: janelas atrás dela também respondem ao
+                    # AT-SPI e marcá-las faria o agente clicar no que não se vê.
+                    caixa = janela.queryComponent().getExtents(atspi.DESKTOP_COORDS)
+                    relativa = janela.queryComponent().getExtents(atspi.WINDOW_COORDS)
+                    confiavel = "qt" in kit or (caixa.x, caixa.y) != (relativa.x, relativa.y) \
+                        or (caixa.x, caixa.y) == (int(geometria.get("left", 0)), int(geometria.get("top", 0)))
+                    percorrer(janela, 0, bool(confiavel))
+            except Exception:  # noqa: BLE001
+                continue
+        return achados
+
+
+# ── OCR ──────────────────────────────────────────────────────────────
+
+_ROTULO_GRADE = re.compile(r"^[A-J][0-9]$")
+
+
+def ler_texto_ocr(png: bytes, escala_x: float, escala_y: float,
+                  esquerda: int, topo: int) -> list[dict[str, Any]]:
+    """Linhas de texto via tesseract (se instalado), em coordenadas da área de trabalho."""
+    binario = shutil.which("tesseract")
+    if not binario or os.getenv("EMILY_AGENTE_UI_OCR", "1") == "0":
+        return []
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as arquivo:
+        arquivo.write(png)
+        caminho = arquivo.name
+    try:
+        saida = subprocess.run(
+            [binario, caminho, "stdout", "-l", os.getenv("EMILY_AGENTE_UI_OCR_IDIOMAS", "por+eng"), "tsv"],
+            capture_output=True, text=True, timeout=8, check=False,
+        ).stdout
+    except Exception:  # noqa: BLE001
+        return []
+    finally:
+        try:
+            os.unlink(caminho)
+        except OSError:
+            pass
+    return agrupar_linhas_ocr(saida, escala_x, escala_y, esquerda, topo)
+
+
+def agrupar_linhas_ocr(tsv: str, escala_x: float, escala_y: float,
+                       esquerda: int, topo: int) -> list[dict[str, Any]]:
+    linhas: dict[tuple, list[tuple[str, int, int, int, int]]] = {}
+    for linha in (tsv or "").splitlines()[1:]:
+        partes = linha.split("\t")
+        if len(partes) < 12:
+            continue
+        try:
+            confianca = float(partes[10])
+            x, y, w, h = (int(v) for v in partes[6:10])
+        except ValueError:
+            continue
+        palavra = partes[11].strip()
+        if confianca < 60 or not palavra or _ROTULO_GRADE.match(palavra):
+            continue
+        linhas.setdefault(tuple(partes[1:5]), []).append((palavra, x, y, w, h))
+    resultado = []
+    for palavras in linhas.values():
+        x0 = min(p[1] for p in palavras)
+        y0 = min(p[2] for p in palavras)
+        x1 = max(p[1] + p[3] for p in palavras)
+        y1 = max(p[2] + p[4] for p in palavras)
+        texto = " ".join(p[0] for p in palavras)
+        if len(normalizar(texto)) < 2:
+            continue
+        resultado.append({
+            "papel": "texto", "nome": texto,
+            "x": esquerda + int(x0 * escala_x), "y": topo + int(y0 * escala_y),
+            "largura": max(3, int((x1 - x0) * escala_x)), "altura": max(3, int((y1 - y0) * escala_y)),
+            "fonte": "ocr", "posicao_confiavel": False,
+        })
+    return resultado
+
+
+# ── marcas numeradas ─────────────────────────────────────────────────
+
+def _filtrar(brutos: list[dict[str, Any]], geometria: dict[str, int]) -> list[dict[str, Any]]:
+    esquerda, topo = int(geometria.get("left", 0)), int(geometria.get("top", 0))
+    direita, base = esquerda + int(geometria["width"]), topo + int(geometria["height"])
+    vistos: set[tuple[int, int, int, int]] = set()
+    filtrados = []
+    for item in brutos:
+        if item.get("habilitado") is False:
+            continue
+        cx, cy = item["x"] + item["largura"] // 2, item["y"] + item["altura"] // 2
+        if not (esquerda <= cx < direita and topo <= cy < base):
+            continue
+        # Elementos gigantes (a área inteira de uma lista) não ajudam a apontar.
+        if item["largura"] * item["altura"] > 0.35 * geometria["width"] * geometria["height"]:
+            continue
+        chave = (item["x"] // 4, item["y"] // 4, item["largura"] // 4, item["altura"] // 4)
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        filtrados.append(item)
+    # Ordem de leitura: de cima pra baixo, da esquerda pra direita.
+    filtrados.sort(key=lambda e: (e["y"] // 12, e["x"]))
+    return filtrados[:MAX_ELEMENTOS]
+
+
+def desenhar_marcas(imagem_b64: str, elementos: list[ElementoUI],
+                    geometria: dict[str, int]) -> str:
+    """Caixa fina e etiqueta numerada em cada elemento, sobre a captura com grade."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    figura = Image.open(BytesIO(base64.b64decode(imagem_b64))).convert("RGB")
+    desenho = ImageDraw.Draw(figura, "RGBA")
+    escala_x = figura.width / max(1, int(geometria["width"]))
+    escala_y = figura.height / max(1, int(geometria["height"]))
+    try:
+        fonte = ImageFont.load_default(size=12)
+    except TypeError:  # Pillow antigo
+        fonte = ImageFont.load_default()
+    for elemento in elementos:
+        x0 = (elemento.x - int(geometria.get("left", 0))) * escala_x
+        y0 = (elemento.y - int(geometria.get("top", 0))) * escala_y
+        x1, y1 = x0 + elemento.largura * escala_x, y0 + elemento.altura * escala_y
+        cor = (0, 200, 255, 255) if elemento.fonte == "acessibilidade" else (255, 170, 0, 255)
+        desenho.rectangle((x0, y0, x1, y1), outline=cor, width=1)
+        rotulo = str(elemento.numero)
+        caixa = desenho.textbbox((0, 0), rotulo, font=fonte)
+        largura, altura = caixa[2] - caixa[0] + 4, caixa[3] - caixa[1] + 3
+        # Etiqueta no canto superior esquerdo, por fora quando há espaço, para
+        # não esconder o texto do próprio elemento.
+        ex, ey = max(0, x0), y0 - altura if y0 - altura >= 0 else y0
+        desenho.rectangle((ex, ey, ex + largura, ey + altura), fill=(0, 0, 0, 215))
+        desenho.text((ex + 2, ey + 1), rotulo, fill=cor, font=fonte)
+    saida = BytesIO()
+    figura.save(saida, format="PNG", compress_level=6)
+    return base64.b64encode(saida.getvalue()).decode("ascii")
+
+
+def miniatura_passo(imagem_b64: Any, geometria: dict[str, int],
+                    alvo: Optional[tuple[int, int, int, int]] = None,
+                    largura_max: int = 360) -> str:
+    """JPEG pequeno do passo para o painel, com o alvo destacado. Vazio se falhar."""
+    try:
+        from PIL import Image, ImageDraw
+
+        figura = Image.open(BytesIO(base64.b64decode(str(imagem_b64)))).convert("RGB")
+        if alvo:
+            desenho = ImageDraw.Draw(figura)
+            ex = figura.width / max(1, int(geometria["width"]))
+            ey = figura.height / max(1, int(geometria["height"]))
+            x, y, w, h = alvo
+            x0 = (x - int(geometria.get("left", 0))) * ex
+            y0 = (y - int(geometria.get("top", 0))) * ey
+            raio = max(6, int(10 * figura.width / largura_max))
+            x1, y1 = x0 + max(w * ex, 1), y0 + max(h * ey, 1)
+            if w <= 1 and h <= 1:
+                x0, y0, x1, y1 = x0 - raio, y0 - raio, x0 + raio, y0 + raio
+            for borda, cor in ((7, (0, 0, 0)), (4, (255, 0, 255))):
+                desenho.rectangle((x0 - 3, y0 - 3, x1 + 3, y1 + 3), outline=cor, width=borda)
+        figura.thumbnail((largura_max, largura_max), Image.Resampling.LANCZOS)
+        saida = BytesIO()
+        figura.save(saida, format="JPEG", quality=70)
+        return base64.b64encode(saida.getvalue()).decode("ascii")
+    except Exception:  # noqa: BLE001 - captura falsa de teste ou formato inesperado
+        return ""
+
+
+class PercepcaoUI:
+    """Junta acessibilidade, OCR e marcas numeradas em uma captura."""
+
+    def __init__(self, leitor: Optional[LeitorAcessibilidade] = None, usar_ocr: bool = True) -> None:
+        self.leitor = leitor or LeitorAcessibilidade()
+        self.usar_ocr = usar_ocr
+
+    def perceber(self, imagem_b64: Any, geometria: dict[str, int]) -> ResultadoPercepcao:
+        inicio = time.monotonic()
+        if not isinstance(imagem_b64, str) or not geometria.get("width"):
+            return ResultadoPercepcao(imagem_b64)
+        fontes = []
+        brutos = self.leitor.ler(geometria)
+        if brutos:
+            fontes.append("acessibilidade")
+        dentro = _filtrar(brutos, geometria)
+        if self.usar_ocr and len([e for e in dentro if e.get("papel") != "item"]) < MIN_ELEMENTOS_SEM_OCR:
+            try:
+                png = base64.b64decode(imagem_b64)
+                from PIL import Image
+                figura = Image.open(BytesIO(png))
+                ocr = ler_texto_ocr(
+                    png, int(geometria["width"]) / figura.width, int(geometria["height"]) / figura.height,
+                    int(geometria.get("left", 0)), int(geometria.get("top", 0)),
+                )
+            except Exception:  # noqa: BLE001
+                ocr = []
+            if ocr:
+                fontes.append("ocr")
+                dentro = _filtrar(brutos + ocr, geometria)
+        elementos = [
+            ElementoUI(numero=i, papel=e["papel"], nome=e["nome"], x=e["x"], y=e["y"],
+                       largura=e["largura"], altura=e["altura"], fonte=e.get("fonte", "acessibilidade"),
+                       posicao_confiavel=bool(e.get("posicao_confiavel", True)))
+            for i, e in enumerate(dentro, start=1)
+        ]
+        imagem = imagem_b64
+        if elementos:
+            try:
+                imagem = desenhar_marcas(imagem_b64, elementos, geometria)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[AGENTE_UI] não consegui desenhar as marcas: {exc}")
+                elementos = []
+        return ResultadoPercepcao(imagem, elementos, fontes, time.monotonic() - inicio)

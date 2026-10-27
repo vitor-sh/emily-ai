@@ -8,11 +8,19 @@ def trabalho_ativo(nome, texto):
     # uma prévia aberta ou uma promessa do modelo não renovam o orçamento.
     if nome not in {'programacao_status', 'pc_programacao_status'}:
         return False
+    ativos = {'iniciando', 'executando', 'publicando'}
     try:
         dados = json.loads(texto)
-        dados = dados.get('publicacao') or dados
-        return (dados.get('ok') is True and bool(dados.get('trabalho'))
-                and dados.get('estado') in {'iniciando', 'executando'})
+        if dados.get('ok') is not True:
+            return False
+        pub = dados.get('publicacao')
+        if isinstance(pub, dict) and pub.get('estado') in ativos:
+            return True
+        if bool(dados.get('trabalho')) and dados.get('estado') in ativos:
+            return True
+        # Status da sessão inteira: processo ativo aparece na lista de trabalhos.
+        return any(isinstance(t, dict) and t.get('estado') in ativos
+                   for t in dados.get('trabalhos') or [])
     except (ValueError, TypeError, AttributeError):
         return False
 

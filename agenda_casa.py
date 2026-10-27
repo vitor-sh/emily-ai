@@ -255,7 +255,7 @@ def _validar_chamada(ferramenta: str, args: dict) -> dict:
     if not isinstance(args, dict) or not isinstance(args.get("acao"), str):
         raise AgendaErro("Faltou a ação a agendar (ligar, desligar, cor...).")
     permitidos = ({"acao", "cor", "brilho", "temperatura", "alvo"} if ferramenta == "controlar_luz"
-                  else {"acao", "aparelho", "aguardar_pc"})
+                  else {"acao", "aparelho", "aguardar_pc", "aprovado"})
     limpo = {k: v for k, v in args.items() if k in permitidos and v not in (None, "")}
     acoes = casa.ACOES_LUZ if ferramenta == "controlar_luz" else ("ligar", "desligar")
     if limpo["acao"] not in acoes:

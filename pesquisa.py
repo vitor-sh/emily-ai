@@ -12,6 +12,7 @@ logadas, mas não participa do fallback automático de pesquisa informacional.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import html
@@ -297,6 +298,57 @@ def _limitar_query_brave(query: str) -> str:
     return " ".join(palavras)[:400].strip()
 
 
+# ── Gasto da Brave ─────────────────────────────────────────────
+# US$ 5 por 1.000 chamadas, com US$ 5 de crédito por mês (≈1.000 grátis).
+# O contador fica em disco por mês para avisar ANTES de sair do grátis, e o
+# teto por pesquisa impede uma pergunta só de queimar dezenas de chamadas.
+BRAVE_GRATIS_MES = int(os.getenv("EMILY_BRAVE_GRATIS_MES", "1000"))
+BRAVE_TETO_POR_PESQUISA = {"rápida": 2, "normal": 4, "profunda": 8}
+_uso_turno = threading.local()
+
+
+def _arquivo_uso_brave():
+    try:
+        import emily_paths
+        return emily_paths.arquivo_dados("uso_brave.json")
+    except Exception:  # noqa: BLE001
+        from pathlib import Path
+        return Path(__file__).resolve().parent / "uso_brave.json"
+
+
+def uso_brave() -> dict:
+    """{'mes': 'AAAA-MM', 'chamadas': n, 'gratis': N} do mês atual."""
+    mes = time.strftime("%Y-%m")
+    try:
+        dados = json.loads(_arquivo_uso_brave().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        dados = {}
+    if dados.get("mes") != mes:
+        dados = {"mes": mes, "chamadas": 0}
+    dados["gratis"] = BRAVE_GRATIS_MES
+    return dados
+
+
+def _contar_chamada_brave() -> None:
+    try:
+        dados = uso_brave()
+        dados["chamadas"] = int(dados.get("chamadas", 0)) + 1
+        caminho = _arquivo_uso_brave()
+        tmp = caminho.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dados), encoding="utf-8")
+        os.replace(tmp, caminho)
+        if dados["chamadas"] in (int(BRAVE_GRATIS_MES * 0.8), BRAVE_GRATIS_MES):
+            print(f"[PESQUISA] Brave: {dados['chamadas']}/{BRAVE_GRATIS_MES} chamadas grátis do mês usadas.")
+    except OSError:
+        pass
+
+
+def _brave_disponivel_no_turno() -> bool:
+    """Ainda cabe uma chamada da Brave nesta pesquisa?"""
+    teto = getattr(_uso_turno, "teto", None)
+    return teto is None or getattr(_uso_turno, "usadas", 0) < teto
+
+
 def _brave_get(url: str, *, params: dict, timeout: tuple[int, int]):
     """GET com ritmo global e retentativas curtas para 429/erros transitórios."""
     global _BRAVE_ULTIMA_CHAMADA
@@ -309,6 +361,10 @@ def _brave_get(url: str, *, params: dict, timeout: tuple[int, int]):
             ultima = requests.get(
                 url, headers=_cabecalhos_brave(), params=params, timeout=timeout)
             _BRAVE_ULTIMA_CHAMADA = time.monotonic()
+        # Toda resposta cobrada conta (inclusive retentativa); 429 não é cobrado.
+        if ultima.status_code != 429:
+            _contar_chamada_brave()
+            _uso_turno.usadas = getattr(_uso_turno, "usadas", 0) + 1
         if ultima.status_code not in {429, 500, 502, 503, 504}:
             return ultima
         if tentativa < 2:
@@ -379,7 +435,7 @@ def _juntar_trechos(valores: Any, limite: int = 6000) -> str:
 
 
 def _adicionar_fonte(fontes: dict[str, dict], *, url: str, titulo: str = "",
-                     conteudo: str = "", origem: str = "") -> None:
+                     conteudo: str = "", origem: str = "", data: str = "") -> None:
     canonica = _url_canonica(url)
     if not canonica:
         return
@@ -389,10 +445,13 @@ def _adicionar_fonte(fontes: dict[str, dict], *, url: str, titulo: str = "",
         "titulo": _texto_limpo(titulo) or _dominio(canonica) or "Sem título",
         "conteudo": _juntar_trechos(conteudo),
         "origens": [origem] if origem else [],
+        "data": data or "",
     }
     if atual is None:
         fontes[canonica] = novo
         return
+    if data and not atual.get("data"):
+        atual["data"] = data
     if len(novo["titulo"]) > len(atual.get("titulo", "")):
         atual["titulo"] = novo["titulo"]
     combinado = _juntar_trechos(
@@ -500,6 +559,7 @@ def _consultar_web_brave(query: str, offset: int,
             _adicionar_fonte(
                 fontes, url=item.get("url", ""), titulo=item.get("title", ""),
                 conteudo=trechos, origem=f"Brave Web Search (página {offset + 1})",
+                data=_data_brave(item),
             )
         mais = bool((dados.get("query") or {}).get("more_results_available"))
         return len(fontes) > antes, mais, ""
@@ -509,6 +569,34 @@ def _consultar_web_brave(query: str, offset: int,
         return False, False, f"Falha de rede no Web Search: {e}"
     except Exception as e:
         return False, False, f"Resposta inválida do Web Search: {e}"
+
+
+def _data_brave(item: dict) -> str:
+    """'AAAA-MM-DD' da página (page_age) ou o texto relativo ('9 hours ago')."""
+    bruto = str(item.get("page_age") or "")
+    if re.match(r"\d{4}-\d{2}-\d{2}", bruto):
+        return bruto[:10]
+    return str(item.get("age") or "").strip()[:40]
+
+
+def _consultar_noticias_brave(query: str, fontes: dict[str, dict],
+                              freshness: str = "pm") -> str:
+    """Brave News: 1 chamada. Só quando o grátis não trouxe notícia suficiente."""
+    try:
+        r = _brave_get("https://api.search.brave.com/res/v1/news/search", params={
+            "q": _limitar_query_brave(query), "country": "BR", "search_lang": "pt-br",
+            "count": 10, "freshness": freshness, "extra_snippets": "true", "spellcheck": "true",
+        }, timeout=(5, 15))
+        if not r.ok:
+            return f"Brave News retornou HTTP {r.status_code}."
+        for item in r.json().get("results", []):
+            veiculo = ((item.get("meta_url") or {}).get("hostname") or "").replace("www.", "")
+            _adicionar_fonte(fontes, url=item.get("url", ""), titulo=item.get("title", ""),
+                             conteudo=[item.get("description", ""), *(item.get("extra_snippets") or [])],
+                             origem=f"Brave News · {veiculo}".strip(" ·"), data=_data_brave(item))
+        return ""
+    except (requests.RequestException, ValueError) as e:
+        return f"Falha no Brave News: {e}"
 
 
 def _variantes_query(query: str) -> list[str]:
@@ -684,9 +772,15 @@ def _selecionar_fontes(fontes: dict[str, dict], perfil: dict,
                   or (oficial_openai and _dominio(f["url"]) in {
                       "developers.openai.com", "platform.openai.com", "openai.com"})]
     candidatas = relevantes or todas
-    escolhidas: list[dict] = []
-    dominios: set[str] = set()
+    # As garantidas entram primeiro (até metade do teto), mesmo que outra
+    # fonte do mesmo site já esteja na lista: três vídeos do YouTube são três
+    # evidências diferentes.
+    escolhidas: list[dict] = [f for f in fontes.values()
+                              if f.get("prioritaria") and f.get("conteudo")][:max(2, perfil["alvo"] // 2)]
+    dominios: set[str] = {_dominio(f["url"]) for f in escolhidas}
     for fonte in candidatas:
+        if fonte in escolhidas:
+            continue
         dominio = _dominio(fonte["url"])
         if dominio in dominios:
             continue
@@ -705,9 +799,12 @@ def _selecionar_fontes(fontes: dict[str, dict], perfil: dict,
 
 
 def _formatar_pesquisa_profunda(query: str, perfil: dict, fontes: dict[str, dict],
-                                consultas: list[str], avisos: list[str]) -> str:
+                                consultas: list[str], avisos: list[str], *,
+                                extras_texto: Optional[list[str]] = None,
+                                foco: str = "geral", brave_usadas: int = 0) -> str:
     selecionadas = _selecionar_fontes(fontes, perfil, query)
-    if not selecionadas:
+    extras_texto = [e for e in (extras_texto or []) if e]
+    if not selecionadas and not extras_texto:
         detalhe = "; ".join(dict.fromkeys(a for a in avisos if a))
         return (f"Não encontrei fontes úteis para '{query}'."
                 + (f" Detalhes: {detalhe}" if detalhe else ""))
@@ -720,15 +817,26 @@ def _formatar_pesquisa_profunda(query: str, perfil: dict, fontes: dict[str, dict
          f"{len({_dominio(f['url']) for f in selecionadas})} sites, "
          f"{total_chars} caracteres úteis coletados."),
         "Consultas executadas: " + " | ".join(consultas),
+        f"Foco: {foco} · tipos de fonte: " + ", ".join(sorted({
+            (o.split(" ·")[0].split(" (")[0]) for f in selecionadas
+            for o in (f.get("origens") or ["Brave"])})) + f" · chamadas pagas: {brave_usadas}",
         "",
         "Compare as fontes, destaque concordâncias e divergências e não trate "
         "um único site como confirmação. Para versões e lançamentos atuais, "
         "priorize fontes oficiais e confira se elas sustentam os nomes citados. "
+        "Use a data de cada fonte: informação mais nova vale mais para fatos que "
+        "mudam, e diga a data quando ela importar. Números de visualização do "
+        "YouTube e assuntos em alta mostram repercussão, não que algo é verdade. "
         "Se a evidência for parcial, diga isso e não complete com memória. "
         "Se já responde à pergunta, responda agora; outra pesquisa só faz "
         "sentido para uma lacuna específica.",
         "",
     ]
+    confirmados = _confirmacoes(selecionadas)
+    if confirmados:
+        linhas += ["VALORES CONFIRMADOS POR MAIS DE UM SITE:", *[f"- {c}" for c in confirmados], ""]
+    for bloco in extras_texto:
+        linhas += [bloco, ""]
     por_fonte = 1800 if perfil["nome"] == "profunda" else 1350
     for indice, fonte in enumerate(selecionadas, 1):
         limite_fonte = max(por_fonte, 3000) if (
@@ -740,6 +848,7 @@ def _formatar_pesquisa_profunda(query: str, perfil: dict, fontes: dict[str, dict
             f"Site: {_dominio(fonte['url'])}",
             f"URL: {fonte['url']}",
             f"Coleta: {', '.join(fonte.get('origens') or ['Brave'])}",
+            *([f"Data: {fonte['data']}"] if fonte.get("data") else []),
             fonte.get("conteudo", "")[:limite_fonte],
             "",
         ])
@@ -768,74 +877,201 @@ def extrair_fontes_do_resultado(resultado: str) -> list[dict[str, str]]:
     return fontes
 
 
+_MARCAS_TENDENCIA = ("em alta", "trend", "todo mundo falando", "viral", "bombando",
+                     "assunto do momento", "o que ta rolando", "o que está rolando",
+                     "mais buscad", "mais pesquisad", "hype")
+_MARCAS_YOUTUBE = ("youtube", "youtuber", "video ", "vídeo", "canal do", "canal de", "live ",
+                   "youtu.be", "shorts")
+
+
+def detectar_foco(query: str) -> str:
+    """geral | noticias | tendencias | youtube, a partir da consulta."""
+    t = " " + _texto_limpo(query).casefold() + " "
+    if any(m in t for m in _MARCAS_TENDENCIA):
+        return "tendencias"
+    if any(m in t for m in _MARCAS_YOUTUBE):
+        return "youtube"
+    # Notícia só com sinal explícito. "versão atual do Python" é fato que muda,
+    # mas é melhor servido pela busca web recente do que por manchetes.
+    if any(m in t for m in (" notícia", " noticia", " hoje ", " ontem ", " aconteceu",
+                            " últimas ", " ultimas ", " agora ")):
+        return "noticias"
+    return "geral"
+
+
+def _tarefas_gratis(query: str, perfil: dict, foco: str) -> dict:
+    """Fontes sem custo para esta pesquisa, escolhidas pelo foco e profundidade."""
+    import fontes_extras as fx
+    nome = perfil["nome"]
+    tarefas = {"wikipedia": lambda: fx.wikipedia(query, limite=1 if nome == "rápida" else 2)}
+    if foco in ("noticias", "tendencias") or nome == "profunda":
+        tarefas["noticias"] = lambda: fx.noticias_google(query, limite=8, dias=7 if foco == "noticias" else 0)
+    if foco == "tendencias":
+        tarefas["tendencias"] = lambda: fx.tendencias_google("BR", limite=20)
+        tarefas["mais_vistas"] = lambda: fx.wikipedia_mais_vistas("pt", limite=12)
+    if foco == "youtube":
+        url = re.search(r"https?://(?:www\.|m\.)?(?:youtube\.com/\S+|youtu\.be/\S+)", query)
+        tarefas["youtube"] = ((lambda: fx.youtube_video(url.group(0))) if url
+                              else (lambda: fx.youtube_buscar(_extrair_query(query), limite=5)))
+    elif nome == "profunda":
+        tarefas["youtube"] = lambda: fx.youtube_buscar(_extrair_query(query), limite=3)
+    if nome == "profunda":
+        tarefas["hacker_news"] = lambda: fx.hacker_news(query, limite=3)
+    return tarefas
+
+
+def _confirmacoes(selecionadas: list[dict]) -> list[str]:
+    """
+    Valores (preços, placares, percentuais, datas, números grandes) que aparecem
+    em DUAS ou mais fontes de sites diferentes. É o sinal mais barato de
+    confirmação independente; um valor que só um site diz fica marcado como tal.
+    """
+    padrao = re.compile(
+        r"(?:R\$|US\$|\$|€)\s?\d[\d.,]*(?:\s?(?:mil|mi|bi|milhões|bilhões))?"
+        r"|\b\d{1,2}\s?[x×-]\s?\d{1,2}\b"
+        r"|\b\d+(?:[.,]\d+)?\s?%"
+        r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
+        r"|\b\d{1,3}(?:[.,]\d{3})+\b")
+    por_valor: dict[str, set] = {}
+    for fonte in selecionadas:
+        dominio = _dominio(fonte["url"])
+        texto = fonte.get("titulo", "") + " " + fonte.get("conteudo", "")[:4000]
+        # "R$ 15.999," no meio da frase e "R$ 15.999" são o mesmo valor.
+        for valor in {re.sub(r"\s+", " ", v.strip()).rstrip(".,") for v in padrao.findall(texto)}:
+            por_valor.setdefault(valor, set()).add(dominio)
+    confirmados = sorted(((v, d) for v, d in por_valor.items() if len(d) >= 2),
+                         key=lambda x: -len(x[1]))
+    return [f"{v} — em {len(d)} sites ({', '.join(sorted(d)[:4])})" for v, d in confirmados[:8]]
+
+
 def pesquisa_invisivel(query: str, profundidade: str = "normal",
-                       n_sites: Optional[int] = None) -> str:
-    """Pipeline adaptativo multi-site que nunca usa a extensão do navegador."""
+                       n_sites: Optional[int] = None, foco: str = "",
+                       coletadas: Optional[dict] = None) -> str:
+    """
+    Pipeline adaptativo multi-site que nunca usa a extensão do navegador.
+
+    Fontes grátis (fontes_extras.py) rodam em paralelo com a primeira chamada
+    da Brave e entram na cobertura: quando elas bastam, a Brave não faz as
+    buscas extras. A Brave tem teto por pesquisa (BRAVE_TETO_POR_PESQUISA).
+    """
     query_limpa = _extrair_query(query).strip()[:400]
     if not query_limpa:
         return "Não entendi o que você quer pesquisar."
-    if not BRAVE_API_KEY:
-        return "Erro: chave da API do Brave não encontrada no .env"
 
     perfil = _perfil_pesquisa(profundidade, n_sites)
+    foco = foco if foco in {"geral", "noticias", "tendencias", "youtube"} else detectar_foco(query_limpa)
     fontes: dict[str, dict] = {}
     consultas: list[str] = []
     avisos: list[str] = []
-    print(f"[PESQUISA] Busca invisível {perfil['nome']}: '{query_limpa}'")
+    extras_texto: list[str] = []
+    _uso_turno.usadas = 0
+    _uso_turno.teto = BRAVE_TETO_POR_PESQUISA.get(perfil["nome"], 4)
+    print(f"[PESQUISA] Busca invisível {perfil['nome']} (foco {foco}): '{query_limpa}'")
+
+    # Grátis em segundo plano enquanto a Brave responde.
+    import fontes_extras as fx
+    coleta = {}
+    fio = threading.Thread(target=lambda: coleta.update(fx.coletar(
+        _tarefas_gratis(query_limpa, perfil, foco), prazo_s=14 if foco == "youtube" else 10)),
+        daemon=True)
+    fio.start()
 
     consultas.append(query_limpa)
-    _, aviso = _consultar_contexto_brave(query_limpa, perfil, fontes)
-    if aviso:
-        avisos.append(aviso)
-
-    # Muitos trechos antigos podem satisfazer a contagem de caracteres sem
-    # responder qual é a versão ATUAL. Confere a fonte primária nesse caso.
-    if _consulta_modelos_openai(query_limpa):
-        if not _buscar_catalogo_oficial_openai(fontes):
-            consulta_oficial = "OpenAI latest models site:developers.openai.com"
-            consultas.append(consulta_oficial)
-            _, _, aviso = _consultar_web_brave(
-                consulta_oficial, 0, fontes, idioma="en")
-            if aviso:
-                avisos.append(aviso)
+    if BRAVE_API_KEY:
+        _, aviso = _consultar_contexto_brave(query_limpa, perfil, fontes)
+        if aviso:
+            avisos.append(aviso)
     else:
-        # Para outras perguntas temporais, uma busca com recência complementa
-        # o contexto mesmo quando ele já trouxe bastante texto antigo.
-        import classificacao_ferramentas as cf
-        if cf.parece_consulta_atual(query_limpa):
-            _, _, aviso = _consultar_web_brave(
-                query_limpa, 0, fontes, freshness="py")
-            if aviso:
-                avisos.append(aviso)
+        avisos.append("Sem chave da Brave: usei só as fontes grátis.")
 
-    if not _cobertura_suficiente(fontes, perfil, query_limpa):
-        variantes = _variantes_query(query_limpa)[:perfil["variantes"]]
-        for variante in variantes:
-            if variante not in consultas:
-                consultas.append(variante)
-            mais = True
-            for offset in range(perfil["paginas_busca"]):
-                if offset and not mais:
-                    break
-                adicionou, mais, aviso = _consultar_web_brave(
-                    variante, offset, fontes)
+    fio.join(16)
+    # Fontes do FOCO do pedido (vídeos quando é YouTube, manchetes quando é
+    # notícia) e a Wikipédia têm lugar garantido no resultado: sem isso a
+    # seleção parava nas páginas longas da Brave e o que foi coletado de
+    # graça sumia (medido: youtube=5 coletados, 0 entregues).
+    garantidas = {"wikipedia": 1, "youtube": 3 if foco == "youtube" else 1,
+                  "noticias": 3 if foco in ("noticias", "tendencias") else 1, "hacker_news": 1}
+    for nome_fonte, itens in coleta.items():
+        if nome_fonte in ("tendencias", "mais_vistas"):
+            continue
+        for posicao, item in enumerate(itens):
+            _adicionar_fonte(fontes, url=item["url"], titulo=item["titulo"],
+                             conteudo=item["conteudo"], origem=item["origem"], data=item.get("data", ""))
+            canonica = _url_canonica(item["url"])
+            if canonica in fontes and posicao < garantidas.get(nome_fonte, 0):
+                fontes[canonica]["prioritaria"] = True
+    if coleta.get("tendencias"):
+        extras_texto.append("EM ALTA NO GOOGLE (BR) AGORA:\n" + "\n".join(
+            f"- {t['titulo']}: {t['conteudo']}" for t in coleta["tendencias"]))
+    if coleta.get("mais_vistas"):
+        extras_texto.append("MAIS LIDOS NA WIKIPÉDIA ONTEM:\n" + "\n".join(
+            f"- {t['titulo']} ({t['conteudo']})" for t in coleta["mais_vistas"]))
+
+    if BRAVE_API_KEY:
+        if _consulta_modelos_openai(query_limpa):
+            if not _buscar_catalogo_oficial_openai(fontes) and _brave_disponivel_no_turno():
+                consulta_oficial = "OpenAI latest models site:developers.openai.com"
+                consultas.append(consulta_oficial)
+                _, _, aviso = _consultar_web_brave(consulta_oficial, 0, fontes, idioma="en")
                 if aviso:
                     avisos.append(aviso)
+        else:
+            # Fato que muda (preço, versão, resultado): uma busca web recente
+            # complementa o contexto, como antes.
+            import classificacao_ferramentas as cf
+            if (cf.parece_consulta_atual(query_limpa) or foco == "noticias") and _brave_disponivel_no_turno():
+                _, _, aviso = _consultar_web_brave(
+                    query_limpa, 0, fontes, freshness="py" if cf.parece_consulta_atual(query_limpa) else "pm")
+                if aviso:
+                    avisos.append(aviso)
+            if foco == "noticias":
+                # O Google Notícias já veio de graça. Brave News só se ele
+                # trouxe pouco (ex.: assunto em inglês, nicho).
+                noticias = sum(1 for f in fontes.values()
+                               if any("Notícias" in o for o in f.get("origens", [])))
+                if noticias < 3 and _brave_disponivel_no_turno():
+                    aviso = _consultar_noticias_brave(query_limpa, fontes, freshness="pw")
+                    if aviso:
+                        avisos.append(aviso)
+
+        if not _cobertura_suficiente(fontes, perfil, query_limpa):
+            variantes = _variantes_query(query_limpa)[:perfil["variantes"]]
+            for variante in variantes:
+                if not _brave_disponivel_no_turno():
                     break
+                if variante not in consultas:
+                    consultas.append(variante)
+                mais = True
+                for offset in range(perfil["paginas_busca"]):
+                    if (offset and not mais) or not _brave_disponivel_no_turno():
+                        break
+                    adicionou, mais, aviso = _consultar_web_brave(variante, offset, fontes)
+                    if aviso:
+                        avisos.append(aviso)
+                        break
+                    if _cobertura_suficiente(fontes, perfil, query_limpa):
+                        break
+                    if not adicionou and not mais:
+                        break
                 if _cobertura_suficiente(fontes, perfil, query_limpa):
                     break
-                if not adicionou and not mais:
-                    break
-            if _cobertura_suficiente(fontes, perfil, query_limpa):
-                break
 
     if not _cobertura_suficiente(fontes, perfil, query_limpa):
         _enriquecer_via_http(fontes, perfil, query_limpa)
     if not _cobertura_suficiente(fontes, perfil, query_limpa):
         _complementar_headless(query_limpa, perfil, fontes)
 
+    usadas = getattr(_uso_turno, "usadas", 0)
+    _uso_turno.teto = None
+    if coletadas is not None:
+        # Quem chama (ferramentas._pesquisar) guarda o que já foi buscado
+        # neste pedido para a pesquisa a fundo reaproveitar em vez de repetir.
+        coletadas.update(fontes=dict(fontes), consultas=list(consultas), brave=usadas)
+    print(f"[PESQUISA] Brave nesta pesquisa: {usadas} chamada(s); mês: "
+          f"{uso_brave().get('chamadas', 0)}/{BRAVE_GRATIS_MES}")
     return _formatar_pesquisa_profunda(
-        query_limpa, perfil, fontes, consultas, avisos)
+        query_limpa, perfil, fontes, consultas, avisos, extras_texto=extras_texto,
+        foco=foco, brave_usadas=usadas)
 
 
 def pesquisa_via_brave(query: str) -> str:
@@ -953,11 +1189,13 @@ def pesquisar_comando(software: str) -> str:
 
 
 def pesquisar(query: str, profundidade: str = "normal",
-              n_sites: Optional[int] = None) -> str:
+              n_sites: Optional[int] = None, foco: str = "",
+              coletadas: Optional[dict] = None) -> str:
     """
     Pesquisa adaptativa e totalmente invisível.
 
     A extensão nunca é chamada aqui. Ela continua reservada para tarefas
     explícitas de navegador, como agir numa página logada ou na aba atual.
     """
-    return pesquisa_invisivel(query, profundidade=profundidade, n_sites=n_sites)
+    return pesquisa_invisivel(query, profundidade=profundidade, n_sites=n_sites, foco=foco,
+                              coletadas=coletadas)

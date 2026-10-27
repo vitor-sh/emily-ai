@@ -194,7 +194,7 @@ class EmilyMusicService : MediaLibraryService() {
         val provider=androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).build()
         provider.setSmallIcon(R.drawable.ic_music)
         setMediaNotificationProvider(provider)
-        val player=ExoPlayer.Builder(this).setLoadControl(MusicPlaybackTuning.loadControl()).setMediaSourceFactory(DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(MusicLoadErrorPolicy())).setWakeMode(C.WAKE_MODE_NETWORK).build()
+        val player=ExoPlayer.Builder(this,MusicAudioDecoders.renderers(this)).setLoadControl(MusicPlaybackTuning.loadControl()).setMediaSourceFactory(DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(MusicLoadErrorPolicy())).setWakeMode(C.WAKE_MODE_NETWORK).build()
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true)
         player.setHandleAudioBecomingNoisy(true)
         work.launch {

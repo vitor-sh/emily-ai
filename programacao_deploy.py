@@ -1,5 +1,6 @@
 """Publicação confiável de uma sessão já aplicada; executada fora do chat."""
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -8,6 +9,17 @@ def deploy(session_file):
     data=json.loads(Path(session_file).read_text())
     root=Path(data['projeto']);sys.path.insert(0,str(root))
     files=data['aplicacao']['arquivos']
+    if os.getenv('EMILY_RUNTIME_CLOUD')=='1':
+        # Na Oracle: o código já está no git (o PC puxa ao ligar); só o APK sai daqui.
+        import codigo_oracle
+        if any(name.startswith('EmilyAPP2/') for name in files):
+            import importlib.util
+            spec=importlib.util.spec_from_file_location('emily_apk_publish',root/'EmilyAPP2/publicar_atualizacao.py')
+            module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+            module.publicar()
+        print('Registrado para o PC:',codigo_oracle.registrar('Emily: publicação '+data['id'][:8]),flush=True)
+        print('Publicação concluída. O PC recebe o código ao ligar; o APK está disponível para atualizar.',flush=True)
+        return
     desktop=[name for name in files if not name.startswith(('EmilyAPP2/','tests/','testes/'))]
     if desktop:
         from publicar_windows_codigo import publicar, arquivos_publicaveis, DEST

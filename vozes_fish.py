@@ -17,6 +17,9 @@ VOZES = (
     ("emily", "Emily", "A voz de sempre (EmilyV2)", "28d1575c848841de930786be8d1ca40d"),
     ("voz1", "Voz 1", "Garota fofa", "24522123b5804bf691a8450d9187f03e"),
     ("voz2", "Voz 2", "Fofa", "ba6bc3c80bc3400895f77f8f18b21a2c"),
+    # Criada do zero no Voice Design do Fish (voz privada da conta EmilyAI);
+    # sem dona real, testada no s2.1-pro-free sem gastar saldo.
+    ("voz21", "Voz 21", "Criada no Voice Design", "81977aee2ed341e896cc5d4a0e3409ac"),
 )
 
 CHAVES = tuple(v[0] for v in VOZES)

@@ -858,7 +858,7 @@ def _notificar_download_concluido(caminho: Path) -> None:
         return
     _downloads_notificados.add(caminho_str)
 
-    if not _download_callback:
+    if MONITOR_DOWNLOADS_DESATIVADO or not _download_callback:
         return
 
     eh_compactado = caminho.suffix.lower() in _EXTENSOES_COMPACTADAS
@@ -985,8 +985,18 @@ class _MonitorDownloads(FileSystemEventHandler):
             threading.Thread(target=_avisar, daemon=True).start()
 
 
+MONITOR_DOWNLOADS_DESATIVADO = True   # o Vitor pediu pra desligar de vez
+
+
 def iniciar_monitor_downloads() -> str:
     global _download_observer
+
+    if MONITOR_DOWNLOADS_DESATIVADO:
+        # Ninguém religa por acaso: nem a inicialização, nem toggle antigo,
+        # nem frase solta. Se um monitor estiver vivo, ele é parado.
+        if _download_observer and _download_observer.is_alive():
+            parar_monitor_downloads()
+        return "O aviso de downloads novos está desativado."
 
     if not _WATCHDOG_DISPONIVEL:
         return "Preciso do watchdog pra isso! Instala com: pip install watchdog"
@@ -4018,7 +4028,14 @@ def inicializar() -> None:
     threading.Thread(target=_monitorar_janela_explorer, daemon=True).start()
     threading.Thread(target=_carregar_applist_steam, daemon=True).start()
     _carregar_speedruns()
-    iniciar_monitor_downloads()
+    # O aviso automático de arquivo novo nos Downloads foi desativado de vez
+    # a pedido do Vitor: não iniciar o monitor na inicialização.
+    # Cópias de programação antigas encheram o disco (19/10): limpa em segundo plano.
+    try:
+        import limpeza_programacao
+        limpeza_programacao.iniciar_em_segundo_plano()
+    except Exception:
+        pass
 
 
 def _buscar_arquivo_fuzzy(nome_arquivo: str, pasta_hint: str = "") -> Optional[Path]:
@@ -4055,12 +4072,92 @@ def _buscar_arquivo_fuzzy(nome_arquivo: str, pasta_hint: str = "") -> Optional[P
     return resultado
 
 
+_LIMITE_CANDIDATOS_ESTRITO = 4000
+
+
+def _listar_entradas(pasta: Path, recursivo: bool) -> list[Path]:
+    saida: list[Path] = []
+    try:
+        it = pasta.rglob("*") if recursivo else pasta.iterdir()
+        for p in it:
+            saida.append(p)
+            if len(saida) >= _LIMITE_CANDIDATOS_ESTRITO:
+                break
+    except (OSError, PermissionError):
+        pass
+    return saida
+
+
+def _resolver_arquivo_estrito(nome_arquivo: str, pasta_hint: str = "",
+                              acao: str = "mexer") -> tuple[Optional[Path], str]:
+    """Acha o alvo de mover/copiar/apagar sem adivinhar.
+
+    Devolve (caminho, "") quando há UM alvo claro, ou (None, mensagem) quando
+    não achou ou há dúvida. Regras: caminho explícito que existe vale; nome
+    exato único vale; vários exatos, ou só nomes parecidos, NÃO valem: a
+    mensagem lista os candidatos com caminho completo pra perguntar ao Vitor.
+    Semelhança vaga (fuzzy) nunca escolhe sozinha.
+    """
+    texto = (nome_arquivo or "").strip()
+    if not texto:
+        return None, "Faltou o nome do arquivo."
+    if "/" in texto or texto.startswith("~"):
+        p = Path(texto).expanduser()
+        if p.exists():
+            return p, ""
+
+    pastas_hint = _resolver_pastas_do_hint(pasta_hint) if pasta_hint else []
+    pastas_padrao = [
+        HOME / "Desktop", HOME / "Área de Trabalho", HOME / "Downloads",
+        HOME / "Documents", HOME / "Documentos", HOME / "Pictures", HOME / "Imagens",
+    ]
+    entradas: list[Path] = []
+    vistos: set[str] = set()
+    grupos = [(pastas_hint, True)] if pastas_hint else [(pastas_padrao, False)]
+    for pastas, rec in grupos:
+        for pasta in pastas:
+            if pasta.exists():
+                for e in _listar_entradas(pasta, rec):
+                    chave = str(e)
+                    if chave not in vistos:
+                        vistos.add(chave)
+                        entradas.append(e)
+
+    nome_norm = _normalizar(texto)
+    exatos = [e for e in entradas if _normalizar(e.name) == nome_norm]
+    if len(exatos) == 1:
+        return exatos[0], ""
+    if len(exatos) > 1:
+        lista = "\n".join(f"- {e}" for e in exatos[:8])
+        return None, (f"Não vou {acao} sem ter certeza: tem {len(exatos)} itens "
+                      f"chamados '{texto}':\n{lista}\nPergunte ao Vitor qual é, ou "
+                      "chame de novo com o caminho completo.")
+
+    q = Path(texto)
+    q_stem, q_ext = _normalizar(q.stem), q.suffix.lower()
+    parecidos = []
+    for e in entradas:
+        if q_ext and e.suffix.lower() != q_ext:
+            continue
+        s = _normalizar(e.stem)
+        if q_stem and s and (q_stem in s or s in q_stem):
+            parecidos.append(e)
+    if not parecidos:
+        nomes = [e.name for e in entradas]
+        fuzzy = difflib.get_close_matches(texto, nomes, n=5, cutoff=0.6)
+        parecidos = [e for e in entradas if e.name in fuzzy][:5]
+    if not parecidos:
+        return None, f"Não achei '{texto}' pra {acao}."
+    lista = "\n".join(f"- {e}" for e in parecidos[:8])
+    return None, (f"Não achei nada chamado exatamente '{texto}'. Os mais parecidos "
+                  f"são:\n{lista}\nNão vou {acao} por palpite: confirme com o Vitor "
+                  "e chame de novo com o nome exato ou o caminho completo.")
+
+
 def _deletar_arquivo(nome_arquivo: str, pasta_hint: str = "") -> str:
-    caminho = _buscar_arquivo_fuzzy(nome_arquivo, pasta_hint)
+    caminho, problema = _resolver_arquivo_estrito(nome_arquivo, pasta_hint, "apagar")
     if not caminho:
-        caminho = _resolver_caminho(nome_arquivo)
-    if not caminho:
-        return f"Não achei '{nome_arquivo}' pra deletar não, Vitor!"
+        return problema
 
     sucesso = _enviar_para_lixeira(caminho)
     if sucesso:
@@ -4094,21 +4191,9 @@ def _copiar_arquivo_fn(origem_texto: str, pasta_origem: str, destino_texto: str)
     Copia um arquivo/pasta para o destino. O original permanece intacto.
     Usa toda a infraestrutura de busca fuzzy + PASTA_MAP pra resolver os caminhos.
     """
-    caminho_origem: Optional[Path] = None
-
-    # Tenta resolver a origem com pasta_hint se foi fornecida
-    if pasta_origem:
-        pastas = _resolver_pastas_do_hint(pasta_origem)
-        if pastas:
-            caminho_origem = _buscar_arquivo_em_pasta(origem_texto, pastas, recursivo=True)
-
-    # Fallbacks progressivos
+    caminho_origem, problema = _resolver_arquivo_estrito(origem_texto, pasta_origem, "copiar")
     if not caminho_origem:
-        caminho_origem = _buscar_arquivo_fuzzy(origem_texto, pasta_origem)
-    if not caminho_origem:
-        caminho_origem = _resolver_caminho(origem_texto)
-    if not caminho_origem:
-        return f"Não achei o arquivo '{origem_texto}' pra copiar, Vitor!"
+        return problema
 
     # Resolve o destino — tenta pelo PASTA_MAP primeiro, depois _resolver_destino
     destino: Optional[Path] = None
@@ -4149,21 +4234,9 @@ def _renomear_arquivo_fn(alvo: str, pasta_hint: str, novo_nome: str) -> str:
     if not novo_nome or not novo_nome.strip():
         return "Precisa me dizer o novo nome, Vitor!"
 
-    caminho: Optional[Path] = None
-
-    # Busca com pasta_hint se foi fornecida
-    if pasta_hint:
-        pastas = _resolver_pastas_do_hint(pasta_hint)
-        if pastas:
-            caminho = _buscar_arquivo_em_pasta(alvo, pastas, recursivo=True)
-
-    # Fallbacks
+    caminho, problema = _resolver_arquivo_estrito(alvo, pasta_hint, "renomear")
     if not caminho:
-        caminho = _buscar_arquivo_fuzzy(alvo, pasta_hint)
-    if not caminho:
-        caminho = _resolver_caminho(alvo)
-    if not caminho:
-        return f"Não achei '{alvo}' pra renomear, Vitor!"
+        return problema
 
     novo_nome = novo_nome.strip()
 
@@ -4255,6 +4328,11 @@ def _mover_selecionados(destino_texto: str, drive_hint: str = "", subpasta: str 
         resp += f" Mas não consegui mover: {', '.join(erros)}"
     return resp
 
+def _parece_caminho(texto: str) -> bool:
+    t = (texto or "").strip()
+    return t.startswith(("/", "~", "./", "../", "$")) or bool(re.match(r"^[A-Za-z]:[\\/]", t))
+
+
 def _resolver_destino_criar(pasta_hint: str, drive_hint: str = "") -> Optional[Path]:
     """
     Resolve onde criar a pasta/arquivo.
@@ -4285,6 +4363,13 @@ def _resolver_destino_criar(pasta_hint: str, drive_hint: str = "") -> Optional[P
 
     # Sem drive — resolve pasta_hint normalmente
     if pasta_hint:
+        # Caminho explícito: vale se existir; se não existir, não troca por
+        # uma pasta de nome parecido (".../Desktop" virava a área de trabalho
+        # real ou "assets/desktop_pet_v2").
+        if _parece_caminho(pasta_hint):
+            alvo = Path(os.path.expandvars(os.path.expanduser(pasta_hint.strip())))
+            return alvo if alvo.is_dir() else None
+
         pastas = _resolver_pastas_do_hint(pasta_hint)
         if pastas:
             return pastas[0]
@@ -5172,15 +5257,9 @@ def _executar_acao_por_dict(resultado: dict, callback_falar=None) -> Optional[st
         destino_texto = resultado.get("destino", "")
         if not origem_texto or not destino_texto:
             return "Precisa me dizer o arquivo e pra onde mover, Vitor!"
-        caminho_origem = None
-        if pasta_origem:
-            pastas = _resolver_pastas_do_hint(pasta_origem)
-            if pastas:
-                caminho_origem = _buscar_arquivo_em_pasta(origem_texto, pastas, recursivo=True)
+        caminho_origem, problema = _resolver_arquivo_estrito(origem_texto, pasta_origem, "mover")
         if not caminho_origem:
-            caminho_origem = _buscar_arquivo_fuzzy(origem_texto, pasta_origem) or _resolver_caminho(origem_texto)
-        if not caminho_origem:
-            return f"Não achei o arquivo '{origem_texto}', Vitor!"
+            return problema
         destino = None
         pastas_destino = _resolver_pastas_do_hint(destino_texto)
         if pastas_destino:
@@ -6410,11 +6489,8 @@ def executar_comando(mensagem: str, callback_falar=None, acao_forcada: str = Non
 
         return iniciar_agente(nome_jogo, monitor=monitor)
     
-    if any(_contem_palavra(mensagem_normalizada, p) for p in KEYWORDS_MONITOR_DOWNLOADS):
-       return iniciar_monitor_downloads()
-
-    if any(_contem_palavra(mensagem_normalizada, p) for p in KEYWORDS_PARAR_MONITOR_DOWNLOADS):
-       return parar_monitor_downloads()
+    # Frases de ligar/desligar o monitor de downloads removidas: o aviso
+    # automático foi desativado de vez a pedido do Vitor.
 
     # ── Organizar Downloads ──
     if any(p in mensagem_normalizada for p in KEYWORDS_ORGANIZAR_DOWNLOADS):

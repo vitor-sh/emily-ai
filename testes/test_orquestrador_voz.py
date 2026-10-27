@@ -54,7 +54,7 @@ def test_catalogo_rapido_tem_player_playlist_visao_e_delegacao_apenas():
     assert len(nomes) == len(set(nomes))
     assert "pesquisar_internet" in nomes
     assert "executar_terminal" in nomes
-    assert "abrir_ferramentas" in nomes
+    assert "buscar_ferramentas" in nomes
     assert ferramentas.CATALOGO["ver_tela"].somente_leitura is True
 
 

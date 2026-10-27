@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -643,6 +644,162 @@ def preprocess_audio_detailed(
     result.timings_ms["total"] = (time.perf_counter() - inicio_total) * 1000
     _log_result(result)
     return result
+
+
+def _normalizar_rapido(pcm: bytes, config: AudioPreprocessingConfig) -> bytes:
+    """Ganho por RMS com teto de pico: o mesmo alvo do loudnorm, em milissegundos.
+
+    O loudnorm (linear=true) analisa o áudio inteiro em duas passadas e custava
+    1,3 s numa fala de 30 s e 9,6 s numa de 2 min, sempre depois de soltar o PTT.
+    """
+    amostras = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    if amostras.size == 0:
+        return pcm
+    ativos = amostras[np.abs(amostras) > 0.005]       # ignora o silêncio no cálculo
+    rms = float(np.sqrt(np.mean(np.square(ativos)))) if ativos.size else 0.0
+    pico = float(np.max(np.abs(amostras)))
+    if rms <= 1e-5 or pico <= 1e-5:
+        return pcm
+    ganho = min(10 ** (config.loudness_i / 20) / rms, 10 ** (config.true_peak / 20) / pico)
+    ganho = max(0.5, min(20.0, ganho))
+    saida = np.clip(amostras * ganho, -1.0, 32767 / 32768)
+    return (saida * 32768.0).astype("<i2").tobytes()
+
+
+class PreprocessadorPTT:
+    """Limpa o áudio do PTT ENQUANTO você fala, não depois de soltar.
+
+    O RNNoise roda num FFmpeg alimentado a cada pedaço gravado; ao soltar sobra
+    só a cauda. A normalização é o ganho rápido acima e o VAD roda no fim. Qualquer
+    falha cai no caminho antigo (preprocess_audio), então o áudio nunca se perde.
+    """
+
+    def __init__(self, sample_rate: int = TARGET_RATE,
+                 config: Optional[AudioPreprocessingConfig] = None):
+        self.config = config or AudioPreprocessingConfig.current()
+        self.sample_rate = int(sample_rate)
+        self._pcm = bytearray()
+        self._limpo = bytearray()
+        self._fila: "queue.Queue[Optional[bytes]]" = queue.Queue()
+        self._proc = None
+        self._falhou = False
+        self._threads: List[threading.Thread] = []
+        ffmpeg = _ffmpeg_path()
+        if not (self.config.denoise and RNNOISE_MODEL.is_file() and ffmpeg
+                and self.sample_rate == TARGET_RATE):
+            return
+        modelo = str(RNNOISE_MODEL).replace("\\", "/").replace(":", "\\:")
+        try:
+            self._proc = subprocess.Popen(
+                [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "s16le",
+                 "-ar", str(TARGET_RATE), "-ac", "1", "-i", "pipe:0",
+                 "-af", f"aformat=sample_rates=16000:channel_layouts=mono,arnndn=m='{modelo}'",
+                 "-ac", "1", "-ar", str(TARGET_RATE), "-f", "s16le", "pipe:1"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            self._proc = None
+            return
+        for alvo, nome in ((self._escrever, "ptt-rnnoise-entrada"), (self._ler, "ptt-rnnoise-saida")):
+            t = threading.Thread(target=alvo, name=nome, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def _escrever(self) -> None:
+        # Fila em vez de escrever direto: a gravação nunca espera o FFmpeg.
+        try:
+            while True:
+                pedaco = self._fila.get()
+                if pedaco is None:
+                    break
+                self._proc.stdin.write(pedaco)
+        except (OSError, ValueError):
+            self._falhou = True
+        finally:
+            try:
+                self._proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+
+    def _ler(self) -> None:
+        try:
+            while True:
+                bloco = self._proc.stdout.read(8192)
+                if not bloco:
+                    break
+                self._limpo.extend(bloco)
+        except (OSError, ValueError):
+            self._falhou = True
+
+    def alimentar(self, pedaco: bytes) -> None:
+        self._pcm.extend(pedaco)
+        if self._proc is not None:
+            self._fila.put(bytes(pedaco))
+
+    def cancelar(self) -> None:
+        if self._proc is not None:
+            self._fila.put(None)
+            try:
+                self._proc.kill()
+            except OSError:
+                pass
+
+    def finalizar(self, source: str = "ptt") -> bytes:
+        inicio = time.perf_counter()
+        bruto = bytes(self._pcm)
+        duracao = _raw_duration(bruto, self.sample_rate, 1, 2)
+        result = PreprocessResult(
+            wav=b"", source=source, input_duration_s=duracao, output_duration_s=0.0,
+            enabled={"denoise": self.config.denoise, "normalize": self.config.normalize,
+                     "vad": self.config.vad})
+        pcm = None
+        if self._proc is not None:
+            self._fila.put(None)
+            try:
+                self._proc.wait(timeout=max(5.0, duracao * 0.5))
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._falhou = True
+            for t in self._threads:
+                t.join(timeout=2.0)
+            limpo = bytes(self._limpo)
+            # A saída tem o mesmo número de amostras da entrada; diferença grande é falha.
+            if (not self._falhou and self._proc.returncode == 0 and bruto
+                    and abs(len(limpo) - len(bruto)) <= max(3200, len(bruto) // 20)):
+                pcm = limpo
+                result.applied += ["standardize", "denoise"]
+                result.timings_ms["denoise"] = (time.perf_counter() - inicio) * 1000
+        if pcm is None:
+            if self.config.denoise or self.sample_rate != TARGET_RATE:
+                # Sem o FFmpeg ao vivo: o caminho antigo, completo, por segurança.
+                return preprocess_audio(bruto, sample_rate=self.sample_rate, channels=1,
+                                        sample_width=2, source=source, config=self.config)
+            pcm = bruto
+            result.applied.append("standardize")
+            result.skipped["denoise"] = "desligado"
+        if self.config.normalize:
+            t0 = time.perf_counter()
+            pcm = _normalizar_rapido(pcm, self.config)
+            result.applied.append("normalize")
+            result.timings_ms["normalize"] = (time.perf_counter() - t0) * 1000
+        else:
+            result.skipped["normalize"] = "desligado"
+        result.wav = _pcm_to_wav(pcm, TARGET_RATE, 1, 2)
+        if self.config.vad:
+            t0 = time.perf_counter()
+            try:
+                result.wav, result.speech_segments = _apply_vad(result.wav, self.config)
+                result.applied.append("vad")
+                if not result.wav:
+                    result.discarded_reason = "sem_fala_silero"
+            except Exception as exc:  # noqa: BLE001 - sem VAD o áudio limpo segue
+                result.errors["vad"] = f"{type(exc).__name__}: {exc}"
+            result.timings_ms["vad"] = (time.perf_counter() - t0) * 1000
+        else:
+            result.skipped["vad"] = "desligado"
+        result.output_duration_s = _duration_wav(result.wav)
+        result.timings_ms["total"] = (time.perf_counter() - inicio) * 1000
+        _log_result(result)
+        return result.wav
 
 
 def preprocess_audio(

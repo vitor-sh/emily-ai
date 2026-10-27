@@ -31,6 +31,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import threading
 import time
 import traceback
@@ -436,9 +437,129 @@ def parece_recusa_em_texto(resultado: str) -> bool:
 from diagnostico_execucao import measured as _medir_execucao
 
 
+def _aprovador_de_caminhos(contexto: dict):
+    """Para aplicar_patch: arquivos fora das pastas liberadas pedem aprovação, uma vez só."""
+    def aprovar(caminhos):
+        import permissoes
+        if permissoes.modo() == "irrestrito":
+            return
+        # No modo "sempre perguntar" a pergunta geral já foi feita antes de
+        # executar; aqui só entram os arquivos fora das pastas liberadas.
+        fora = [c for c in caminhos if not permissoes.dentro_das_liberadas(c)]
+        if not fora:
+            return
+        pasta = Path(fora[0]).parent
+        decisao = permissoes.DecisaoFerramenta(
+            permissoes.PERGUNTAR,
+            "mexe fora das pastas liberadas: " + ", ".join(str(c) for c in fora[:5]),
+            sempre=f"Sempre em {pasta}", sempre_pasta=str(pasta),
+            chat=(f"Neste chat em {pasta}" if permissoes.chat_atual() else ""))
+        bloqueio = _pedir_aprovacao_ferramenta(CATALOGO["aplicar_patch"],
+                                               {"arquivos": [str(c) for c in caminhos]}, decisao, contexto)
+        if bloqueio is not None:
+            raise PermissionError(bloqueio.texto)
+    return aprovar
+
+
+def _pedir_aprovacao_ferramenta(f, argumentos: dict, decisao, contexto: dict):
+    """
+    Pergunta ao Vitor se a ação pode rodar. None = pode; ResultadoFerramenta = não.
+
+    Com cartão (chat do PC, voz, agente visual): Permitir / Sempre / Negar na
+    hora. Sem cartão (Discord, Oracle): a primeira chamada volta pedindo
+    confirmação, e a MESMA chamada só passa num turno seguinte, depois de uma
+    resposta nova dele — o mesmo esquema do terminal remoto.
+    """
+    import permissoes
+    resposta = ""
+    aprovar = contexto.get("aprovar")
+    if not callable(aprovar) and contexto.get("cartao_aprovacao"):
+        try:
+            import interface_web
+            aprovar = interface_web.pedir_aprovacao
+        except Exception:  # noqa: BLE001 - sem interface, cai na confirmação pelo chat
+            aprovar = None
+    if callable(aprovar):
+        detalhe = ", ".join(f"{k}={v}" for k, v in (argumentos or {}).items()
+                            if k != "comentario_progresso" and v not in (None, ""))
+        try:
+            resposta = aprovar({"tipo": "ferramenta", "titulo": "Permitir esta ação?",
+                                "detalhe": f"{f.nome}({detalhe})"[:600],
+                                "motivo": decisao.motivo, "sempre": decisao.sempre,
+                                "chat": getattr(decisao, "chat", "")}) or ""
+        except Exception as e:  # noqa: BLE001
+            _log(f"não consegui abrir a aprovação: {e}")
+            resposta = ""
+    if resposta == "nao":
+        return ResultadoFerramenta(
+            texto=("O Vitor NEGOU esta ação. Não tente de novo nem por outro caminho; "
+                   "diga que não fez e pergunte como ele prefere seguir."),
+            ok=False, mudou=False, erro="negado_pelo_usuario")
+    if resposta in ("sim", "sempre", "chat"):
+        if resposta == "sempre":
+            if decisao.sempre_pasta:
+                permissoes.adicionar_pasta(decisao.sempre_pasta)
+            elif decisao.sempre_ferramenta:
+                permissoes.lembrar_ferramenta(decisao.sempre_ferramenta)
+        elif resposta == "chat":
+            if decisao.sempre_pasta:
+                permissoes.conceder_no_chat("pasta", decisao.sempre_pasta)
+            else:
+                permissoes.conceder_no_chat("ferramenta", f.nome)
+        _autorizar_efeito(f.nome, argumentos)
+        return None
+    turno = str(contexto.get("turno_id") or "")
+    if turno and permissoes.confirmacao_pendente(f.nome, argumentos, turno):
+        _autorizar_efeito(f.nome, argumentos)
+        return None
+    permissoes.guardar_confirmacao(f.nome, argumentos, turno)
+    return ResultadoFerramenta(
+        texto=(f"Esta ação precisa da aprovação do Vitor ({decisao.motivo}). Não foi "
+               "executada. Explique o que ela faz e pergunte se pode; quando ele "
+               "confirmar numa nova mensagem, chame de novo com os MESMOS argumentos."),
+        ok=False, mudou=False, erro="requer_aprovacao")
+
+
+def _autorizar_efeito(nome: str, argumentos: dict) -> None:
+    """A tomada do PC confere a aprovação de novo lá dentro (vale pro Android também)."""
+    try:
+        import permissoes
+        if permissoes.corta_energia_do_pc(nome, argumentos):
+            import casa_inteligente
+            casa_inteligente.autorizar_corte_pc()
+    except Exception as e:  # noqa: BLE001
+        _log(f"autorizar corte do PC: {e}")
+
+
+_PREFIXOS_FORA_DA_SANDBOX = ("controlar_", "agendar_casa", "casa_", "pc_energia", "github_",
+                             "oracle_", "cloud_", "mandar_", "responder_mensagem", "ler_chat_discord",
+                             "ver_canais_discord", "discord_", "conectar_tv", "comando_tv", "status_da_tv",
+                             "ver_tvs", "salvar_tv", "configurar_emily_tv", "buscar_na_tv", "abrir_app_tv",
+                             "abrir_app_instalado_tv", "apps_instalados_tv", "tocar_video_cloud_tv",
+                             "compartilhar_tela_pc_tv", "parar_compartilhamento_tv", "programacao_aplicar",
+                             "programacao_publicar", "programacao_desfazer", "trocar_monitor")
+
+
+def bloqueada_na_sandbox(nome: str) -> bool:
+    """Ferramentas que, mesmo de dentro da caixa, alcançariam o mundo real."""
+    return str(nome or "").startswith(_PREFIXOS_FORA_DA_SANDBOX)
+
+
 @_medir_execucao("tool", "nome")
 def executar_estruturado(nome: str, argumentos: dict,
                          contexto: Optional[dict] = None) -> ResultadoFerramenta:
+    """Liga as ações ao chat de origem (permissões "neste chat") e executa."""
+    cid = str((contexto or {}).get("chat_id") or "")
+    if cid:
+        import permissoes
+        if permissoes.chat_atual() != cid:
+            with permissoes.no_chat(cid):
+                return _executar_estruturado(nome, argumentos, contexto)
+    return _executar_estruturado(nome, argumentos, contexto)
+
+
+def _executar_estruturado(nome: str, argumentos: dict,
+                          contexto: Optional[dict] = None) -> ResultadoFerramenta:
     """
     Roda uma ferramenta e devolve o que aconteceu, com ok/mudou já decididos.
 
@@ -456,6 +577,13 @@ def executar_estruturado(nome: str, argumentos: dict,
                 ok=False, mudou=False, erro="bloqueada_modo_demo")
     except Exception:
         pass
+    if os.getenv("EMILY_SANDBOX") == "1" and bloqueada_na_sandbox(nome):
+        _log(f"caixa de areia bloqueou ferramenta com efeito externo: {nome}")
+        return ResultadoFerramenta(
+            texto=("Essa ação está bloqueada na caixa de areia porque mexeria em algo "
+                   "fora dela (casa, TV, Discord, GitHub, Oracle, energia do PC). "
+                   "Diga que foi bloqueada e siga o teste com o resto."),
+            ok=False, mudou=False, erro="bloqueada_sandbox")
     _carregar_cloud_se_preciso(nomes=[nome])
     f = CATALOGO.get(nome)
     if f is None:
@@ -493,10 +621,37 @@ def executar_estruturado(nome: str, argumentos: dict,
             programacao.load((argumentos or {}).get('sessao'))
             preparacao_reversivel = True
         except (ValueError, OSError, KeyError, TypeError): pass
+    # Diário e rascunho só escrevem nos arquivos de trabalho da Emily
+    # (~/.local/share/emily/programacao), nunca no projeto nem no sistema.
+    # pedir_permissoes_chat não faz nada sozinho: o próprio cartão é a pergunta.
+    if nome in {'programacao_diario', 'programacao_rascunho', 'pedir_permissoes_chat',
+                'sessao_longa_iniciar', 'sessao_longa_registrar', 'sessao_longa_encerrar',
+                'sessao_longa_retomar'}:
+        preparacao_reversivel = True
+
+    # Permissões do dono (permissoes.py, desenho do Codex): regras decidem na
+    # hora, sem a chamada de LLM que custava ~4 s por ação. A revisão semântica
+    # abaixo fica só para alto risco (mensagem pra fora, Discord, GitHub,
+    # nuvem, destrutivas fora de arquivo) e para quem não é o dono.
+    liberado = False
+    if (tem_politica_de_turno and dono_confirmado and not f.somente_leitura
+            and not preparacao_reversivel and not contexto.get("ja_aprovado")):
+        import permissoes
+        decisao = permissoes.decidir_ferramenta(f, argumentos or {})
+        if decisao.acao == permissoes.PERGUNTAR:
+            bloqueio = _pedir_aprovacao_ferramenta(f, argumentos or {}, decisao, contexto)
+            if bloqueio is not None:
+                return bloqueio
+            liberado = True
+        elif not decisao.revisar and callable(contexto.get("autorizar_pedido")):
+            # Só num turno de PEDIDO (o laço passou o autorizador): as regras
+            # trocam a revisão por LLM. Iniciativa espontânea, sem autorizador,
+            # continua presa à lista de baixo impacto lá embaixo.
+            liberado = True
 
     # Pedidos conversados não precisam caber numa lista de verbos. A avaliação
     # semântica recebe apenas o pedido humano e não substitui os portões abaixo.
-    if tem_politica_de_turno and not pedido_explicito and not f.somente_leitura and not preparacao_reversivel:
+    if tem_politica_de_turno and not pedido_explicito and not liberado and not f.somente_leitura and not preparacao_reversivel:
         autorizar = contexto.get("autorizar_pedido")
         if callable(autorizar):
             try:
@@ -511,7 +666,7 @@ def executar_estruturado(nome: str, argumentos: dict,
                 return ResultadoFerramenta(texto="A ação proposta não foi autorizada pelo sentido do pedido humano. Diagnóstico: " + json.dumps(diagnostico,ensure_ascii=False), ok=False, mudou=False, erro="pedido_nao_autorizado")
             contexto["pedido_explicito"] = True
 
-    if tem_politica_de_turno and not pedido_explicito and not f.somente_leitura and not preparacao_reversivel:
+    if tem_politica_de_turno and not pedido_explicito and not liberado and not f.somente_leitura and not preparacao_reversivel:
         pode_iniciar = (
             autonomia_ligada
             and dono_confirmado
@@ -588,8 +743,43 @@ def executar_estruturado(nome: str, argumentos: dict,
             exec_args = dict(argumentos)
             if nome == "executar_terminal" and contexto.get("cancelar_terminal_evento") is not None:
                 exec_args["cancelar_evento"] = contexto["cancelar_terminal_evento"]
+            if nome == "executar_terminal":
+                aprovar = contexto.get("aprovar")
+                if not callable(aprovar) and contexto.get("cartao_aprovacao"):
+                    try:
+                        import interface_web
+                        aprovar = interface_web.pedir_aprovacao
+                    except Exception:  # noqa: BLE001
+                        aprovar = None
+                if callable(aprovar):
+                    exec_args["aprovar"] = aprovar
+            if nome == "pedir_permissoes_chat":
+                aprovar = contexto.get("aprovar")
+                if not callable(aprovar) and contexto.get("cartao_aprovacao"):
+                    try:
+                        import interface_web
+                        aprovar = interface_web.pedir_aprovacao
+                    except Exception:  # noqa: BLE001
+                        aprovar = None
+                exec_args["aprovar"] = aprovar
             if nome == "programacao_comentar":
                 exec_args["progress"] = contexto.get("on_progresso")
+            if nome in ("editar_arquivo", "aplicar_patch", "atualizar_plano",
+                        "revisar_mudancas", "restaurar_ponto"):
+                exec_args["turno"] = str(contexto.get("turno_id") or "")
+            if nome == "atualizar_plano" and callable(contexto.get("on_progresso")):
+                exec_args["progresso"] = contexto.get("on_progresso")
+            if nome == "aplicar_patch" and dono_confirmado and tem_politica_de_turno:
+                exec_args["aprovar_caminhos"] = _aprovador_de_caminhos(contexto)
+            if nome == "pesquisar_internet":
+                # Etapas da pesquisa a fundo aparecem no painel de atividade.
+                if callable(contexto.get("on_progresso")):
+                    exec_args["progresso"] = contexto.get("on_progresso")
+                exec_args["dono"] = bool(contexto.get("dono_confirmado")) or not tem_politica_de_turno
+                if contexto.get("turno_id"):
+                    exec_args["turno"] = str(contexto["turno_id"])
+                if contexto.get("pedido_usuario"):
+                    exec_args["pedido"] = str(contexto["pedido_usuario"])
             bruto = f.executar(**exec_args)
             if reconectou and callable(on_reconexao):
                 try:
@@ -638,6 +828,29 @@ def executar_estruturado(nome: str, argumentos: dict,
             return ResultadoFerramenta(
                 texto=f"A ferramenta '{nome}' falhou: {type(e).__name__}: {e}",
                 ok=False, mudou=False, erro=type(e).__name__)
+
+    if nome == "executar_terminal" and contexto.get("turno_id"):
+        try:
+            import trabalho_codigo
+            texto_r = bruto.texto if isinstance(bruto, ResultadoFerramenta) else str(bruto or "")
+            ok_r = bruto.ok if isinstance(bruto, ResultadoFerramenta) else True
+            trabalho_codigo.registrar_comando(
+                str(contexto["turno_id"]), str(argumentos.get("comando") or ""),
+                ok_r and texto_r.startswith("Código de saída: 0"),
+                terminou=texto_r.startswith("Código de saída:"))
+        except Exception as e:  # noqa: BLE001
+            _log(f"registro de verificação: {e}")
+    if nome == "processo_ler" and contexto.get("turno_id"):
+        try:
+            import processos
+            import trabalho_codigo
+            texto_r = bruto.texto if isinstance(bruto, ResultadoFerramenta) else str(bruto or "")
+            if texto_r.startswith("Código de saída:"):
+                cmd = processos.comando_de(argumentos.get("sessao_id"))
+                trabalho_codigo.registrar_comando(str(contexto["turno_id"]), cmd,
+                                                  texto_r.startswith("Código de saída: 0"), True)
+        except Exception as e:  # noqa: BLE001
+            _log(f"registro de verificação: {e}")
 
     # A ferramenta já disse o que aconteceu: respeita.
     if isinstance(bruto, ResultadoFerramenta):
@@ -840,8 +1053,11 @@ def _abrir_site(site: str):
 registrar(Ferramenta(
     nome="abrir_site",
     descricao=(
-        "Abre um site no navegador. É o PRIMEIRO passo de qualquer tarefa de "
-        "web (ex.: 'entra no Nexus Mods e baixa um mod de Elden Ring'): "
+        "Abre um site NOVO no navegador. Se o Vitor disser que a aba já está "
+        "aberta, ou pedir pra mexer na página que ele está vendo, NÃO use: "
+        "aja nela com elementos_da_pagina e agir_na_pagina. Fora isso, é o "
+        "primeiro passo de uma tarefa de web nova "
+        "(ex.: 'entra no Nexus Mods e baixa um mod de Elden Ring'): "
         "abra a página aqui e depois encadeie as ferramentas do navegador "
         "(ler_pagina_navegador, extrair_links_da_pagina, "
         "executar_javascript_na_pagina, baixar_arquivo_navegador) até "
@@ -1343,12 +1559,16 @@ registrar(Ferramenta(
 # ═════════════════════════════════════════════════════════════════
 
 def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = "",
-                       autorizacao_direta: bool = False, cancelar_evento=None):
+                       autorizacao_direta: bool = False, cancelar_evento=None, aprovar=None,
+                       esperar_ms=None, interativo: bool = False):
     import terminal
     texto, ok = terminal.executar(
         comando, confirmado=confirmado, entrada=entrada,
         autorizacao_direta=autorizacao_direta,
-        **({"cancelar_evento": cancelar_evento} if cancelar_evento is not None else {}))
+        **({"esperar_ms": esperar_ms} if esperar_ms is not None else {}),
+        **({"interativo": True} if interativo else {}),
+        **({"cancelar_evento": cancelar_evento} if cancelar_evento is not None else {}),
+        **({"aprovar": aprovar} if aprovar is not None else {}))
     # Recusa ou falha NÃO mudou o mundo e precisa voltar como não-feito —
     # se fosse consulta(), a máquina de promessa contaria bloqueio como
     # tarefa cumprida.
@@ -1361,43 +1581,23 @@ registrar(Ferramenta(
     # depois deste ponto do módulo.
     grupo="geral",
     descricao=(
-        "A FERRAMENTA MAIS PODEROSA: executa qualquer comando no terminal do "
-        "PC do Vitor, invisível, e devolve a saída. FUNCIONA EM QUALQUER "
-        "SISTEMA OPERACIONAL — no Windows usa PowerShell, no Linux usa Bash, "
-        "e a Emily detecta sozinha: consulte o bloco <ambiente> do seu prompt "
-        "pra saber em qual sistema está AGORA e use a sintaxe certa. No Linux "
-        "nada de PowerShell nem C:/D: — use ls, xdg-open, dnf, systemctl etc. "
-        "Não tem limite de tempo: roda até terminar. Use quando o pedido não "
-        "tiver ferramenta específica e puder ser concluído INTEIRO por comando: "
-        "instalar pacote sem assistente gráfico, configurar serviço, consultar "
-        "informação do "
-        "sistema (processos, serviços, rede, bateria, versões), "
-        "converter/renomear arquivos em lote, rodar scripts, abrir algo, checar "
-        "algo técnico, tarefas demoradas. Para configurar opções dentro de um "
-        "programa, atravessar instalador gráfico, clicar, preencher e validar na "
-        "interface, prefira executar_na_tela. Se o programa DENTRO do "
-        "comando fizer pergunta "
-        "(continuar? [S/N]), prefira flags oficiais que evitem a pergunta "
-        "(ex.: dnf -y no Linux, winget --accept-source-agreements no Windows); "
-        "sem flag disponível, forneça a resposta em 'entrada' na execução "
-        "autorizada, nunca senha. COMANDOS QUE INSTALAM, "
-        "DESINSTALAM, MATAM PROCESSO, MEXEM EM SERVIÇO OU APAGAM ARQUIVO são "
-        "confirmáveis. Normalmente a primeira chamada é barrada: explique ao "
-        "Vitor e só repita com o MESMO comando e confirmado=true depois do sim. "
-        "EXCEÇÃO: com <autonomia_experimental estado='ligada'>, se o Vitor pediu "
-        "esse comando explicitamente na mensagem atual, a própria ordem já autoriza "
-        "e o executor libera sem segunda pergunta — não invente confirmado=true. "
-        "No Linux, desligar, reiniciar ou suspender o PC exige pedido explícito "
-        "ou confirmação específica da ação. Comandos administrativos "
-        "simples abrem a janela padrão de autenticação do sistema; nunca "
-        "coloque senha em comando ou no argumento entrada. Comandos "
-        "irreversíveis (formatar, registro, boot) são sempre bloqueados — "
-        "não tente variações. Se um comando travar e o "
-        "Vitor quiser parar, use cancelar_terminal. REGRA DE OURO: NUNCA "
-        "invente comando, nome de pacote ou flag. Se você não tem CERTEZA "
-        "absoluta do comando certo (principalmente pra instalar/desinstalar "
-        "algo), use descobrir_comando ANTES e só execute o que a pesquisa "
-        "confirmar."
+        "Executa um comando no terminal do PC do Vitor (Bash no Linux, "
+        "PowerShell no Windows: veja <ambiente>) e devolve código de saída, "
+        "tempo e saída (começo e fim, se for longa). Use quando o pedido puder ser "
+        "concluído INTEIRO por comando e não houver ferramenta própria: instalar "
+        "pacote sem assistente gráfico, serviços, informação do sistema, arquivos "
+        "em lote, scripts, checagens técnicas. Para configurar algo dentro de um "
+        "programa ou atravessar instalador gráfico, prefira executar_na_tela. "
+        "Prefira flags que evitem perguntas (dnf -y); senão responda em 'entrada' "
+        "(nunca senha). Comandos que instalam, desinstalam, matam processo, mexem "
+        "em serviço ou apagam podem voltar barrados: explique ao Vitor e só repita "
+        "o MESMO comando com confirmado=true depois do sim dele (com autonomia "
+        "experimental ligada e pedido explícito, o executor já libera). "
+        "Irreversíveis (formatar, boot, registro) são sempre bloqueados: não tente "
+        "variações. Não invente comando, pacote ou flag; sem certeza, use "
+        "descobrir_comando antes. Se o comando passar de esperar_ms (padrão 10 s), "
+        "ele continua em segundo plano e volta um sessao_id: acompanhe com "
+        "processo_ler. Travou e ele quer parar: cancelar_terminal."
     ),
     propriedades={
         "comando": {
@@ -1417,6 +1617,17 @@ registrar(Ferramenta(
             "description": ("Resposta pra um programa que pergunta via stdin "
                             "(ex.: 'S', 'N'). Nunca coloque senha aqui. Deixe vazio na maioria "
                             "das vezes."),
+        },
+        "esperar_ms": {
+            "type": "integer",
+            "description": ("Quanto esperar antes de devolver (250 a 30000; padrão 10000). "
+                            "Build, download ou servidor: deixe o padrão e acompanhe com processo_ler."),
+        },
+        "interativo": {
+            "type": "boolean",
+            "description": ("Roda num terminal de verdade (PTY), para programa que exige um: "
+                            "menu de instalador, ssh pedindo confirmação, REPL, top. Responda com "
+                            "processo_ler (enviar texto ou teclas: enter, cima, baixo, tab, ctrl-c)."),
         },
     },
     obrigatorios=["comando"],
@@ -1438,6 +1649,265 @@ registrar(Ferramenta(
     propriedades={},
     aviso="cancelando_terminal",
     executar=lambda: _terminal_cancelar(),
+))
+
+
+def _ler_arquivo(caminho: str, inicio: int = 1, linhas: int = 2000):
+    import edicao_arquivos
+    try:
+        return consulta(edicao_arquivos.ler(caminho, inicio, linhas))
+    except (edicao_arquivos.ErroEdicao, OSError) as e:
+        return recusa(str(e))
+
+
+def _ponto_antes_de_editar(caminhos, turno: str) -> str:
+    """Ponto de restauração antes da primeira edição do turno nessa pasta."""
+    import pontos_restauracao
+    import trabalho_codigo
+    avisos = []
+    for c in caminhos:
+        ident = pontos_restauracao.garantir(c, turno or "sem-turno")
+        raiz = pontos_restauracao.raiz_git(c)
+        trabalho_codigo.registrar_edicao(turno or "sem-turno", [c], ident,
+                                         str(raiz or Path(c).parent))
+        if ident is None and pontos_restauracao.ativo():
+            avisos.append(str(c))
+    return ("" if not avisos else
+            " (não consegui criar ponto de restauração para: " + ", ".join(avisos) + ")")
+
+
+def _editar_arquivo(caminho: str, buscar: str, substituir: str = "", todas: bool = False,
+                    turno: str = ""):
+    import edicao_arquivos
+    try:
+        alvo = edicao_arquivos.resolver(caminho)
+        aviso = _ponto_antes_de_editar([alvo], turno)
+        return edicao_arquivos.editar(caminho, buscar, substituir, todas) + aviso
+    except (edicao_arquivos.ErroEdicao, OSError) as e:
+        return recusa(str(e))
+
+
+def _aplicar_patch(patch: str, pasta: str = "", turno: str = "", aprovar_caminhos=None):
+    import patch_arquivos
+    avisos = []
+
+    def verificar(caminhos):
+        if callable(aprovar_caminhos):
+            aprovar_caminhos(caminhos)   # levanta PermissionError se negado
+        avisos.append(_ponto_antes_de_editar(caminhos, turno))
+    try:
+        return patch_arquivos.aplicar(patch, pasta, verificar=verificar) + "".join(avisos)
+    except PermissionError as e:
+        return recusa(str(e))
+    except (patch_arquivos.ErroPatch, OSError) as e:
+        return recusa(f"Nada foi alterado. {e}")
+
+
+registrar(Ferramenta(
+    nome="aplicar_patch",
+    grupo="geral",
+    descricao=(
+        "Muda VÁRIOS arquivos de uma vez, tudo ou nada (refatoração, renomear, mover, "
+        "criar e apagar juntos). Se um trecho não for achado, nada é gravado. Formato "
+        "(o mesmo do Codex):\n*** Begin Patch\n*** Update File: caminho\n@@ linha de contexto "
+        "(opcional)\n linha que fica\n-linha que sai\n+linha que entra\n*** Add File: novo.py\n"
+        "+conteúdo\n*** Delete File: velho.py\n*** End Patch\nUse '*** Move to: novo' logo "
+        "depois do Update File para renomear. Toda linha de trecho começa com espaço, - ou +; "
+        "inclua 2-3 linhas de contexto em volta de cada mudança. Caminhos relativos à 'pasta'."
+    ),
+    propriedades={
+        "patch": {"type": "string", "description": "O patch inteiro, de *** Begin Patch a *** End Patch."},
+        "pasta": {"type": "string", "description": "Raiz do projeto para os caminhos relativos (caminho completo)."},
+    },
+    obrigatorios=["patch"],
+    aviso="",
+    executar=lambda patch, pasta="", turno="", aprovar_caminhos=None:
+        _aplicar_patch(patch, pasta, turno, aprovar_caminhos),
+))
+
+
+def _atualizar_plano(plano, explicacao: str = "", turno: str = "", progresso=None):
+    import trabalho_codigo
+    texto = trabalho_codigo.atualizar_plano(turno or "sem-turno", plano, explicacao)
+    if callable(progresso):
+        try:
+            progresso("plano", {"passos": trabalho_codigo.turno(turno or "sem-turno").plano,
+                                "explicacao": explicacao[:300]})
+        except Exception:  # noqa: BLE001
+            pass
+    return consulta(texto)
+
+
+registrar(Ferramenta(
+    nome="atualizar_plano",
+    grupo="geral",
+    somente_leitura=True,
+    descricao=(
+        "Mostra e acompanha o plano de uma tarefa com várias etapas (refatoração, feature, "
+        "bug difícil). Mande a lista INTEIRA a cada atualização, com um passo em_andamento "
+        "por vez. Não use em tarefa simples de um passo."
+    ),
+    propriedades={
+        "plano": {"type": "array", "items": {"type": "object", "properties": {
+            "passo": {"type": "string"},
+            "estado": {"type": "string", "enum": ["pendente", "em_andamento", "concluido"]}},
+            "required": ["passo", "estado"]}},
+        "explicacao": {"type": "string", "description": "Por que o plano mudou (quando mudar)."},
+    },
+    obrigatorios=["plano"],
+    aviso="",
+    executar=lambda plano, explicacao="", turno="", progresso=None:
+        _atualizar_plano(plano, explicacao, turno, progresso),
+))
+
+
+def _revisar_mudancas(pasta: str = "", turno: str = ""):
+    import pontos_restauracao
+    import trabalho_codigo
+    t = trabalho_codigo.turno(turno or "sem-turno")
+    pontos = dict(t.pontos)
+    if pasta:
+        raiz = str(pontos_restauracao.raiz_git(pasta) or Path(os.path.expanduser(pasta)))
+        pontos = {r: i for r, i in pontos.items() if r == raiz} or pontos
+    if not pontos:
+        return recusa("Ainda não há ponto de restauração neste pedido: nada foi editado pelas "
+                      "ferramentas de arquivo. Para ver mudanças do git, use executar_terminal com git diff.")
+    partes = [f"== {r} (desde o ponto {i}) ==\n{pontos_restauracao.diff(i, r)}" for r, i in pontos.items()]
+    trabalho_codigo.registrar_revisao(turno or "sem-turno")
+    return consulta("\n\n".join(partes) + "\n\nConfira se o diff faz só o que foi pedido, "
+                    "sem sobra de depuração, e se nada ficou pela metade.")
+
+
+registrar(Ferramenta(
+    nome="revisar_mudancas",
+    grupo="geral",
+    somente_leitura=True,
+    descricao=("Mostra o diff de tudo que você mudou neste pedido, desde o ponto de restauração. "
+               "Use antes de concluir um trabalho de programação."),
+    propriedades={"pasta": {"type": "string", "description": "Opcional: só esta pasta/projeto."}},
+    obrigatorios=[],
+    executar=lambda pasta="", turno="": _revisar_mudancas(pasta, turno),
+))
+
+
+def _restaurar_ponto(ponto: str = "", pasta: str = "", listar: bool = False, turno: str = ""):
+    import pontos_restauracao
+    import trabalho_codigo
+    if listar or not ponto:
+        pontos = pontos_restauracao.listar(pasta or None)[:15]
+        if not pontos:
+            return consulta("Não há pontos de restauração guardados.")
+        return consulta("Pontos (mais recente primeiro):\n" + "\n".join(
+            f"- {p['id']} · {p['raiz']} · {p['motivo']}" for p in pontos))
+    try:
+        r = pontos_restauracao.restaurar(ponto, pasta or None)
+    except (ValueError, OSError, RuntimeError) as e:
+        return recusa(str(e))
+    trabalho_codigo.turno(turno or "sem-turno").codigo_editado.clear()
+    return (f"Voltei ao ponto {ponto}: {len(r['arquivos'])} arquivo(s) restaurado(s)."
+            + (f" O estado de antes da restauração ficou guardado no ponto {r['ponto_do_estado_anterior']}."
+               if r.get("ponto_do_estado_anterior") else ""))
+
+
+registrar(Ferramenta(
+    nome="restaurar_ponto",
+    grupo="geral",
+    destrutiva=True,
+    descricao=("Volta uma pasta de projeto ao ponto de restauração tirado antes das edições "
+               "(desfaz uma refatoração inteira). listar=true mostra os pontos. Restaurar também "
+               "guarda o estado atual antes, então pode ser desfeito."),
+    propriedades={"ponto": {"type": "string"}, "pasta": {"type": "string"},
+                  "listar": {"type": "boolean"}},
+    obrigatorios=[],
+    executar=lambda ponto="", pasta="", listar=False, turno="": _restaurar_ponto(ponto, pasta, listar, turno),
+))
+
+
+registrar(Ferramenta(
+    nome="ler_arquivo",
+    grupo="geral",
+    somente_leitura=True,
+    descricao=(
+        "Lê um arquivo de texto do PC (código, config, log, txt) com as linhas "
+        "numeradas, até 2000 por vez. Use antes de editar_arquivo. Para achar o "
+        "arquivo, use procurar_no_pc ou o terminal (rg --files, rg 'texto')."
+    ),
+    propriedades={
+        "caminho": {"type": "string", "description": "Caminho completo (/ ou ~)."},
+        "inicio": {"type": "integer", "description": "Primeira linha (padrão 1)."},
+        "linhas": {"type": "integer", "description": "Quantas linhas (máx. 2000)."},
+    },
+    obrigatorios=["caminho"],
+    executar=lambda caminho, inicio=1, linhas=2000: _ler_arquivo(caminho, inicio, linhas),
+))
+
+
+registrar(Ferramenta(
+    nome="editar_arquivo",
+    grupo="geral",
+    descricao=(
+        "Edita um arquivo de texto existente trocando um trecho por outro. Copie em "
+        "'buscar' o trecho como está no arquivo (algumas linhas inteiras, o bastante "
+        "pra ser único); 'substituir' é como ele deve ficar (vazio apaga o trecho). "
+        "Tolera diferença de espaço nas pontas e de aspas/travessões. Se o trecho "
+        "aparecer mais de uma vez, inclua mais contexto ou use todas=true. Devolve o "
+        "diff; não precisa reler o arquivo depois. Para criar arquivo novo, use "
+        "criar_arquivo_txt. Pode ser desfeito com desfazer_ultima_acao."
+    ),
+    propriedades={
+        "caminho": {"type": "string", "description": "Caminho completo (/ ou ~)."},
+        "buscar": {"type": "string", "description": "Trecho atual, copiado do arquivo."},
+        "substituir": {"type": "string", "description": "Como o trecho deve ficar."},
+        "todas": {"type": "boolean", "description": "Trocar todas as ocorrências."},
+    },
+    obrigatorios=["caminho", "buscar"],
+    aviso="",
+    executar=lambda caminho, buscar, substituir="", todas=False, turno="":
+        _editar_arquivo(caminho, buscar, substituir, todas, turno),
+))
+
+
+def _processo_ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False):
+    import processos
+    texto, ok = processos.ler(sessao_id, enviar=enviar, esperar_ms=esperar_ms, parar=bool(parar))
+    if not ok:
+        return recusa(texto)
+    # Ler a saída não muda nada; mandar texto ou parar, sim.
+    return texto if (enviar or parar) else consulta(texto)
+
+
+registrar(Ferramenta(
+    nome="processo_ler",
+    grupo="geral",
+    descricao=(
+        "Acompanha um comando que o executar_terminal deixou em segundo plano (veio "
+        "um sessao_id). Sem 'enviar', espera saída nova (5 s ou esperar_ms) e devolve "
+        "só o que é novo; quando terminar, vem o código de saída. 'enviar' manda texto "
+        "ao stdin do programa (ex.: 's', 'n') ou uma tecla: ctrl-c, ctrl-d, enter "
+        "(no modo interativo também cima, baixo, esquerda, direita, tab, esc). "
+        "parar=true encerra o processo. Não fique consultando sem motivo: entre "
+        "consultas, responda o Vitor."
+    ),
+    propriedades={
+        "sessao_id": {"type": "integer", "description": "O sessao_id devolvido pelo executar_terminal."},
+        "enviar": {"type": "string", "description": "Texto para o stdin, ou ctrl-c / ctrl-d / enter. Nunca senha."},
+        "esperar_ms": {"type": "integer", "description": "Quanto esperar por saída nova (leitura vazia: 5000 a 300000)."},
+        "parar": {"type": "boolean", "description": "Encerra o processo."},
+    },
+    obrigatorios=["sessao_id"],
+    aviso="",
+    executar=lambda sessao_id, enviar="", esperar_ms=None, parar=False:
+        _processo_ler(sessao_id, enviar, esperar_ms, parar),
+))
+
+
+registrar(Ferramenta(
+    nome="processos_listar",
+    grupo="geral",
+    somente_leitura=True,
+    descricao="Lista os comandos rodando em segundo plano, com sessao_id e estado.",
+    propriedades={},
+    executar=lambda: consulta(__import__("processos").listar()),
 ))
 
 
@@ -1492,9 +1962,7 @@ registrar(Ferramenta(
 def _ver_formularios():
     import navegador
     if not navegador.esta_conectado():
-        return recusa("A extensão Emily do navegador não está conectada. "
-                      "Peça ao Vitor pra conferir se a extensão está ativada "
-                      "e o navegador aberto, e tente de novo.")
+        return recusa(navegador.mensagem_sem_extensao())
     dados = navegador.ler_formularios()
     if not dados or dados.get("tipo") == "erro":
         return recusa("Não consegui ler os formulários da página. Detalhe: "
@@ -1555,7 +2023,7 @@ def _preencher_formularios(campos_json: str):
     import navegador
     import json as _json
     if not navegador.esta_conectado():
-        return recusa("A extensão Emily do navegador não está conectada.")
+        return recusa(navegador.mensagem_sem_extensao())
     try:
         campos = _json.loads(campos_json)
     except Exception as e:
@@ -1653,9 +2121,7 @@ registrar(Ferramenta(
 def _modo_bastidor(modo: str = "ligar"):
     import navegador
     if not navegador.esta_conectado():
-        return recusa("A extensão Emily do navegador não está conectada. "
-                      "Peça ao Vitor pra conferir se a extensão está ativada "
-                      "e o navegador aberto, e tente de novo.")
+        return recusa(navegador.mensagem_sem_extensao())
     modo = (modo or "ligar").strip().lower()
     if modo in ("ligar", "ativar", "on", "1", "true"):
         ativo = navegador.definir_modo_bastidor(True)
@@ -1711,9 +2177,7 @@ registrar(Ferramenta(
 def _exige_extensao():
     import navegador
     if not navegador.esta_conectado():
-        return recusa("A extensão Emily do navegador não está conectada. "
-                      "Peça ao Vitor pra conferir se a extensão está ativada "
-                      "e o navegador aberto, e tente de novo.")
+        return recusa(navegador.mensagem_sem_extensao())
     import navegador
     return navegador
 
@@ -1941,7 +2405,8 @@ registrar(Ferramenta(
         "(título e URL). PRIVACIDADE: só use quando o Vitor PEDIR explicitamente "
         "algo sobre as abas dele (\'que abas eu tenho aberto?\', \'acha aquela "
         "aba do curso\'). Nunca liste por conta própria por curiosidade. Ações "
-        "nas páginas sempre acontecem na ABA ATIVA, não nessa lista."
+        "nas páginas sempre acontecem na ABA ATIVA, não nessa lista: para baixar "
+        "o vídeo/áudio da aba aberta use listar_midias_da_aba, não esta."
     ),
     propriedades={},
     aviso="lendo_pagina",
@@ -1987,6 +2452,468 @@ registrar(Ferramenta(
 ))
 
 
+# ═════════════════════════════════════════════════════════════════
+# NAVEGADOR: PODERES AVANÇADOS (extensão 2.4 + navegador_poderes.py)
+# Controle real pelo chrome.debugger (só sob demanda), elementos numerados,
+# rede, segurança de site, downloads em lote, transcrição e formulários em massa.
+# ═════════════════════════════════════════════════════════════════
+
+def _resposta_extensao(r, oque: str):
+    if not r:
+        return recusa(f"A extensão não respondeu ao pedido de {oque}. Se ela acabou de ser "
+                      "atualizada, o Vitor precisa recarregar a extensão no navegador.")
+    if r.get("tipo") == "erro":
+        msg = str(r.get("mensagem", ""))
+        if "Ação desconhecida" in msg:
+            return recusa("A extensão do navegador ainda é a versão antiga. Peça ao Vitor "
+                          "pra recarregar a extensão Emily na página de extensões do Brave.")
+        return recusa(f"Não consegui {oque}: {msg}")
+    return None
+
+
+def _elementos_da_pagina(desenhar=True, limite=120):
+    nav = _exige_extensao()
+    if isinstance(nav, ResultadoFerramenta):
+        return nav
+    r = nav.enviar_comando_com_id("elementos_numerados", timeout=15,
+                                  desenhar=bool(desenhar), limite=int(limite or 120))
+    erro = _resposta_extensao(r, "listar os elementos da página")
+    if erro:
+        return erro
+    itens = r.get("itens") or []
+    linhas = [f"Página: {r.get('titulo', '')} — {r.get('url', '')}",
+              f"{len(itens)} elementos clicáveis visíveis (use o número em agir_na_pagina):"]
+    for it in itens:
+        desc = it.get("texto") or it.get("rotulo") or it.get("href") or "(sem texto)"
+        extra = f" [{it['tipo']}]" if it.get("tipo") else ""
+        rot = f" | rótulo: {it['rotulo']}" if it.get("rotulo") and it.get("rotulo") != it.get("texto") else ""
+        linhas.append(f"  {it['n']}. <{it['tag']}{extra}> {desc}{rot}")
+    if not itens:
+        linhas.append("  (nenhum; role a página ou espere carregar)")
+    return "\n".join(linhas)
+
+
+registrar(Ferramenta(
+    nome="elementos_da_pagina",
+    grupo="geral",
+    descricao=(
+        "REQUER a extensão Emily. Lista os elementos clicáveis VISÍVEIS da aba (botões, links, "
+        "campos, menus), cada um com um NÚMERO, e desenha as marcas na página por 20 s. É o "
+        "jeito mais preciso de agir: depois use agir_na_pagina com marca=<número>. Os números "
+        "valem até a página mudar; se mudar, liste de novo."
+    ),
+    propriedades={
+        "desenhar": {"type": "boolean", "description": "Desenhar as marcas na página (padrão true)."},
+        "limite": {"type": "integer", "description": "Máximo de elementos (padrão 120, até 300)."},
+    },
+    aviso="lendo_pagina",
+    executar=lambda desenhar=True, limite=120: _elementos_da_pagina(desenhar, limite),
+))
+
+
+def _agir_na_pagina(acao, marca=None, seletor="", texto="", tecla="", x=None, y=None,
+                    botao="esquerdo", cliques=1, limpar=False, enviar=False, caminhos_json="", vezes=1):
+    nav = _exige_extensao()
+    if isinstance(nav, ResultadoFerramenta):
+        return nav
+    alvo = {}
+    if marca not in (None, ""):
+        alvo["marca"] = int(marca)
+    if seletor:
+        alvo["seletor"] = seletor
+    if x not in (None, "") and y not in (None, ""):
+        alvo["x"], alvo["y"] = float(x), float(y)
+    acao = (acao or "").strip().lower()
+    if acao == "clicar":
+        if not alvo:
+            return recusa("Diga onde clicar: marca, seletor ou x/y.")
+        r = nav.enviar_comando_com_id("cdp_clicar", timeout=20, botao=botao, cliques=int(cliques or 1), **alvo)
+        erro = _resposta_extensao(r, "clicar")
+        return erro or f"Cliquei de verdade em {r.get('alvo') or r.get('tag') or 'x=%s y=%s' % (r.get('x'), r.get('y'))}."
+    if acao == "digitar":
+        r = nav.enviar_comando_com_id("cdp_digitar", timeout=30, texto=str(texto or ""),
+                                      limpar=bool(limpar), enviar=bool(enviar), **alvo)
+        erro = _resposta_extensao(r, "digitar")
+        return erro or f"Digitei {r.get('caracteres', 0)} caracteres" + (" e apertei Enter." if enviar else ".")
+    if acao == "tecla":
+        if not tecla:
+            return recusa("Faltou a tecla, tipo Enter, Escape ou Ctrl+a.")
+        r = nav.enviar_comando_com_id("cdp_tecla", timeout=15, tecla=tecla, vezes=int(vezes or 1))
+        erro = _resposta_extensao(r, "apertar a tecla")
+        return erro or f"Apertei {tecla}" + (f" {r.get('vezes')} vezes." if (r.get("vezes") or 1) > 1 else ".")
+    if acao == "anexar":
+        try:
+            caminhos = json.loads(caminhos_json) if caminhos_json.strip().startswith("[") else [caminhos_json]
+        except ValueError:
+            return recusa("caminhos_json precisa ser uma lista JSON de caminhos.")
+        caminhos = [os.path.abspath(os.path.expanduser(str(c))) for c in caminhos if str(c).strip()]
+        faltam = [c for c in caminhos if not os.path.isfile(c)]
+        if not caminhos or faltam:
+            return recusa("Arquivo não encontrado: " + ", ".join(faltam or ["(nenhum)"]))
+        r = nav.enviar_comando_com_id("cdp_anexar_arquivo", timeout=20, caminhos=caminhos, **alvo)
+        erro = _resposta_extensao(r, "anexar o arquivo")
+        return erro or f"Anexei {r.get('arquivos')} arquivo(s) no campo da página."
+    if acao == "soltar":
+        r = nav.enviar_comando_com_id("soltar_debugger", timeout=10)
+        return _resposta_extensao(r, "soltar o controle") or "Soltei o controle da aba (a barra de depuração some)."
+    return recusa("acao precisa ser clicar, digitar, tecla, anexar ou soltar.")
+
+
+registrar(Ferramenta(
+    nome="agir_na_pagina",
+    grupo="geral",
+    descricao=(
+        "REQUER a extensão Emily. Age na aba com mouse e teclado DE VERDADE (chrome.debugger): "
+        "funciona em site que ignora clique falso (React, Google, bancos de formulário). "
+        "acao=clicar|digitar|tecla|anexar|soltar. Alvo: marca (número de elementos_da_pagina, "
+        "preferido), seletor CSS ou x/y. digitar aceita limpar=true e enviar=true (Enter). "
+        "tecla aceita 'Enter', 'Escape', 'Tab', 'Ctrl+a', 'Shift+Tab', setas. anexar coloca "
+        "arquivos do PC num campo de upload (caminhos_json). Enquanto age, o navegador mostra "
+        "uma barra de depuração que some sozinha ~15 s depois. Não envie formulário nem "
+        "compre nada sem o Vitor confirmar."
+    ),
+    propriedades={
+        "acao": {"type": "string", "enum": ["clicar", "digitar", "tecla", "anexar", "soltar"]},
+        "marca": {"type": "integer", "description": "Número do elemento (elementos_da_pagina)."},
+        "seletor": {"type": "string", "description": "Seletor CSS, se não tiver marca."},
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "texto": {"type": "string", "description": "Texto para digitar."},
+        "tecla": {"type": "string", "description": "Tecla ou combinação."},
+        "vezes": {"type": "integer", "description": "Repetir a tecla (até 20)."},
+        "botao": {"type": "string", "enum": ["esquerdo", "direito", "meio"]},
+        "cliques": {"type": "integer", "description": "1 = clique, 2 = duplo."},
+        "limpar": {"type": "boolean", "description": "Apagar o campo antes de digitar."},
+        "enviar": {"type": "boolean", "description": "Apertar Enter depois de digitar."},
+        "caminhos_json": {"type": "string", "description": 'Para anexar: ["/caminho/arquivo.pdf"].'},
+    },
+    obrigatorios=["acao"],
+    aviso="lendo_pagina",
+    executar=lambda acao, **kw: _agir_na_pagina(acao, **kw),
+))
+
+
+def _rede_da_pagina(operacao="ler", filtro="", recarregar=False, id_requisicao="", limite=60):
+    nav = _exige_extensao()
+    if isinstance(nav, ResultadoFerramenta):
+        return nav
+    r = nav.enviar_comando_com_id("rede", timeout=20, operacao=operacao, filtro=filtro,
+                                  recarregar=bool(recarregar), id_requisicao=id_requisicao,
+                                  limite=int(limite or 60))
+    erro = _resposta_extensao(r, "mexer na rede da página")
+    if erro:
+        return erro
+    if operacao == "gravar":
+        return ("Comecei a gravar a rede da aba" + (" e recarreguei a página." if recarregar else ".")
+                + " A barra de depuração fica até eu parar (operacao=parar).")
+    if operacao == "parar":
+        return f"Parei de gravar. Ficaram {r.get('total', 0)} requisições guardadas pra consulta."
+    if operacao == "corpo":
+        return "Corpo da resposta" + (" (cortado em 20 mil caracteres)" if r.get("cortado") else "") + ":\n" + str(r.get("corpo", ""))
+    linhas = [f"{r.get('filtrados', 0)} de {r.get('total', 0)} requisições"
+              + ("" if r.get("gravando") else " (gravação parada)") + ":"]
+    for it in r.get("itens") or []:
+        linhas.append(f"  [{it.get('id')}] {it.get('metodo')} {it.get('status') or '—'} "
+                      f"{it.get('tipo')} {it.get('mime')} {it.get('bytes') or 0}B {it.get('url')}"
+                      + (f" ERRO {it['erro']}" if it.get("erro") else ""))
+    if r.get("total", 0) == 0:
+        linhas.append("  (nada gravado: use operacao=gravar antes)")
+    return "\n".join(linhas)
+
+
+registrar(Ferramenta(
+    nome="rede_da_pagina",
+    grupo="geral",
+    descricao=(
+        "REQUER a extensão Emily. Grava e consulta o tráfego de rede REAL da aba (chrome.debugger): "
+        "achar a URL verdadeira de um vídeo/arquivo/API, ver o que falhou, ler a resposta JSON de "
+        "uma requisição. operacao=gravar (recarregar=true pega tudo desde o início), ler (com "
+        "filtro por texto da URL, tipo ou mime), corpo (id_requisicao da lista) e parar. Pare "
+        "quando terminar, porque a barra de depuração fica enquanto grava."
+    ),
+    propriedades={
+        "operacao": {"type": "string", "enum": ["gravar", "ler", "corpo", "parar"]},
+        "filtro": {"type": "string"},
+        "recarregar": {"type": "boolean"},
+        "id_requisicao": {"type": "string"},
+        "limite": {"type": "integer"},
+    },
+    aviso="lendo_pagina",
+    executar=lambda **kw: _rede_da_pagina(**kw),
+))
+
+
+def _verificar_seguranca_site(url=""):
+    import navegador_poderes as np_
+    analise = None
+    url = (url or "").strip()
+    import navegador
+    if navegador.esta_conectado():
+        if not url:
+            atual = navegador.enviar_comando_com_id("obter_url_atual", timeout=8) or {}
+            url = str(atual.get("url") or "")
+        r = navegador.enviar_comando_com_id("seguranca_pagina", timeout=15)
+        if r and r.get("tipo") == "ok" and (not url or urlparse_host(r.get("url")) == urlparse_host(url)):
+            analise = r
+    if not url:
+        return recusa("Diga qual site checar (a extensão não está conectada pra eu pegar a aba atual).")
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    res = np_.avaliar_site(url, analise)
+    linhas = [f"Veredito pra {res['detalhes'].get('host', url)}: {res['veredito'].upper()} "
+              f"(risco {res['pontos']})."]
+    if res["alertas"]:
+        linhas.append("Alertas:")
+        linhas += [f"  - {a}" for a in res["alertas"]]
+    if res["positivos"]:
+        linhas.append("A favor:")
+        linhas += [f"  - {p}" for p in res["positivos"]]
+    linhas.append("Analisei " + ("a página aberta, " if analise else "só o endereço (sem a página), ")
+                  + "o certificado e a idade do domínio. Não é antivírus: site novo e limpo pode "
+                  "ser golpe, e site velho pode estar invadido.")
+    return "\n".join(linhas)
+
+
+def urlparse_host(u) -> str:
+    from urllib.parse import urlparse as _up
+    try:
+        return (_up(str(u or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+registrar(Ferramenta(
+    nome="verificar_seguranca_site",
+    grupo="geral",
+    descricao=(
+        "Checa se um site parece confiável: HTTPS e certificado, idade do domínio, domínio "
+        "imitando marca, IP cru, punycode, hospedagem grátis e, com a extensão, a própria "
+        "página (formulário de senha mandando pra outro domínio, iframes escondidos, frases "
+        "de golpe, scripts de terceiros). Vazio = a aba aberta. Use antes de o Vitor digitar "
+        "senha, pagar ou baixar algo de site desconhecido."
+    ),
+    propriedades={"url": {"type": "string", "description": "Site a checar. Vazio = aba atual."}},
+    aviso="pesquisar",
+    paralelizavel=True,
+    executar=lambda url="": _verificar_seguranca_site(url),
+))
+
+
+def _baixar_varios_navegador(urls_json="", ids_json=""):
+    nav = _exige_extensao()
+    if isinstance(nav, ResultadoFerramenta):
+        return nav
+    if ids_json.strip():
+        try:
+            ids = [int(i) for i in json.loads(ids_json)]
+        except (ValueError, TypeError):
+            return recusa("ids_json precisa ser uma lista de números.")
+        r = nav.enviar_comando_com_id("status_downloads", timeout=15, ids=ids)
+        erro = _resposta_extensao(r, "ver os downloads")
+        if erro:
+            return erro
+        nomes = {"in_progress": "baixando", "complete": "pronto", "interrupted": "falhou", "sumiu": "sumiu da lista"}
+        return "\n".join(
+            f"  #{d['download_id']}: {nomes.get(d.get('estado'), d.get('estado'))}"
+            + (f" {d['recebidos'] * 100 // d['total']}%" if d.get("estado") == "in_progress" and d.get("total") else "")
+            + (f" → {d['arquivo']}" if d.get("arquivo") else "") + (f" ({d['erro']})" if d.get("erro") else "")
+            for d in r.get("itens") or []) or "Nenhum download com esses números."
+    try:
+        urls = json.loads(urls_json)
+    except ValueError:
+        return recusa("urls_json precisa ser uma lista JSON de links.")
+    urls = [str(u).strip() for u in urls if str(u).strip()]
+    blobs = [u for u in urls if re.match(r"^(blob|data):", u, re.I)]
+    normais = [u for u in urls if re.match(r"^https?://", u, re.I)]
+    if not blobs and not normais:
+        return recusa("Nenhum link http/https, blob: ou data: válido.")
+    if len(normais) > 50:
+        return recusa("São mais de 50 links; manda em lotes de até 50 pra não ser bloqueado.")
+    linhas, ids = [], []
+    if normais:
+        r = nav.enviar_comando_com_id("baixar_lista", timeout=30 + len(normais) * 12, urls=normais)
+        erro = _resposta_extensao(r, "baixar os arquivos")
+        if erro:
+            return erro
+        for it in r.get("itens") or []:
+            if it.get("ok"):
+                ids.append(it["download_id"])
+                linhas.append(f"  #{it['download_id']} {it['url']}")
+            else:
+                linhas.append(f"  falhou {it['url']}: {it.get('motivo')}")
+    for b in blobs[:10]:
+        r = nav.enviar_comando_com_id("baixar_blob", timeout=60, url=b)
+        if r and r.get("tipo") == "ok":
+            ids.append(r["download_id"])
+            linhas.append(f"  #{r['download_id']} arquivo da página ({(r.get('tamanho') or 0) // 1024} KB)")
+        else:
+            linhas.append(f"  falhou blob: {(r or {}).get('mensagem', 'sem resposta')}")
+    return (f"Coloquei {len(ids)} download(s) na fila do navegador, indo pra pasta Downloads:\n"
+            + "\n".join(linhas) + (f"\nPra acompanhar: ids_json={json.dumps(ids)}" if ids else ""))
+
+
+registrar(Ferramenta(
+    nome="baixar_varios_navegador",
+    grupo="geral",
+    descricao=(
+        "REQUER a extensão Emily. Baixa VÁRIOS arquivos de uma vez pelo navegador do Vitor "
+        "(com a sessão dele), um após o outro com pausa curta, até 50 por vez. Aceita links "
+        "http/https e também blob:/data: da aba atual (arquivo gerado pela página). Com ids_json "
+        "mostra o andamento dos downloads já iniciados. Para vídeo/áudio de player use "
+        "listar_midias_da_aba; para um arquivo só, baixar_arquivo_navegador."
+    ),
+    propriedades={
+        "urls_json": {"type": "string", "description": 'Lista JSON de links: ["https://...", ...].'},
+        "ids_json": {"type": "string", "description": "Lista JSON de ids pra ver o andamento."},
+    },
+    aviso="baixando_arquivo",
+    executar=lambda urls_json="", ids_json="": _baixar_varios_navegador(urls_json, ids_json),
+))
+
+
+def _transcrever_midia(fonte="", idioma="", segundos=0):
+    import navegador_poderes as np_
+    fonte = (fonte or "").strip()
+    try:
+        if fonte.lower() in {"pc", "audio_do_pc", "sistema", "tocando"}:
+            if not segundos:
+                return recusa("Pra gravar o som do PC diga quantos segundos (até 1800).")
+            r = np_.gravar_audio_sistema(int(segundos), idioma)
+        else:
+            if not fonte or fonte.lower() in {"aba", "aba_atual"}:
+                import navegador
+                if not navegador.esta_conectado():
+                    return recusa("Sem a extensão conectada eu não sei qual é a aba. Me passa o link.")
+                atual = navegador.enviar_comando_com_id("obter_url_atual", timeout=8) or {}
+                fonte = str(atual.get("url") or "")
+                if not fonte.startswith("http"):
+                    return recusa("A aba atual não tem um link que eu consiga baixar.")
+            r = np_.transcrever_midia(fonte, idioma)
+    except Exception as exc:
+        return recusa("A transcrição falhou: " + str(exc)[:300])
+    texto = r.get("com_tempo") or r.get("texto") or ""
+    if not texto.strip():
+        return recusa("Não tinha fala reconhecível nesse áudio.")
+    corte = texto if len(texto) <= 12000 else texto[:12000] + "\n[...continua no arquivo]"
+    return (f"Transcrição pronta ({r.get('pedacos')} parte(s), idioma {r.get('idioma') or '?'}), "
+            f"salva em {r.get('arquivo')}:\n{corte}")
+
+
+registrar(Ferramenta(
+    nome="transcrever_midia",
+    grupo="geral",
+    descricao=(
+        "Transcreve vídeo ou áudio com Whisper (Groq), com marcação de tempo, e salva em TXT. "
+        "fonte = link (YouTube e tudo que o yt-dlp aceita), caminho de arquivo do PC, 'aba' "
+        "(o vídeo da aba aberta) ou 'pc' (grava o som que está tocando no PC por N segundos, "
+        "serve pra live, call, áudio que não tem link). Vídeo longo é dividido sozinho. "
+        "idioma opcional ('pt', 'en'); vazio detecta."
+    ),
+    propriedades={
+        "fonte": {"type": "string", "description": "Link, caminho, 'aba' ou 'pc'."},
+        "idioma": {"type": "string"},
+        "segundos": {"type": "integer", "description": "Só com fonte='pc': quanto gravar (até 1800)."},
+    },
+    aviso="pesquisar",
+    executar=lambda fonte="", idioma="", segundos=0: _transcrever_midia(fonte, idioma, segundos),
+))
+
+
+def _formularios_em_massa(operacao, planilha="", mapeamento_json="", url="", botao_enviar="",
+                          indice_formulario=None, inicio=0, limite=0, intervalo=3,
+                          confirmado_pelo_vitor=False):
+    import navegador_poderes as np_
+    import navegador
+    operacao = (operacao or "").strip().lower()
+    if operacao == "colunas":
+        try:
+            linhas = np_.ler_planilha(planilha)
+        except RuntimeError as exc:
+            return recusa(str(exc))
+        if not linhas:
+            return recusa("A planilha não tem linhas com dados.")
+        return (f"{len(linhas)} linhas. Colunas: {', '.join(linhas[0].keys())}.\n"
+                f"Primeira linha: {json.dumps(linhas[0], ensure_ascii=False)[:600]}")
+    if not navegador.esta_conectado():
+        return recusa(navegador.mensagem_sem_extensao())
+    if operacao == "gravar_receita":
+        try:
+            mapa = json.loads(mapeamento_json or "{}")
+        except ValueError:
+            return recusa("mapeamento_json inválido.")
+        if not isinstance(mapa, dict) or not mapa:
+            return recusa('mapeamento_json precisa ser {"coluna": "seletor" ou {"seletor":..., "frame_id":...}}.')
+        if not url:
+            atual = navegador.enviar_comando_com_id("obter_url_atual", timeout=8) or {}
+            url = str(atual.get("url") or "")
+        host = urlparse_host(url)
+        if not host:
+            return recusa("Não sei a URL do formulário.")
+        receita = {"url": url, "mapeamento": mapa, "botao_enviar": botao_enviar,
+                   "indice_formulario": indice_formulario, "gravado_em": time.strftime("%Y-%m-%d %H:%M")}
+        caminho = np_.salvar_receita(host, receita)
+        return f"Receita gravada pra {host} ({len(mapa)} campos) em {caminho}. Agora faça operacao=ensaiar."
+    if operacao not in {"ensaiar", "executar"}:
+        return recusa("operacao precisa ser colunas, gravar_receita, ensaiar ou executar.")
+    host = urlparse_host(url) if url else urlparse_host(
+        (navegador.enviar_comando_com_id("obter_url_atual", timeout=8) or {}).get("url"))
+    receita = np_.carregar_receita(host) if host else None
+    if not receita:
+        return recusa(f"Não tenho receita gravada pra {host or 'esse site'}. Leia o formulário e use gravar_receita.")
+    try:
+        linhas = np_.ler_planilha(planilha)
+    except RuntimeError as exc:
+        return recusa(str(exc))
+    enviar = operacao == "executar"
+    if enviar and not confirmado_pelo_vitor:
+        return recusa("Enviar em massa só depois de o Vitor conferir o ensaio e confirmar "
+                      "explicitamente. Faça operacao=ensaiar, mostre, e pergunte.")
+    resultado = np_.executar_em_massa(
+        linhas, receita, navegador, enviar=enviar,
+        intervalo=max(1.0, float(intervalo or 3)), inicio=max(0, int(inicio or 0)),
+        limite=int(limite) if limite else np_.MAX_LINHAS_MASSA)
+    partes = []
+    if not enviar:
+        partes.append("Ensaio: preenchi só a linha "
+                      + (str(resultado["relatorio"][0]["linha"]) if resultado["relatorio"] else "?")
+                      + " sem enviar. Peça pro Vitor conferir na tela antes de executar o lote.")
+    else:
+        partes.append(f"Enviei {resultado['enviadas']} de {resultado['total_linhas']} linhas.")
+    if resultado["parou"]:
+        partes.append("Parei: " + resultado["parou"]
+                      + (f". Pra continuar depois, use inicio={resultado['relatorio'][-1]['linha'] if resultado['relatorio'] else inicio}." if enviar else ""))
+    return " ".join(partes)
+
+
+registrar(Ferramenta(
+    nome="formularios_em_massa",
+    grupo="geral",
+    descricao=(
+        "REQUER a extensão Emily. Preenche o MESMO formulário várias vezes com as linhas de uma "
+        "planilha CSV, gravando o caminho uma vez e repetindo sem gastar modelo. Fluxo: "
+        "1) operacao=colunas (planilha) mostra as colunas; 2) ver_formularios_navegador na página; "
+        "3) gravar_receita com mapeamento_json {coluna: seletor} (+ botao_enviar opcional); "
+        "4) ensaiar preenche só UMA linha sem enviar, pro Vitor conferir; 5) executar envia uma "
+        "por uma, com pausa, e para na primeira falha. executar exige confirmado_pelo_vitor=true, "
+        "que você SÓ marca depois de ele dizer que pode enviar. Nunca invente dados."
+    ),
+    propriedades={
+        "operacao": {"type": "string", "enum": ["colunas", "gravar_receita", "ensaiar", "executar"]},
+        "planilha": {"type": "string", "description": "Caminho do CSV/TSV."},
+        "mapeamento_json": {"type": "string", "description": '{"Nome": "#nome", "Email": {"seletor": "#email", "frame_id": 3}}'},
+        "url": {"type": "string", "description": "URL do formulário. Vazio = aba atual."},
+        "botao_enviar": {"type": "string", "description": "Seletor do botão de enviar (opcional)."},
+        "indice_formulario": {"type": "integer"},
+        "inicio": {"type": "integer", "description": "Pular as primeiras N linhas (retomar)."},
+        "limite": {"type": "integer", "description": "Máximo de linhas nesta rodada."},
+        "intervalo": {"type": "number", "description": "Segundos entre envios (mín. 1, padrão 3)."},
+        "confirmado_pelo_vitor": {"type": "boolean"},
+    },
+    obrigatorios=["operacao"],
+    aviso="preenchendo_formulario",
+    executar=lambda operacao, **kw: _formularios_em_massa(operacao, **kw),
+))
+
+
 def _executar_javascript_pagina(codigo: str, frame_id=None):
     nav = _exige_extensao()
     if isinstance(nav, ResultadoFerramenta):
@@ -1996,7 +2923,16 @@ def _executar_javascript_pagina(codigo: str, frame_id=None):
         return recusa("O JavaScript falhou ou não devolveu nada: "
                       + str((r or {}).get("mensagem", "sem resposta da extensão")))
     sufixo = f" (frame {r['frame_id']})" if r.get("frame_id") not in (None, 0) else ""
-    return "Resultado" + sufixo + ": " + str(r.get("resultado", "(sem retorno)"))
+    valor = r.get("resultado")
+    if valor is None:
+        return ("Resultado" + sufixo + ": (o código rodou mas não devolveu valor; "
+                "confira se ele termina com return)")
+    if not isinstance(valor, str):
+        try:
+            valor = json.dumps(valor, ensure_ascii=False)
+        except (TypeError, ValueError):
+            valor = str(valor)
+    return "Resultado" + sufixo + ": " + valor
 
 
 registrar(Ferramenta(
@@ -2004,9 +2940,9 @@ registrar(Ferramenta(
     grupo="geral",
     descricao=(
         "O TERMINAL DO NAVEGADOR — acesso amplo ao DOM atual via JavaScript. "
-        "REQUER a extensão Emily ativada. Roda no mundo ISOLADO da extensão (por "
-        "isso funciona mesmo com CSP rígida), com document/window e APIs web, mas "
-        "sem acesso às variáveis JS privadas do site. Por padrão age no frame "
+        "REQUER a extensão Emily ativada. Roda na própria página pelo depurador "
+        "(funciona mesmo com CSP rígida e aceita await), com document/window e "
+        "APIs web; objetos voltam como JSON. Por padrão age no frame "
         "principal; passe frame_id somente quando outra ferramenta mostrar um. Use "
         "pra QUALQUER coisa que as outras ferramentas de navegador não cobrem: "
         "clicar botões complexos, expandir menus, ler tabelas dinâmicas, rolar "
@@ -2422,7 +3358,19 @@ registrar(Ferramenta(
 ))
 
 
+def _tv_abrir_pela_oracle(app: str):
+    """Na Oracle não há rede de casa: abre o app pelo Emily TV via relay."""
+    resposta, erro = _tv_relay("app", {"nome": (app or "").strip()})
+    falha = _tv_resultado_relay(resposta, erro, "")
+    if not falha.ok:
+        return falha
+    aberto = ((resposta or {}).get("resultado") or {}).get("resultado") or {}
+    nome = (aberto.get("app") or {}).get("name") or app
+    return consulta(f"{nome} aberto na TV.")
+
 def _tv_abrir_app(app: str):
+    if os.getenv("EMILY_RUNTIME_CLOUD") == "1":
+        return _tv_abrir_pela_oracle(app)
     tv = _importar_tv()
     resultado = tv.abrir_app(app)
     if resultado.startswith("ERRO"):
@@ -2567,6 +3515,8 @@ registrar(Ferramenta(
 
 
 def _tv_abrir_instalado(app: str):
+    if os.getenv("EMILY_RUNTIME_CLOUD") == "1":
+        return _tv_abrir_pela_oracle(app)
     resultado = _importar_tv().abrir_app_instalado(app)
     if not resultado.get("ok"):
         return recusa(resultado.get("mensagem", "ERRO: app não encontrado"))
@@ -2635,6 +3585,207 @@ registrar(Ferramenta(
         "posicao_segundos": {"type": "integer", "description": "Segundo inicial."},
         "velocidade": {"type": "number", "description": "0.25 a 2.0."},
     }, aviso="mexendo_na_tv", executar=_tv_tocar_cloud,
+))
+
+# ─── Emily TV 3.x pela Oracle: funciona fora da rede de casa e sem a API local
+
+def _tv_relay(tipo: str, dados: dict, esperar: float = 12.0):
+    tv = _importar_tv()
+    try:
+        return tv.tv_relay_comando(tipo, dados, esperar=esperar), ""
+    except (tv.TvRelayError, ValueError) as exc:
+        return None, str(exc)
+
+def _tv_resultado_relay(resposta, erro: str, sucesso: str, muda: bool = True):
+    if resposta is None:
+        return recusa(f"Não deu pra mandar pra TV: {erro}")
+    problema = _importar_tv().descrever_comando_tv(resposta)
+    if problema:
+        return recusa(problema)
+    return ResultadoFerramenta(texto=sucesso, ok=True, mudou=muda)
+
+def _tv_falar(texto: str, tipo: str = "falar", segundos: int = 0):
+    texto = (texto or "").strip()
+    if not texto:
+        return recusa("Faltou o texto pra mostrar na TV.")
+    tipo = "aviso" if tipo == "aviso" else "falar"
+    dados = {"texto": texto[:600]}
+    if segundos:
+        dados["segundos"] = max(2, min(int(segundos), 60))
+    resposta, erro = _tv_relay(tipo, dados)
+    return _tv_resultado_relay(resposta, erro, "Mostrei na tela da TV.")
+
+registrar(Ferramenta(
+    nome="falar_na_tv",
+    descricao=("Mostra uma fala ou um aviso seu por cima do que está passando na TV, "
+               "sem pausar o vídeo. tipo=falar vira legenda embaixo; tipo=aviso, um "
+               "cartão no canto de cima. Funciona pela Oracle, até fora de casa."),
+    propriedades={
+        "texto": {"type": "string", "description": "O que aparece na tela."},
+        "tipo": {"type": "string", "enum": ["falar", "aviso"]},
+        "segundos": {"type": "integer", "description": "Quanto tempo fica (2-60). Vazio = automático."},
+    }, obrigatorios=["texto"], aviso="mexendo_na_tv", executar=_tv_falar,
+))
+
+def _tv_mostrar(url: str, titulo: str = "", tipo: str = ""):
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return recusa("Preciso de um link http ou https pra mandar pra TV.")
+    dados = {"url": url}
+    if titulo:
+        dados["titulo"] = titulo[:120]
+    if tipo in ("imagem", "video", "link"):
+        dados["tipo"] = tipo
+    resposta, erro = _tv_relay("mostrar", dados, esperar=20.0)
+    tipo_aberto = ((resposta or {}).get("resultado") or {}).get("tipo") or "link"
+    return _tv_resultado_relay(resposta, erro, f"Abri na TV ({tipo_aberto}).")
+
+registrar(Ferramenta(
+    nome="mostrar_na_tv",
+    descricao=("Abre na TV um link, foto ou vídeo que o Vitor mandou: imagem em tela "
+               "cheia, vídeo direto (mp4, m3u8...) no player da Emily e o resto, tipo "
+               "YouTube, no app certo da TV."),
+    propriedades={
+        "url": {"type": "string", "description": "Link completo."},
+        "titulo": {"type": "string", "description": "Legenda opcional."},
+        "tipo": {"type": "string", "enum": ["imagem", "video", "link"],
+                 "description": "Vazio = descobre pelo link."},
+    }, obrigatorios=["url"], aviso="mexendo_na_tv", executar=_tv_mostrar,
+))
+
+_TV_MIDIA_ACOES = ["estado", "tocar", "pausar", "alternar", "proxima", "anterior",
+                   "parar", "avancar", "voltar"]
+
+def _tv_midia(acao: str = "estado"):
+    if acao not in _TV_MIDIA_ACOES:
+        return recusa(f"Ação de mídia desconhecida: {acao}")
+    resposta, erro = _tv_relay("midia", {"acao": acao})
+    if acao != "estado":
+        return _tv_resultado_relay(resposta, erro, f"Mídia da TV: {acao} feito.")
+    falha = _tv_resultado_relay(resposta, erro, "")
+    if not falha.ok:
+        return falha
+    m = (resposta.get("resultado") or {}).get("midia") or {}
+    if not m.get("titulo") and not m.get("app"):
+        return consulta("Nada tocando na TV agora.")
+    partes = [m.get("titulo") or "(sem título)"]
+    if m.get("artista"):
+        partes.append(f"de {m['artista']}")
+    partes.append(f"no {m.get('app', '?')}, {m.get('estado', '?')}")
+    return consulta("Na TV: " + " ".join(partes) + ".")
+
+registrar(Ferramenta(
+    nome="midia_tv",
+    descricao=("Vê o que está passando na TV (app, título, se tá pausado) ou controla "
+               "a reprodução de qualquer app: pausar, tocar, próxima, avançar etc."),
+    propriedades={"acao": {"type": "string", "enum": _TV_MIDIA_ACOES}},
+    aviso="mexendo_na_tv", executar=_tv_midia,
+))
+
+def _tv_tela(acao: str = "ler", texto: str = ""):
+    if acao == "clicar":
+        if not (texto or "").strip():
+            return recusa("Faltou o texto do botão pra clicar na TV.")
+        resposta, erro = _tv_relay("ui_clicar", {"texto": texto.strip()})
+        return _tv_resultado_relay(resposta, erro, f"Cliquei em '{texto.strip()}' na TV.")
+    resposta, erro = _tv_relay("ui_ler", {"limite": 60})
+    falha = _tv_resultado_relay(resposta, erro, "")
+    if not falha.ok:
+        return falha
+    r = resposta.get("resultado") or {}
+    itens = r.get("itens") or r.get("textos") or []
+    linhas = []
+    for item in itens[:60]:
+        if isinstance(item, dict):
+            marca = (" [clicável]" if item.get("clicavel") else "") + (" [foco]" if item.get("foco") else "")
+            linhas.append(f"- {item.get('texto', '')}{marca}")
+        else:
+            linhas.append(f"- {item}")
+    cab = f"Tela da TV ({r.get('pacote', '?')}):"
+    return consulta(cab + ("\n" + "\n".join(linhas) if linhas else " nada legível."))
+
+registrar(Ferramenta(
+    nome="tela_tv",
+    descricao=("Lê os textos e botões que estão na tela da TV (acao=ler) ou clica num "
+               "botão pelo nome (acao=clicar, texto=nome). Mais confiável que ficar "
+               "apertando seta."),
+    propriedades={
+        "acao": {"type": "string", "enum": ["ler", "clicar"]},
+        "texto": {"type": "string", "description": "Nome do botão, para clicar."},
+    }, aviso="mexendo_na_tv", executar=_tv_tela,
+))
+
+_TV_ROTEIROS = ["youtube_buscar", "youtube_ultimo", "shinokai_abrir", "shinokai_continuar", "ultimo"]
+
+def _tv_assistir(roteiro: str = "", busca: str = "", passos=None):
+    if passos:
+        if not isinstance(passos, list):
+            return recusa("passos precisa ser uma lista de passos.")
+        resposta, erro = _tv_relay("ui_roteiro", {"passos": passos[:40]}, esperar=45)
+    else:
+        if roteiro not in _TV_ROTEIROS:
+            return recusa("Roteiro desconhecido: use um da lista ou mande passos.")
+        if roteiro in ("youtube_buscar", "shinokai_abrir") and not (busca or "").strip():
+            return recusa("Faltou o nome do vídeo ou do anime.")
+        resposta, erro = _tv_relay("ui_roteiro", {"pronto": roteiro, "busca": (busca or "").strip()[:120]}, esperar=40)
+    if resposta is None:
+        return recusa(f"Não deu pra mandar pra TV: {erro}")
+    if resposta.get("estado") != "concluido":
+        return recusa(_importar_tv().descrever_comando_tv(resposta))
+    r = resposta.get("resultado") or {}
+    if not r.get("ok"):
+        tela = ", ".join(str(t) for t in (r.get("tela") or [])[:20])
+        return recusa(f"O roteiro parou ({r.get('erro')}). Na tela agora: {tela or 'nada legível'}. "
+                      "Dá pra seguir com tela_tv (ler/clicar) ou mandar passos ajustados.")
+    alvo = r.get("titulo") or r.get("busca") or ""
+    return ResultadoFerramenta(texto=f"Abri na TV{': ' + alvo if alvo else ''} ({r.get('ms', '?')} ms).",
+                               ok=True, mudou=True)
+
+registrar(Ferramenta(
+    nome="assistir_na_tv",
+    descricao=("Abre um conteúdo específico dentro de um app da TV, já tocando, pela acessibilidade "
+               "(rápido, sem print). Roteiros prontos: youtube_buscar (busca=nome do vídeo), "
+               "youtube_ultimo (último vídeo visto, no ponto em que parou), shinokai_abrir "
+               "(busca=nome do anime), shinokai_continuar (último anime/episódio), ultimo "
+               "(o último visto em qualquer app). Para OUTRO app, mande passos: lista de "
+               "{acao: abrir(app)|esperar(texto|textos)|clicar(texto|textos, depois_de, exato, opcional)|"
+               "digitar(texto, apagar, vazio)|voltar|voltar_ate(textos)|pausa(ms)}. Leia a tela com "
+               "tela_tv antes, se não souber os nomes dos botões."),
+    propriedades={
+        "roteiro": {"type": "string", "enum": _TV_ROTEIROS},
+        "busca": {"type": "string", "description": "Nome do vídeo ou anime."},
+        "passos": {"type": "array", "items": {"type": "object"},
+                   "description": "Roteiro livre para apps sem roteiro pronto."},
+    }, aviso="mexendo_na_tv", executar=_tv_assistir,
+))
+
+def _tv_ouvir():
+    resposta, erro = _tv_relay("ouvir", {})
+    return _tv_resultado_relay(resposta, erro,
+                               "Abri o microfone na TV; o que o Vitor falar chega pra você.")
+
+registrar(Ferramenta(
+    nome="ouvir_pela_tv",
+    descricao="Abre o microfone do controle da TV pro Vitor falar com você do sofá.",
+    aviso="mexendo_na_tv", executar=_tv_ouvir,
+))
+
+def _tv_protetor(clima: str = "", agenda: str = "", lol: str = "", recado: str = ""):
+    dados = {k: v[:300] for k, v in
+             {"clima": clima, "agenda": agenda, "lol": lol, "recado": recado}.items() if v}
+    if not dados:
+        return recusa("Nada pra atualizar no protetor de tela da TV.")
+    resposta, erro = _tv_relay("sonho", dados)
+    return _tv_resultado_relay(resposta, erro, "Atualizei o protetor de tela da TV.")
+
+registrar(Ferramenta(
+    nome="protetor_tela_tv",
+    descricao=("Atualiza o que aparece no protetor de tela da Emily na TV: clima, "
+               "agenda, última de LoL e um recado curto."),
+    propriedades={
+        "clima": {"type": "string"}, "agenda": {"type": "string"},
+        "lol": {"type": "string"}, "recado": {"type": "string"},
+    }, aviso="mexendo_na_tv", executar=_tv_protetor,
 ))
 
 
@@ -3262,9 +4413,86 @@ def _playlist_info(nome: str) -> str:
 # CATÁLOGO — INTERNET E TELA
 # ═════════════════════════════════════════════════════════════════
 
-def _pesquisar(consulta: str, profundidade: str = "normal") -> ResultadoFerramenta:
+# Turnos em que a pesquisa a fundo já rodou. Depois dela, o modelo tendia a
+# disparar várias pesquisas comuns "pra confirmar detalhe" (medido em 17/10:
+# +7 pesquisas e 166 s num pedido que a pesquisa a fundo já respondia).
+_TURNOS_COM_PESQUISA_A_FUNDO: Dict[str, int] = {}
+# O que as pesquisas comuns de cada turno já coletaram. Se a pesquisa a fundo
+# vier depois no MESMO pedido, começa daqui em vez de repetir as buscas
+# (medido em 17/10: duas pesquisas profundas antes da a fundo, refeitas).
+_COLETADO_POR_TURNO: Dict[str, dict] = {}
+
+# Pedido do Vitor que já pede a pesquisa a fundo: vai direto pra ela.
+_PEDE_A_FUNDO = re.compile(
+    r"\b(pesquis\w*|busca\w*|procur\w*|investig\w*|apur\w*)\b[^.?!\n]{0,40}\b"
+    r"(a fundo|completa|detalhad\w*|aprofundad\w*|profund\w*|bem feita|minuciosa)\b"
+    r"|\b(a fundo|aprofund\w*)\b[^.?!\n]{0,30}\b(pesquis\w*|busca\w*|investig\w*)\b",
+    re.IGNORECASE)
+
+
+def pedido_pede_a_fundo(texto: str) -> bool:
+    return bool(_PEDE_A_FUNDO.search(texto or ""))
+
+
+def _juntar_coletado(destino: dict, novo: dict) -> None:
+    destino.setdefault("fontes", {}).update(novo.get("fontes") or {})
+    for c in novo.get("consultas") or []:
+        if c not in destino.setdefault("consultas", []):
+            destino["consultas"].append(c)
+    destino["brave"] = int(destino.get("brave") or 0) + int(novo.get("brave") or 0)
+
+
+def _pesquisar(consulta: str, profundidade: str = "normal", foco: str = "",
+               progresso=None, dono: bool = True, turno: str = "",
+               pedido: str = "") -> ResultadoFerramenta:
     import pesquisa
-    resultado = pesquisa.pesquisar(consulta, profundidade=profundidade)
+    if (dono and profundidade != "a_fundo" and pedido_pede_a_fundo(pedido)
+            and turno not in _TURNOS_COM_PESQUISA_A_FUNDO):
+        # O Vitor pediu pesquisa a fundo, mas o modelo escolheu outra
+        # profundidade: as buscas soltas seriam refeitas pela a fundo depois.
+        profundidade = "a_fundo"
+        consulta = pedido.strip()[:500] or consulta
+    if turno and turno in _TURNOS_COM_PESQUISA_A_FUNDO:
+        _TURNOS_COM_PESQUISA_A_FUNDO[turno] += 1
+        if _TURNOS_COM_PESQUISA_A_FUNDO[turno] > 2:
+            return recusa("A pesquisa a fundo deste pedido já foi feita e conferida. Responda "
+                          "agora com ela; diga o que ficou sem confirmação em vez de pesquisar de novo.")
+        # Uma pesquisa curta extra ainda vale (um detalhe que ficou de fora).
+        profundidade = "rapida"
+    if profundidade == "a_fundo" and not dono:
+        # A pesquisa a fundo gasta até 12 buscas pagas: só o Vitor dispara.
+        profundidade = "profunda"
+    if profundidade == "a_fundo":
+        import pesquisa_a_fundo
+        try:
+            import modelo
+            parar = modelo.turno_cancelado
+        except Exception:  # noqa: BLE001
+            parar = None
+
+        def etapa(texto):
+            if callable(progresso):
+                try:
+                    progresso("etapa", {"texto": texto, "ferramenta": "pesquisar_internet"})
+                except Exception:  # noqa: BLE001 - enfeite nunca derruba a pesquisa
+                    pass
+        resultado = pesquisa_a_fundo.pesquisar_a_fundo(
+            consulta, progresso=etapa, parar=parar,
+            anteriores=_COLETADO_POR_TURNO.pop(turno, None) if turno else None)
+        if turno:
+            if len(_TURNOS_COM_PESQUISA_A_FUNDO) > 200:
+                _TURNOS_COM_PESQUISA_A_FUNDO.clear()
+            _TURNOS_COM_PESQUISA_A_FUNDO[turno] = 1
+        if "afirmações conferidas" not in resultado:
+            return recusa(resultado)
+        return ResultadoFerramenta(texto=resultado[:30000], ok=True, mudou=False)
+    coletado: dict = {}
+    resultado = pesquisa.pesquisar(consulta, profundidade=profundidade, foco=foco,
+                                   coletadas=coletado)
+    if turno and coletado:
+        if len(_COLETADO_POR_TURNO) > 50:
+            _COLETADO_POR_TURNO.clear()
+        _juntar_coletado(_COLETADO_POR_TURNO.setdefault(turno, {}), coletado)
     if not resultado or not resultado.startswith("PESQUISA WEB INVISÍVEL"):
         return recusa(
             (resultado or "A pesquisa não retornou fontes.")
@@ -3287,7 +4515,9 @@ registrar(Ferramenta(
         "padrão, e 'profunda' quando ele pedir algo complexo, comparar várias "
         "coisas, ou quiser bastante detalhe (com teto maior de fontes, mas "
         "parando cedo se a evidência já for suficiente)."
-        " A pesquisa comum roda totalmente em segundo plano: não abre Brave, "
+        " Junta web (Brave), Wikipédia e, quando faz sentido, Google Notícias, "
+        "Google Trends e YouTube, e marca os valores que mais de um site confirma. "
+        "A pesquisa comum roda totalmente em segundo plano: não abre Brave, "
         "Chrome, janela ou aba e não precisa da extensão. Compare as fontes "
         "coletadas, priorize fontes oficiais para versões atuais e sinalize "
         "divergências ou evidência insuficiente. Se não houver fontes úteis, "
@@ -3300,14 +4530,28 @@ registrar(Ferramenta(
         },
         "profundidade": {
             "type": "string",
-            "enum": ["rapida", "normal", "profunda"],
-            "description": "Teto, não meta fixa: rapida (até 5 fontes), normal (até 8), profunda (até 12 fontes e consultas extras só se faltar evidência).",
+            "enum": ["rapida", "normal", "profunda", "a_fundo"],
+            "description": ("Teto, não meta fixa: rapida (até 5 fontes), normal (até 8), profunda (até 12 "
+                            "fontes e consultas extras só se faltar evidência). a_fundo: pesquisa em várias "
+                            "rodadas (planeja perguntas, lê páginas inteiras, busca o que falta e confere cada "
+                            "afirmação contra a fonte); leva de 1 a 3 minutos. Use a_fundo quando o Vitor pedir "
+                            "pesquisa a fundo/completa/detalhada, comparação séria, ou algo em que errar custa "
+                            "caro (compra, saúde, dinheiro); avise que vai levar um pouco."),
+        },
+        "foco": {
+            "type": "string",
+            "enum": ["geral", "noticias", "tendencias", "youtube"],
+            "description": ("Opcional (é detectado sozinho). noticias: fato recente (Google Notícias); "
+                            "tendencias: o que está em alta/viral (Google Trends + mais lidos da Wikipédia); "
+                            "youtube: vídeos, canal ou confirmar um vídeo (views, data, descrição; aceita link)."),
         },
     },
     obrigatorios=["consulta"],
     aviso="pesquisar",
     somente_leitura=True,
-    executar=lambda consulta, profundidade="normal": _pesquisar(consulta, profundidade),
+    executar=lambda consulta, profundidade="normal", foco="", progresso=None, dono=True, turno="",
+                    pedido="":
+        _pesquisar(consulta, profundidade, foco, progresso, dono, turno, pedido),
 ))
 
 
@@ -3317,12 +4561,19 @@ def _ver_tela(pergunta: Optional[str] = None) -> str:
 
     imagem = visao.capturar_tela()
     if not imagem:
-        return "Não consegui capturar a tela agora."
-    if pergunta:
-        resposta = modelo.analisar_tela_com_pergunta(imagem, pergunta)
-    else:
-        resposta = modelo.analisar_tela(imagem)
-    return resposta or "Não consegui interpretar o que está na tela."
+        return recusa("Não consegui capturar a tela agora.")
+    # Como ferramenta, a análise volta como DADO pra Emily decidir o que falar.
+    # Antes ela usava a análise com personalidade, que já entrava no histórico
+    # como fala da Emily: saía no chat uma descrição atrás da outra.
+    resposta = modelo.analisar_imagem_arquivo(
+        [imagem], pergunta or "O que está na tela agora? Descreva o essencial.",
+        "Imagem 1: captura da tela do Vitor agora. Se a janela da própria Emily "
+        "estiver por cima, diga isso em vez de descrevê-la como o conteúdo.")
+    if not resposta:
+        return recusa("Capturei a tela, mas o modelo de visão não respondeu.")
+    return ResultadoFerramenta(
+        "Análise da tela (dado pra você; responda ao Vitor com suas palavras, "
+        "sem repetir isto cru):\n" + resposta, ok=True, mudou=False)
 
 
 registrar(Ferramenta(
@@ -3342,6 +4593,56 @@ registrar(Ferramenta(
     aviso="analisando_tela",
     somente_leitura=True,
     executar=_ver_tela,
+))
+
+
+def _ver_imagem_arquivo(caminho: str, pergunta: str = "", recorte: str = "",
+                        grade: bool = False, comparar_com: str = ""):
+    import imagem_arquivo
+    import modelo
+
+    try:
+        img, desc = imagem_arquivo.preparar(caminho, recorte, bool(grade))
+        imagens, descricoes = [imagem_arquivo.para_base64(img)], [f"Imagem 1: {desc}"]
+        if comparar_com and comparar_com.strip():
+            img2, desc2 = imagem_arquivo.preparar(comparar_com, recorte, bool(grade))
+            imagens.append(imagem_arquivo.para_base64(img2))
+            descricoes.append(f"Imagem 2: {desc2}")
+    except imagem_arquivo.ErroImagem as e:
+        return recusa(f"Não consegui abrir a imagem: {e}.")
+    resposta = modelo.analisar_imagem_arquivo(
+        imagens, pergunta or "Descreva o conteúdo e qualquer defeito visível.",
+        "\n".join(descricoes))
+    if not resposta:
+        return recusa("A imagem abriu, mas o modelo de visão não respondeu. Tente de novo.")
+    return ResultadoFerramenta(
+        "\n".join(descricoes) + "\n\nAnálise (dado pra você; não repita cru ao Vitor):\n"
+        + resposta, ok=True, mudou=False)
+
+
+registrar(Ferramenta(
+    nome="ver_imagem_arquivo",
+    descricao=(
+        "Olha um ARQUIVO de imagem do PC direto, sem print da tela: PNG, JPG, "
+        "WebP, .ora/.kra (imagem mesclada) e .psd. Use pra conferir resultado "
+        "que você gerou (prévia, camada exportada, comparação) em vez de abrir "
+        "o arquivo e chamar ver_tela. Aceita recorte em pixels do arquivo pra "
+        "ampliar um detalhe, grade com coordenadas reais e uma segunda imagem "
+        "pra comparar. Transparência aparece como xadrez. Só lê."
+    ),
+    propriedades={
+        "caminho": {"type": "string", "description": "Caminho completo do arquivo (/ ou ~)."},
+        "pergunta": {"type": "string", "description": "O que verificar na imagem."},
+        "recorte": {"type": "string",
+                    "description": "Opcional: 'x0,y0,x1,y1' em pixels do arquivo, pra ampliar."},
+        "grade": {"type": "boolean",
+                  "description": "Desenha grade com coordenadas do arquivo, pra localizar defeitos."},
+        "comparar_com": {"type": "string",
+                         "description": "Opcional: outra imagem pra comparar, com o mesmo recorte."},
+    },
+    obrigatorios=["caminho"],
+    somente_leitura=True,
+    executar=_ver_imagem_arquivo,
 ))
 
 
@@ -3386,6 +4687,8 @@ registrar(Ferramenta(
 
 
 def _tv_abrir_instalado(app: str):
+    if os.getenv("EMILY_RUNTIME_CLOUD") == "1":
+        return _tv_abrir_pela_oracle(app)
     resultado = _importar_tv().abrir_app_instalado(app)
     if not resultado.get("ok"):
         return recusa(resultado.get("mensagem", "ERRO: app não encontrado"))
@@ -3469,6 +4772,91 @@ registrar(Ferramenta(
     obrigatorios=["objetivo"],
     aviso="agente_ui_iniciando",
     executar=_executar_na_tela,
+))
+
+
+def resumo_estado_agente_visual(estado: dict) -> str:
+    """Texto curto e factual do estado do agente visual, sem miniaturas."""
+    import time as _t
+
+    nome = estado.get("estado") or "parado"
+    if not estado.get("ativo"):
+        partes = [f"Agente visual: {nome} (não está rodando)."]
+        if estado.get("objetivo"):
+            partes.append(f"Última tarefa: {estado['objetivo'][:200]}")
+        if estado.get("erro"):
+            partes.append(f"Erro: {estado['erro'][:200]}")
+        if estado.get("mensagem"):
+            partes.append(f"Mensagem final: {estado['mensagem'][:200]}")
+        return "\n".join(partes)
+    linhas = [
+        f"Agente visual: {nome}, passo {estado.get('passo', 0)} de {estado.get('max_passos', '?')}.",
+        f"Tarefa: {(estado.get('objetivo') or '')[:300]}",
+    ]
+    atualizado = estado.get("atualizado_em")
+    if atualizado:
+        linhas.append(f"Última mudança há {int(max(0, _t.time() - atualizado))} s.")
+    if nome == "aguardando_confirmacao":
+        tipo = estado.get("tipo_pergunta") or "pergunta"
+        linhas.append(f"ESPERANDO O VITOR ({tipo}): {(estado.get('mensagem') or '')[:300]}. "
+                      "A pergunta é do agente, não sua; não responda por ele.")
+    elif nome == "pausado":
+        linhas.append("Está pausado esperando retomar.")
+    if estado.get("ultima_acao"):
+        linhas.append(f"Última ação: {estado['ultima_acao'][:200]}")
+    if estado.get("pensamento"):
+        linhas.append(f"Pensando: {estado['pensamento'][:200]}")
+    historico = [h for h in (estado.get("historico") or []) if h][-4:]
+    if historico:
+        linhas.append("Últimos registros:\n" + "\n".join(f"- {h[:160]}" for h in historico))
+    return "\n".join(linhas)
+
+
+def _estado_agente_visual():
+    import agente_ui
+    return ResultadoFerramenta(
+        resumo_estado_agente_visual(agente_ui.estado_agente_ui(miniaturas=False)),
+        ok=True, mudou=False)
+
+
+registrar(Ferramenta(
+    nome="estado_agente_visual",
+    descricao=(
+        "Diz o que o agente visual (executar_na_tela) está fazendo AGORA: se "
+        "roda, em que passo, a última ação, e se está pausado ou esperando "
+        "uma resposta do Vitor. Use pra acompanhar o agente em vez de tirar "
+        "print da tela, e antes de dizer que ele travou ou terminou."
+    ),
+    propriedades={},
+    somente_leitura=True,
+    executar=_estado_agente_visual,
+))
+
+
+def _parar_agente_visual():
+    import agente_ui
+    antes = agente_ui.estado_agente_ui(miniaturas=False)
+    if not antes.get("ativo"):
+        return ResultadoFerramenta("O agente visual já estava parado.", ok=True, mudou=False)
+    agente_ui.parar_agente_ui()
+    terminou = agente_ui.sessao_agente_ui().aguardar(8.0)
+    depois = agente_ui.estado_agente_ui(miniaturas=False)
+    if terminou or not depois.get("ativo"):
+        return ResultadoFerramenta("Parei o agente visual; ele não está mais mexendo na tela.")
+    return recusa("Mandei o agente visual parar, mas ele ainda está encerrando o passo "
+                  f"atual (estado: {depois.get('estado')}). Confira de novo em instantes.")
+
+
+registrar(Ferramenta(
+    nome="parar_agente_visual",
+    descricao=(
+        "Para o agente visual que está mexendo na tela e espera ele soltar o "
+        "mouse e o teclado. Use quando o Vitor pedir, e SEMPRE antes de dar o "
+        "resumo final de uma tarefa em que você usou executar_na_tela, pra ele "
+        "não continuar mexendo sozinho."
+    ),
+    propriedades={},
+    executar=_parar_agente_visual,
 ))
 
 # ═════════════════════════════════════════════════════════════════
@@ -3818,6 +5206,21 @@ def _registrar_catalogo_imagem() -> None:
 _registrar_catalogo_imagem()
 
 
+# Oracle: o servidor da Emily na nuvem. Domínio próprio, separado da Emily
+# Cloud (nuvem_*, arquivos), porque "nuvem" na boca do Vitor é quase sempre ela.
+def _registrar_catalogo_oracle() -> None:
+    try:
+        import ferramentas_oracle
+        quantas = ferramentas_oracle.registrar_tudo(
+            registrar, Ferramenta, consulta, recusa, ResultadoFerramenta)
+        _log(f"{quantas} ferramentas da Oracle registradas")
+    except Exception as e:
+        _log(f"catálogo da Oracle não carregou ({type(e).__name__}: {e})")
+
+
+_registrar_catalogo_oracle()
+
+
 # ═════════════════════════════════════════════════════════════════
 # CATÁLOGO — GITHUB (sob demanda via abrir_ferramentas("github"))
 # ═════════════════════════════════════════════════════════════════
@@ -3842,7 +5245,7 @@ def _registrar_catalogo_github():
             "antigo. Use quando ele perguntar 'quais repositórios eu tenho', "
             "'mostra meus repos', 'quais projetos eu tenho no GitHub'. "
             "Para as demais ações do GitHub (ler/escrever arquivo, PR, issue, "
-            "commit), chame abrir_ferramentas('github') antes."
+            "commit), use buscar_ferramentas."
         ),
         propriedades={},
         executar=lambda: github_api.listar_repos(),
@@ -4286,6 +5689,55 @@ def _registrar_catalogo_github():
         },
         obrigatorios=["usuario"],
         executar=lambda usuario: github_api.listar_repos_usuario(usuario),
+    ))
+
+    registrar(Ferramenta(
+        nome="github_pesquisar_projetos",
+        grupo="github",
+        somente_leitura=True, paralelizavel=True,
+        aviso="github",
+        descricao=(
+            "Pesquisa projetos de REFERÊNCIA no GitHub por tema: busca "
+            "repositórios (filtros de estrelas, linguagem, tópico, atividade), "
+            "dá nota de confiança a cada um (manutenção, licença, "
+            "contribuidores, issues, OpenSSF Scorecard) e lê o README e os .md "
+            "de arquitetura dos melhores. Use ao programar algo grande ou novo "
+            "sem saber por onde começar, ou quando o Vitor pedir pra achar "
+            "repositórios/projetos parecidos. Complementa pesquisar_internet. "
+            "Escreva a consulta em inglês. Depois compare as abordagens e diga "
+            "qual serve de norte; se ainda faltar, refine e busque de novo."
+        ),
+        propriedades={
+            "consulta": {"type": "string",
+                         "description": "Palavras-chave em inglês (ex: 'voice assistant wake word')"},
+            "linguagem": {"type": "string",
+                          "description": "Linguagem principal (ex: python). Vazio = qualquer"},
+            "topico": {"type": "string",
+                       "description": "Tópico do GitHub (ex: speech-recognition). Opcional"},
+            "estrelas_min": {"type": "integer",
+                             "description": "Mínimo de estrelas (padrão 50)"},
+            "atualizado_meses": {"type": "integer",
+                                 "description": "Só repos com push nos últimos N meses (padrão 24; 0 = sem filtro)"},
+            "max_analisar": {"type": "integer",
+                             "description": "Quantos ler a fundo (padrão 5, máx. 8)"},
+            "parar_se_excelente": {"type": "boolean",
+                                   "description": "Parar ao achar um muito bom (padrão true)"},
+            "alternativas": {"type": "array", "items": {"type": "string"},
+                             "description": ("Até 4 jeitos diferentes de descrever a mesma coisa, "
+                                             "em inglês, como os projetos se descrevem (ex: para "
+                                             "'chat de IA': 'chatgpt clone', 'llm webui', "
+                                             "'ai interface'). Aumenta muito o que é achado.")},
+        },
+        obrigatorios=["consulta"],
+        executar=lambda consulta, linguagem="", topico="", estrelas_min=50,
+                        atualizado_meses=24, max_analisar=5, parar_se_excelente=True,
+                        alternativas=None:
+            github_api.pesquisar_projetos(
+                consulta, linguagem=linguagem, estrelas_min=int(estrelas_min),
+                atualizado_meses=int(atualizado_meses), topico=topico,
+                max_analisar=int(max_analisar),
+                parar_se_excelente=bool(parar_se_excelente),
+                alternativas=[str(a) for a in (alternativas or []) if str(a).strip()]),
     ))
 
     _log(f"{len(github_api.__dict__)} operações de GitHub registradas")
@@ -5032,6 +6484,9 @@ def _navegador_interno_resultado(resultado: dict, leitura: bool = False):
         texto += "\nElemento atingido: " + str(resultado["alvo"])
     if resultado.get("mudou") is False:
         texto += "\nSem mudança observável após o clique; confira a página antes de concluir."
+    if resultado.get("upload_pendente"):
+        texto += ("\nA página abriu um seletor de arquivo: use a ação enviar_arquivo "
+                  "com o caminho completo em valor.")
     if leitura:
         texto += "\n\n" + str(resultado.get("texto", ""))
         return consulta(texto)
@@ -5098,6 +6553,15 @@ def _navegador_interno_interagir(acao: str, alvo: str = "", valor: str = "",
         resultado = navegador_interno.comando(acao)
     elif acao in {"trocar_aba", "fechar_aba"}:
         resultado = navegador_interno.comando(acao, indice)
+    elif acao == "enviar_arquivo" and valor:
+        import permissoes
+        caminhos = [str(Path(c.strip()).expanduser()) for c in valor.split("\n") if c.strip()]
+        for caminho in caminhos:
+            if not Path(caminho).is_file():
+                return recusa(f"Arquivo não encontrado: {caminho}")
+            if not permissoes.dentro_das_liberadas(caminho):
+                return recusa(f"{caminho} fica fora das pastas liberadas; peça ao Vitor para liberar.")
+        resultado = navegador_interno.comando("enviar_arquivos", caminhos, alvo)
     else:
         return recusa("Ação inválida ou faltou alvo/valor no navegador interno.")
     if acao == "abas" and resultado.get("ok"):
@@ -5141,9 +6605,12 @@ registrar(Ferramenta(
                "Use abas para listar as abas e o índice para trocar_aba ou "
                "fechar_aba. Se o conteúdo ainda estiver carregando, use aguardar "
                "com valor em segundos (máximo 5), depois leia de novo. "
+               "Para subir arquivo do PC: clique no botão de envio da página e use "
+               "enviar_arquivo com o caminho completo em valor (um por linha; alvo "
+               "opcional = seletor CSS do input file). Downloads vão para a pasta Downloads. "
                "Confirme o resultado após cada ação importante."),
     propriedades={
-        "acao": {"type": "string", "enum": ["clicar_texto", "preencher", "clicar", "rolar", "tecla", "voltar", "avancar", "recarregar", "aguardar", "abas", "trocar_aba", "nova_aba", "fechar_aba"]},
+        "acao": {"type": "string", "enum": ["clicar_texto", "preencher", "clicar", "rolar", "tecla", "voltar", "avancar", "recarregar", "aguardar", "abas", "trocar_aba", "nova_aba", "fechar_aba", "enviar_arquivo"]},
         "alvo": {"type": "string", "description": "Texto visível a clicar ou seletor CSS para preencher"},
         "valor": {"type": "string", "description": "Texto do campo ou nome de tecla Playwright"},
         "x": {"type": "integer", "description": "Coordenada horizontal da área atual do navegador"},
@@ -5173,9 +6640,8 @@ registrar(Ferramenta(
 # Pior que o custo: das 148, um total de 106 são administração do Discord e
 # operação do servidor de Minecraft. Falando por voz com o Vitor, ela quase
 # nunca precisa delas — mas pagava por todas e, mais grave, tinha que ESCOLHER
-# entre 148 opções. O próprio código já dizia isso em outro lugar: o
-# _forcar_ferramenta do modelo.py existe porque "o que derruba a escolha da
-# ferramenta é o ruído do histórico", e mesa cheia é a mesma doença.
+# entre 148 opções: o que derruba a escolha da ferramenta é o ruído, e mesa
+# cheia é a mesma doença. (A mesa atual é núcleo + busca: mesa_ferramentas.py.)
 #
 # A SOLUÇÃO
 # ─────────
@@ -5196,9 +6662,14 @@ registrar(Ferramenta(
 
 # Programação no chat comum: mesmo catálogo e autorização semântica das demais ações.
 def _registrar_programacao():
-    import programacao
+    # programacao_sessao envolve o programacao.py (protegido) para a mesma
+    # sessão continuar depois de aplicar, sem abrir outra.
+    import programacao_sessao as programacao
+    import programacao_diario
     def execute(op, progress=None, **args):
         data = programacao.execute(op, args, progress=progress)
+        # Diário/histórico: falha aqui nunca derruba a operação real.
+        programacao_diario.registrar(op, args, data)
         return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False),
             ok=bool(data.get("ok")), mudou=bool(data.get("ok") and op in {"aplicar", "desfazer"}),
             erro="" if data.get("ok") else str(data.get("erro") or "programacao"))
@@ -5207,8 +6678,150 @@ def _registrar_programacao():
             propriedades=props, obrigatorios=required, aviso="",
             somente_leitura=op in {"listar", "arquivos", "ler", "buscar", "status", "diff", "comentar", "comparar", "ambiente"},
             executar=lambda _op=op, **args: execute(_op, **args)))
+    def execute_diario(op, **args):
+        data = programacao_diario.execute(op, args)
+        mudou = bool(data.get("ok")) and (op == "rascunho" and args.get("acao") in {"guardar", "apagar"}
+                                          or op == "diario" and bool(args.get("texto")))
+        return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False), ok=bool(data.get("ok")),
+            mudou=mudou, erro="" if data.get("ok") else "programacao")
+    for op, desc, props, required in programacao_diario.DEFINITIONS:
+        # Só grava nos arquivos de trabalho da própria Emily: nunca no projeto.
+        registrar(Ferramenta(nome="programacao_"+op, grupo="programacao", descricao=desc,
+            propriedades=props, obrigatorios=required, aviso="",
+            somente_leitura=op in programacao_diario.SOMENTE_LEITURA,
+            executar=lambda _op=op, **args: execute_diario(_op, **args)))
 
 _registrar_programacao()
+
+def _adb_sem_fio(operacao, nome="", endereco="", codigo="", espera=180):
+    import subprocess
+    import adb_sem_fio
+    try:
+        if operacao == "qr":
+            destino = Path.home() / ".cache/emily/adb-pareamento.png"
+            data = adb_sem_fio.iniciar(destino)
+            if data.get("qr"):
+                # O celular não lê o QR da própria tela: ele abre no monitor do PC.
+                subprocess.Popen(["xdg-open", data["qr"]], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                data["mensagem"] = ("QR aberto na tela do PC. Peça ao Vitor: Opções do desenvolvedor > "
+                                    "Depuração por Wi-Fi > Parear dispositivo com QR code. Depois chame "
+                                    "aguardar com este nome; a tarefa fica parada até ele parear.")
+        elif operacao == "aguardar":
+            data = adb_sem_fio.aguardar(nome, timeout=espera)
+        elif operacao == "codigo":
+            data = adb_sem_fio.parear_codigo(endereco, codigo)
+        elif operacao == "dispositivos":
+            data = dict(ok=True, dispositivos=adb_sem_fio.dispositivos())
+        else:
+            data = dict(ok=False, mensagem="Use qr, aguardar, codigo ou dispositivos.")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as erro:
+        data = dict(ok=False, mensagem=str(erro))
+    return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False), ok=bool(data.get("ok")),
+                               erro="" if data.get("ok") else "adb_sem_fio")
+
+registrar(Ferramenta(
+    nome="programacao_adb_sem_fio", grupo="programacao",
+    descricao=("Conecta o celular do Vitor por ADB sem fio (mesmo Wi-Fi do PC) para testar o app real "
+               "sem cabo. qr: abre um QR de pareamento na tela do PC e devolve o nome; aguardar: pausa "
+               "a tarefa até o celular parear e conectar (devolve o serial para programacao_android). "
+               "codigo: pareia com IP:porta e código de 6 dígitos que o Vitor ditar, quando ele estiver "
+               "só no celular. dispositivos: lista os já conectados por Wi-Fi. Peça o pareamento só "
+               "quando o teste no aparelho for necessário."),
+    propriedades={
+        "operacao": {"type": "string", "enum": ["qr", "aguardar", "codigo", "dispositivos"]},
+        "nome": {"type": "string", "description": "Nome devolvido por qr (para aguardar)."},
+        "endereco": {"type": "string", "description": "IP:porta da tela de pareamento por código."},
+        "codigo": {"type": "string", "description": "Código de 6 dígitos de pareamento."},
+        "espera": {"type": "integer", "description": "Segundos esperando o QR (padrão 180, máx. 600)."},
+    },
+    obrigatorios=["operacao"],
+    aviso="",
+    executar=_adb_sem_fio,
+))
+
+
+def _pasta_sessao_programacao(sessao: str):
+    from pathlib import Path
+    if not sessao or not re.fullmatch(r"[0-9a-f]{32}", sessao):
+        return None
+    pasta = Path.home() / ".local" / "share" / "emily" / "programacao" / sessao
+    return pasta if (pasta / "workspace").is_dir() else None
+
+
+def _caixa_de_areia(operacao, nome="padrao", sessao="", fonte="", comando="", texto="",
+                    script="", teto=180, largura=1280, altura=800):
+    import shlex
+    import subprocess
+    import emily_sandbox as sbx
+    try:
+        pasta_sessao = _pasta_sessao_programacao(sessao)
+        if operacao == "iniciar":
+            origem = fonte or (str(pasta_sessao / "workspace") if pasta_sessao else "")
+            data = sbx.iniciar(nome, origem or None, shlex.split(comando) if comando else None,
+                               int(largura or 1280), int(altura or 800))
+        elif operacao == "conversar":
+            data = sbx.conversar(nome, texto, float(teto or 180))
+        elif operacao == "enviar":
+            data = sbx.enviar(nome, texto)
+        elif operacao == "aguardar":
+            data = sbx.aguardar_resposta(nome, float(teto or 180))
+        elif operacao == "ler":
+            data = dict(sbx.ler(nome), ok=True)
+        elif operacao == "capturar":
+            destino = None
+            if pasta_sessao:
+                destino = str(pasta_sessao / "capturas_sandbox" / f"{nome}-{int(time.time() * 1000)}.png")
+            data = sbx.capturar(nome, destino)
+            if pasta_sessao:
+                data["arquivo_ver_imagem"] = "capturas_sandbox/" + os.path.basename(data["arquivo"])
+        elif operacao == "executar":
+            data = sbx.executar(nome, comando, float(teto or 60))
+        elif operacao == "js":
+            data = {"ok": True, "valor": sbx.js(nome, script, float(teto or 30))}
+        elif operacao == "status":
+            data = sbx.status(nome)
+        elif operacao == "logs":
+            data = sbx.logs(nome)
+        elif operacao == "parar":
+            data = sbx.parar(nome)
+        else:
+            data = dict(ok=False, mensagem="Operação desconhecida.")
+    except (sbx.ErroSandbox, OSError, ValueError, subprocess.SubprocessError) as erro:
+        data = dict(ok=False, mensagem=str(erro))
+    return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False, default=str), ok=bool(data.get("ok", True)),
+                               mudou=operacao in {"iniciar", "parar"} and bool(data.get("ok", True)),
+                               erro="" if data.get("ok", True) else "caixa_de_areia")
+
+
+registrar(Ferramenta(
+    nome="programacao_caixa_de_areia", grupo="programacao",
+    descricao=("Caixa de areia: roda a Emily DE VERDADE (backend, interface e modelos reais) ou qualquer "
+               "programa numa tela virtual isolada, sem abrir nada no monitor do Vitor e sem mexer nos "
+               "dados, memória, Discord, casa ou Oracle dele (disco só leitura, HOME vazio, só as chaves "
+               "de modelo). iniciar: com sessao, sobe a cópia daquela sessão de programação; com fonte, "
+               "outra pasta; com comando, qualquer programa (ex.: 'python3 app.py'). conversar: manda "
+               "mensagem no chat da Emily da caixa e espera a resposta inteira. enviar/aguardar/ler: o "
+               "mesmo em passos. capturar: print da tela virtual (com sessao, devolve arquivo_ver_imagem "
+               "para programacao_ver_imagem). executar: comando dentro da caixa, na mesma tela (testar CLI, "
+               "abrir outro app, xdotool). js: JavaScript na interface da Emily da caixa. logs: saída do app. "
+               "parar: encerra e apaga a cópia. Use para testar fluxos completos antes de aplicar; pare ao terminar."),
+    propriedades={
+        "operacao": {"type": "string", "enum": ["iniciar", "conversar", "enviar", "aguardar", "ler", "capturar",
+                                                "executar", "js", "status", "logs", "parar"]},
+        "nome": {"type": "string", "description": "Nome da caixa (padrão 'padrao'); várias podem rodar juntas."},
+        "sessao": {"type": "string", "description": "Sessão de programação: fonte da cópia e destino dos prints."},
+        "fonte": {"type": "string", "description": "Pasta a copiar para a caixa, se não for a da sessão."},
+        "comando": {"type": "string", "description": "Programa a rodar (iniciar) ou comando dentro da caixa (executar)."},
+        "texto": {"type": "string", "description": "Mensagem para conversar/enviar."},
+        "script": {"type": "string", "description": "JavaScript para js."},
+        "teto": {"type": "integer", "description": "Segundos de espera (conversar padrão 180)."},
+        "largura": {"type": "integer"}, "altura": {"type": "integer"},
+    },
+    obrigatorios=["operacao"],
+    aviso="",
+    executar=_caixa_de_areia,
+))
 
 def _identificar_musica(fonte='sistema', segundos=12, audd=False):
     import music_discovery
@@ -5264,7 +6877,9 @@ registrar(Ferramenta(
     descricao=(
         "Lê o estado real da lâmpada e da tomada inteligente da casa do Vitor: se "
         "estão ligadas, cor, brilho e temperatura da luz, e o consumo da tomada. "
-        "Use antes de responder perguntas sobre elas e quando um comando falhar."
+        "Use quando o Vitor perguntar como elas estão e quando um comando falhar. Depois de "
+        "um comando que retornou ok a ação JÁ foi feita: não diga que se confundiu nem repita "
+        "só porque uma conferência logo em seguida pareceu diferente."
     ),
     propriedades={},
     aviso="",
@@ -5427,6 +7042,14 @@ def _agendar_casa(acao: str, ferramenta: str = "", acao_aparelho: str = "", quan
         args = {"acao": acao_aparelho}
         if ferramenta == "controlar_tomada":
             args["aparelho"] = aparelho
+            # Corte do PC agendado: a aprovação foi dada AGORA (cartão ou chat)
+            # e vai junto, porque na hora marcada não há a quem perguntar.
+            try:
+                import casa_inteligente
+                if acao_aparelho == "desligar" and casa_inteligente._consumir_autorizacao_corte():
+                    args["aprovado"] = True
+            except Exception:  # noqa: BLE001
+                pass
         else:
             args.update({k: v for k, v in (("cor", cor), ("brilho", brilho), ("temperatura", temperatura))
                          if v not in (None, "")})
@@ -5438,6 +7061,174 @@ def _agendar_casa(acao: str, ferramenta: str = "", acao_aparelho: str = "", quan
     if acao == "listar":
         return consulta(r.get("mensagem", ""))
     return ResultadoFerramenta(texto=r.get("mensagem", ""), ok=bool(r.get("ok")), mudou=bool(r.get("ok")))
+
+
+def _novidades(acao: str = "status", nome: str = "", descricao: str = "", consultas=None,
+               feeds=None, max_por_dia=None, intervalo_min=None, silencio_inicio: str = "",
+               silencio_fim: str = "", acordar: str = "", resumo_hora: str = "",
+               dias: str = "", inicio: str = "", fim: str = "", motivo: str = ""):
+    dados = {k: v for k, v in dict(
+        acao=acao, nome=nome, descricao=descricao, consultas=consultas, feeds=feeds,
+        max_por_dia=max_por_dia, intervalo_min=intervalo_min, silencio_inicio=silencio_inicio,
+        silencio_fim=silencio_fim, acordar=acordar, resumo_hora=resumo_hora, dias=dias,
+        inicio=inicio, fim=fim, motivo=motivo).items() if v not in (None, "", [])}
+    try:
+        if os.getenv("EMILY_RUNTIME_CLOUD") == "1":
+            import novidades
+            r = novidades.configurar(dados)
+        else:
+            import requests
+            from cloud_runtime_client import CONFIG
+            cfg = json.loads(CONFIG.read_text())
+            resp = requests.post(cfg["url"].rstrip("/") + "/admin/casa",
+                                 headers={"Authorization": "Bearer " + cfg["key"]},
+                                 json={"operation": "novidades", "args": dados},
+                                 timeout=(4, 120 if acao == "verificar_agora" else 20))
+            try:
+                r = resp.json()
+            except ValueError:
+                r = {}
+            if not isinstance(r, dict) or "mensagem" not in r:
+                raise RuntimeError(f"a Oracle não respondeu às novidades (HTTP {resp.status_code})")
+    except Exception as e:  # noqa: BLE001 - NovidadesErro e rede viram recusa
+        return recusa(str(e) or "O vigia de novidades não respondeu agora.")
+    if acao in {"status", "recentes", "verificar_agora"}:
+        return consulta(r.get("mensagem", ""))
+    return ResultadoFerramenta(texto=r.get("mensagem", ""), ok=bool(r.get("ok")), mudou=bool(r.get("ok")))
+
+
+def _rotina(acao: str = "resumo", chave: str = "", valor: str = ""):
+    args = {"acao": acao, "chave": chave, "valor": valor}
+    try:
+        import rotina
+        if rotina.na_oracle():
+            r = rotina.atender(args)
+        else:
+            r = rotina._pedir_oracle(args, timeout=(4, 20))
+            if "mensagem" not in r:
+                raise RuntimeError("a Oracle não respondeu sobre a rotina")
+    except Exception as e:  # noqa: BLE001 - RotinaErro e rede viram recusa
+        return recusa(str(e) or "Não consegui falar com a rotina agora.")
+    if acao == "resumo":
+        return consulta(r.get("mensagem", ""))
+    return ResultadoFerramenta(texto=r.get("mensagem", ""), ok=bool(r.get("ok")), mudou=bool(r.get("ok")))
+
+
+registrar(Ferramenta(
+    nome="rotina_vitor",
+    descricao=(
+        "Perfil de rotina do Vitor, aprendido sozinho na nuvem (horário de acordar e dormir, "
+        "quando joga, quando está no Linux ou no Windows, quando fala com você, o que mais pede). "
+        "O resumo já vem no seu contexto; use esta ferramenta para ver tudo (acao=resumo) ou quando "
+        "ele CORRIGIR a rotina: acao=corrigir com chave acordar, acordar_fds, dormir, dormir_fds "
+        "(valor HH:MM; valor vazio volta ao aprendido) ou chave=nota com uma observação curta "
+        "('quinta tenho aula de manhã'). Se ele disser que um humor registrado tá errado "
+        "('não tô estressado'), acao=corrigir chave=humor_errado valor=rótulo apaga esses registros. "
+        "acao=esquecer_nota tira uma observação pelo trecho. "
+        "Também junta celular (tela, carregador, mídia, Wi-Fi de casa), luz, sono medido, partidas "
+        "do LoL, commits do GitHub, como ele disse que tava e o seu diário do dia. acao=lol_agora "
+        "puxa as partidas do LoL na hora; acao=riot_id com valor Nome#TAG troca a conta do LoL."
+    ),
+    propriedades={
+        "acao": {"type": "string", "enum": ["resumo", "corrigir", "esquecer_nota", "lol_agora", "riot_id"]},
+        "chave": {"type": "string", "enum": ["acordar", "acordar_fds", "dormir", "dormir_fds", "nota",
+                                             "humor_errado"]},
+        "valor": {"type": "string", "description": "HH:MM, texto da nota ou trecho a esquecer."},
+    },
+    obrigatorios=["acao"],
+    executar=lambda acao="resumo", **k: _rotina(acao, **k),
+))
+
+
+def _lore_genshin(acao: str = "consultar", **args):
+    dados = dict(args, acao=acao)
+    try:
+        import lore_genshin
+        if lore_genshin.na_oracle():
+            r = lore_genshin.atender(dados)
+        else:
+            r = lore_genshin._pedir_oracle(dados)
+            if "mensagem" not in r:
+                raise RuntimeError("a Oracle não respondeu sobre a lore")
+    except Exception as e:  # noqa: BLE001 - LoreErro e rede viram recusa
+        return recusa(str(e) or "Não consegui falar com a biblioteca de lore agora.")
+    if acao in {"consultar", "status", "teoria_listar"}:
+        return consulta(r.get("mensagem", "")) if r.get("ok", True) else recusa(r.get("mensagem", ""))
+    return ResultadoFerramenta(texto=r.get("mensagem", ""), ok=bool(r.get("ok")), mudou=bool(r.get("ok")))
+
+
+registrar(Ferramenta(
+    nome="lore_genshin",
+    descricao=(
+        "Biblioteca de lore do Genshin Impact na nuvem: textos do próprio jogo (livros, cutscenes, "
+        "descrições de arma/artefato, histórias de personagem, em inglês e português), páginas de "
+        "lore da wiki, leaks e posts oficiais que o vigia coletou e o caderno de teorias do Vitor. "
+        "USE SEMPRE que ele quiser debater lore, teoria, personagem, região ou evento do Genshin, "
+        "antes de responder de memória. acao=consultar com perguntas = lista de 2 a 6 buscas "
+        "diferentes EM INGLÊS sobre o mesmo tema (nomes próprios, sinônimos, entidades ligadas: ex. "
+        "['Khaenri'ah cataclysm', 'Eclipse Dynasty', 'Gold Rhinedottir', 'Dainsleif curse']), pra "
+        "juntar pontas espalhadas. Pode citar versão do jogo na busca ('7.1 Ronova', 'version 4.2 "
+        "Furina', 'Luna II'): a biblioteca sabe o que entrou em cada versão (quests, personagens, "
+        "áreas) e puxa esses textos, sem precisar pesquisar na internet. "
+        "Cada trecho vem marcado CÂNONE, WIKI, OFICIAL, LEAK ou TEORIA: "
+        "cite a fonte e nunca trate leak/teoria como cânone. Leak pode ser usado (ele gosta). "
+        "teoria_salvar (titulo, ideia, apoia, contradiz, palavras-chave em inglês pra o vigia "
+        "avisar quando sair algo que mexe nela, status aberta/confirmada/derrubada), teoria_listar, "
+        "teoria_esquecer, status, atualizar_agora (remonta a biblioteca)."
+    ),
+    propriedades={
+        "acao": {"type": "string", "enum": ["consultar", "status", "atualizar_agora", "teoria_salvar",
+                                             "teoria_listar", "teoria_esquecer"]},
+        "perguntas": {"type": "array", "items": {"type": "string"},
+                      "description": "Buscas em inglês, 2 a 6, sobre o mesmo tema."},
+        "limite": {"type": "integer", "description": "Quantos trechos (padrão 12, máx. 25)."},
+        "incluir_leaks": {"type": "boolean"},
+        "idioma": {"type": "string", "enum": ["", "en", "pt"]},
+        "titulo": {"type": "string"},
+        "ideia": {"type": "string"},
+        "apoia": {"type": "string", "description": "Evidências a favor, separadas por ';'."},
+        "contradiz": {"type": "string", "description": "Evidências contra, separadas por ';'."},
+        "palavras": {"type": "string", "description": "Palavras-chave em inglês, separadas por ';'."},
+        "status": {"type": "string", "enum": ["", "aberta", "confirmada", "derrubada"]},
+    },
+    obrigatorios=["acao"],
+    executar=_lore_genshin,
+))
+
+
+registrar(Ferramenta(
+    nome="novidades",
+    descricao=(
+        "Vigia de novidades que roda na nuvem e conta ao Vitor por iniciativa própria (no PC "
+        "pelo chat, longe dele chamando no celular). Use quando ele quiser receber, parar ou "
+        "ajustar novidades de um assunto (jogos, programação, IA...), dizer horários ou perguntar "
+        "o que você contou. acao=adicionar_tema (nome, descricao do que interessa, consultas em pt "
+        "e inglês, feeds RSS opcionais), remover_tema, pausar_tema, ajustar (max_por_dia, "
+        "intervalo_min, silencio_inicio/silencio_fim, acordar, resumo_hora em HH:MM), "
+        "ocupado_adicionar (dias como 'seg-sex', inicio, fim, motivo: ex. aula, trabalho), "
+        "ocupado_remover (motivo), status, recentes (o que já contou e o que está guardado), "
+        "verificar_agora (procura já). Urgente fura o limite diário; de madrugada com ele longe "
+        "do PC fica pra manhã; jogando, só urgente."
+    ),
+    propriedades={
+        "acao": {"type": "string", "enum": ["status", "recentes", "adicionar_tema", "remover_tema",
+                                             "pausar_tema", "ajustar", "ocupado_adicionar",
+                                             "ocupado_remover", "verificar_agora"]},
+        "nome": {"type": "string", "description": "Nome do tema."},
+        "descricao": {"type": "string", "description": "O que ele quer saber desse tema."},
+        "consultas": {"type": "array", "items": {"type": "string"},
+                      "description": "Buscas de notícia (até 6), em português e inglês."},
+        "feeds": {"type": "array", "items": {"type": "string"}, "description": "URLs https de RSS/Atom."},
+        "max_por_dia": {"type": "integer"}, "intervalo_min": {"type": "integer"},
+        "silencio_inicio": {"type": "string"}, "silencio_fim": {"type": "string"},
+        "acordar": {"type": "string"}, "resumo_hora": {"type": "string"},
+        "dias": {"type": "string"}, "inicio": {"type": "string"}, "fim": {"type": "string"},
+        "motivo": {"type": "string"},
+    },
+    obrigatorios=["acao"],
+    aviso="",
+    executar=lambda acao="status", **k: _novidades(acao, **k),
+))
 
 
 registrar(Ferramenta(
@@ -5522,9 +7313,16 @@ GRUPOS_SOB_DEMANDA: Dict[str, str] = {
         "antes de agir. Escrita e execução pedem permissão dele."
     ),
     "nuvem": (
-        "o Arquivo da Emily, sua nuvem pessoal: guardar, buscar, listar, ler, "
-        "organizar, renomear, mover, favoritar, exportar e sincronizar arquivos; "
-        "criar e revogar links; usar lixeira e restaurar itens"
+        "SÓ arquivos: o Arquivo da Emily (Emily Cloud), o disco onde ela guarda "
+        "arquivos do Vitor: guardar, buscar, listar, ler, organizar, renomear, "
+        "mover, favoritar, exportar e sincronizar arquivos; criar e revogar "
+        "links; usar lixeira e restaurar itens. NÃO é o servidor Oracle"
+    ),
+    "oracle": (
+        "a Oracle, o servidor da Emily na nuvem (quando o Vitor diz só 'a nuvem', "
+        "é esta): ver se os serviços estão no ar, uptime, carga, disco, memória e "
+        "versão do código publicado; ler logs; reiniciar serviço. Publicação do "
+        "código é automática ao aplicar mudança na programação"
     ),
 }
 
@@ -5575,22 +7373,39 @@ registrar(Ferramenta(
 
 def esquemas_padrao() -> List[dict]:
     """
-    O que vai na mesa numa conversa comum: o grupo 'geral' e o escalonamento.
+    O que vai na mesa numa conversa comum: o núcleo e a busca de ferramentas.
 
-    É isto que o caminho de voz usa. Com EMILY_CATALOGO_COMPLETO=1 devolve as
-    148 de novo, que é o comportamento antigo — serve pra medir a diferença.
+    Com EMILY_CATALOGO_COMPLETO=1 devolve o catálogo inteiro, que é o
+    comportamento antigo — serve pra medir a diferença.
     """
-    if CATALOGO_COMPLETO:
-        return esquemas()
-    return esquemas(grupos=[GRUPO_PADRAO])
+    return esquemas_com_dominios()
 
 
-def esquemas_com_dominios(dominios: Optional[List[str]] = None) -> List[dict]:
-    """O catálogo padrão mais os domínios que já foram abertos neste turno."""
+def esquemas_com_dominios(dominios: Optional[List[str]] = None, abertas=(),
+                          excluir=()) -> List[dict]:
+    """
+    A mesa da conversa: núcleo fixo + ferramentas já trazidas + busca.
+
+    Antes era o grupo 'geral' inteiro (104 ferramentas, ~71 mil caracteres por
+    chamada) mais domínios inteiros. Agora é o núcleo de mesa_ferramentas, o
+    que a busca ou um domínio aberto trouxe (`abertas`, `dominios`), e o
+    schema de buscar_ferramentas. Ver mesa_ferramentas.py.
+    """
+    import mesa_ferramentas as mf
+    excluir = set(excluir) | mf.ESCALONADORES
     if CATALOGO_COMPLETO:
-        return esquemas()
-    grupos = [GRUPO_PADRAO] + [d for d in (dominios or []) if d in GRUPOS_SOB_DEMANDA]
-    return esquemas(grupos=grupos)
+        _carregar_cloud_se_preciso(grupos=["nuvem"])
+        return [e for e in esquemas() if e["function"]["name"] not in excluir]
+    nomes = list(mf.NUCLEO_GERAL) + [str(n) for n in (abertas or ())]
+    validos = [d for d in (dominios or []) if d in GRUPOS_SOB_DEMANDA]
+    for d in validos:
+        nomes += nomes_do_grupo(d)
+    nomes = [n for n in dict.fromkeys(nomes) if n not in excluir]
+    na_mesa = set(nomes)
+    ocultas = [n for n in nomes_do_grupo(GRUPO_PADRAO) if n not in na_mesa and n not in excluir]
+    return esquemas_por_nome(nomes) + [
+        mf.esquema_busca([d for d in GRUPOS_SOB_DEMANDA if d not in mf.GRUPOS_FORA_DA_BUSCA],
+                         ocultas=ocultas)]
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -5674,4 +7489,148 @@ registrar(Ferramenta(
     nome="xadrez_abrir", grupo="geral", aviso="abrir_app",
     descricao="Abre o xadrez integrado da Emily para jogar com o usuário. Use quando ele convidar para jogar xadrez ou pedir o tabuleiro. Preserva a partida salva; não abre sites externos.",
     propriedades={}, executar=_xadrez_abrir,
+))
+
+
+def _pedir_permissoes_chat(itens=None, motivo: str = "", aprovar=None) -> str:
+    """Um cartão só com tudo que a sessão vai precisar; vale até o fim do chat."""
+    import permissoes
+    if not permissoes.chat_atual():
+        return ("Não sei em qual chat estou, então não dá pra liberar por chat. "
+                "Peça cada ação na hora.")
+    if not callable(aprovar):
+        return ("Aqui não tenho o cartão de aprovação. Peça ao Vitor pelo chat do PC "
+                "e não trate nada como liberado.")
+    validos, recusados = [], []
+    for item in itens or []:
+        if not isinstance(item, dict):
+            continue
+        tipo = str(item.get("tipo") or "").strip()
+        valor = item.get("valor")
+        if tipo == "pasta":
+            p = Path(os.path.expanduser(str(valor or ""))).resolve() if valor else None
+            ok = bool(p and p.is_absolute() and p.is_dir()
+                      and p not in (Path("/"), Path.home().resolve()))
+            (validos if ok else recusados).append((tipo, str(p) if p else str(valor)))
+        elif tipo == "comando":
+            prefixo = permissoes.prefixo_para_chat(str(valor or ""))
+            (validos if prefixo else recusados).append((tipo, " ".join(prefixo) if prefixo else str(valor)))
+        elif tipo == "ferramenta" and str(valor or "") in CATALOGO:
+            validos.append((tipo, str(valor)))
+        else:
+            recusados.append((tipo or "?", str(valor)))
+    if not validos:
+        return ("Nada aqui pode ser liberado por chat: " +
+                "; ".join(f"{t} {v}" for t, v in recusados) +
+                ". Apagar, formatar, virar administrador e a raiz ou a home inteira ficam de fora.")
+    detalhe = "\n".join(f"{t}: {v}" for t, v in validos)
+    resposta = aprovar({"tipo": "ferramenta", "titulo": "Liberar isto até o fim deste chat?",
+                        "detalhe": detalhe[:2000], "motivo": str(motivo or "")[:300],
+                        "sempre": "", "chat": "Liberar neste chat"}) or ""
+    if resposta == "nao":
+        return "O Vitor NEGOU. Nada foi liberado; siga perguntando cada ação."
+    if resposta not in ("sim", "chat"):
+        return "O Vitor não respondeu ao cartão. Nada foi liberado."
+    liberados, falhas = [], []
+    for tipo, valor in validos:
+        ok, msg = permissoes.conceder_no_chat(tipo, valor)
+        (liberados if ok else falhas).append(msg if ok else f"{valor} ({msg})")
+    partes = [f"Liberado até o fim deste chat: {', '.join(liberados)}."] if liberados else []
+    if falhas:
+        partes.append("Não consegui liberar: " + "; ".join(falhas) + ".")
+    if recusados:
+        partes.append("Ficaram de fora (não valem nem por chat): " +
+                      "; ".join(f"{t} {v}" for t, v in recusados) + ".")
+    return " ".join(partes)
+
+
+registrar(Ferramenta(
+    nome="pedir_permissoes_chat", grupo="geral",
+    descricao=(
+        "Antes de uma tarefa longa ou autônoma, pede ao Vitor num cartão só tudo que vai "
+        "precisar e que hoje pede aprovação: pastas fora das liberadas (ex.: a pasta de "
+        "plugins de um jogo), comandos (ex.: 'pkill -f TheFarmerWasReplaced', 'dotnet build') "
+        "e ferramentas (ex.: fechar_app). Se ele aprovar, vale até o fim DESTE chat. Não "
+        "libera apagar, formatar, sudo/pkexec nem a home inteira. Liste só o necessário."),
+    propriedades={
+        "itens": {"type": "array", "description": "O que liberar.", "items": {
+            "type": "object", "properties": {
+                "tipo": {"type": "string", "enum": ["pasta", "comando", "ferramenta"]},
+                "valor": {"type": "string", "description": "Caminho completo, comando exato ou nome da ferramenta."}},
+            "required": ["tipo", "valor"]}},
+        "motivo": {"type": "string", "description": "Pra que a sessão precisa disso, numa frase."},
+    },
+    obrigatorios=["itens"], executar=_pedir_permissoes_chat,
+))
+
+
+def _sessao_longa_iniciar(objetivo: str, criterio_pronto: str, limite_minutos=None,
+                          limite_rodadas=None) -> str:
+    import sessao_longa
+    return sessao_longa.iniciar(objetivo, criterio_pronto, limite_minutos, limite_rodadas)
+
+
+def _sessao_longa_registrar(feito: str, proximo: str = "", erro: str = "") -> str:
+    import sessao_longa
+    return sessao_longa.registrar(feito, proximo, erro)
+
+
+def _sessao_longa_encerrar(motivo: str, relatorio: str, concluida: bool = True) -> str:
+    import sessao_longa
+    return sessao_longa.encerrar(motivo, relatorio, concluida)
+
+
+def _sessao_longa_retomar(minutos_extra=None, rodadas_extra=None) -> str:
+    import sessao_longa
+    return sessao_longa.retomar(minutos_extra=minutos_extra, rodadas_extra=rodadas_extra)
+
+
+registrar(Ferramenta(
+    nome="sessao_longa_iniciar", grupo="geral",
+    descricao=(
+        "Abre uma sessão de trabalho autônoma neste chat: depois de cada resposta a Emily "
+        "é acordada sozinha para a próxima rodada, até concluir ou bater o limite. Use "
+        "quando o Vitor pedir para trabalhar sozinha/por horas/enquanto ele dorme. Antes, "
+        "peça com pedir_permissoes_chat o que vai precisar (pastas, fechar/abrir app...)."),
+    propriedades={
+        "objetivo": {"type": "string", "description": "A tarefa completa."},
+        "criterio_pronto": {"type": "string", "description": "Como verificar que ficou pronto (teste, log, o que ver na tela)."},
+        "limite_minutos": {"type": "integer", "description": "Padrão 120, máximo 720."},
+        "limite_rodadas": {"type": "integer", "description": "Padrão 30, máximo 200."},
+    },
+    obrigatorios=["objetivo", "criterio_pronto"], executar=_sessao_longa_iniciar,
+))
+
+registrar(Ferramenta(
+    nome="sessao_longa_registrar", grupo="geral",
+    descricao=("Fecha a rodada atual de uma sessão longa: anota o que fez, o próximo passo "
+               "e o erro atual (se houver). Uma vez por rodada; depois dela a resposta "
+               "termina e a próxima rodada começa sozinha. Sem anotar, a sessão para; o "
+               "mesmo erro 3 vezes também para. Se o critério de pronto já foi verificado, "
+               "use sessao_longa_encerrar em vez disto."),
+    propriedades={
+        "feito": {"type": "string"}, "proximo": {"type": "string"},
+        "erro": {"type": "string", "description": "Vazio se não houve erro."},
+    },
+    obrigatorios=["feito"], executar=_sessao_longa_registrar,
+))
+
+registrar(Ferramenta(
+    nome="sessao_longa_encerrar", grupo="geral",
+    descricao=("Encerra a sessão longa: critério de pronto VERIFICADO (concluida=true) ou "
+               "travou num ponto que só o Vitor resolve (concluida=false). Relatório: o que "
+               "mudou, como verificou, o que falhou, o que ele precisa decidir."),
+    propriedades={
+        "motivo": {"type": "string"}, "relatorio": {"type": "string"},
+        "concluida": {"type": "boolean"},
+    },
+    obrigatorios=["motivo", "relatorio"], executar=_sessao_longa_encerrar,
+))
+
+registrar(Ferramenta(
+    nome="sessao_longa_retomar", grupo="geral",
+    descricao=("Retoma a sessão longa pausada deste chat (por limite, erro repetido ou "
+               "parar) quando o Vitor mandar continuar, mantendo o diário."),
+    propriedades={"minutos_extra": {"type": "integer"}, "rodadas_extra": {"type": "integer"}},
+    executar=_sessao_longa_retomar,
 ))

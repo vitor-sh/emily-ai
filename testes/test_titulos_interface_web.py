@@ -47,7 +47,8 @@ def test_haiku_id_nao_vira_titulo_e_titulo_manual_fica(monkeypatch, tmp_path):
                         lambda *_a, **_k: "claude-haiku-4-5-20251001")
 
     janela._titular(cid, primeira)
-    assert next(c["titulo"] for c in conversas.listar() if c["id"] == cid) == primeira
+    # O ID do modelo é recusado; fica um título curto das primeiras palavras, não a frase inteira.
+    assert next(c["titulo"] for c in conversas.listar() if c["id"] == cid) == "Abra um site e crie"
 
     def renomear_durante_llm(*_a, **_k):
         conversas.renomear(cid, "Meu título")
@@ -85,7 +86,7 @@ def test_titulo_llm_so_e_solicitado_no_primeiro_envio(monkeypatch):
         _cid = None
         callback_texto = None
 
-        def _registrar_na_conversa(self, _papel, _texto):
+        def _registrar_na_conversa(self, _papel, _texto, **_k):
             self._cid = self._cid or "chat-novo"
 
         def _titular(self, *_args):

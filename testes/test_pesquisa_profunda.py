@@ -300,7 +300,8 @@ def test_catalogo_e_prompt_explicam_pesquisa_invisivel():
     assert "não abre Brave" in ferramenta.descricao
     assert "não precisa da extensão" in ferramenta.descricao
 
+    # Desde 10/10 o bloco web orienta por objetivo (sem listas de NUNCA): a
+    # pesquisa é o meio eficiente e o navegador interno não usa a extensão.
     bloco_web = modelo._bloco_web()
-    assert "pesquisa informacional comum usa diretamente pesquisar_internet" in bloco_web
-    assert "NUNCA ligue modo_bastidor" in bloco_web
-    assert "NUNCA use a extensão" in bloco_web
+    assert "pesquisar_internet é uma opção eficiente" in bloco_web
+    assert "não depende da extensão" in bloco_web

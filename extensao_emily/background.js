@@ -1248,6 +1248,37 @@ async function executarComando(comando) {
         if (tabs.length === 0) { responder({ tipo: "erro", acao, mensagem: "Nenhuma aba ativa" }); return; }
         if (paginaRestrita(tabs[0])) { responder({ tipo: "erro", acao, mensagem: mensagemPaginaRestrita(tabs[0]) }); return; }
         const codigo = comando.codigo || "";
+        // Caminho principal: Runtime.evaluate pelo depurador (cdp, de
+        // poderes.js). O eval no mundo isolado é proibido pela CSP do MV3
+        // (estourava EvalError e o resultado voltava vazio); o CDP não passa
+        // pela CSP da extensão nem da página.
+        if (typeof cdp === "function" && typeof comando.frame_id !== "number") {
+          const temReturn = /(^|[;{}\n])\s*return\b/.test(codigo.trim()) || /^\s*return\b/.test(codigo);
+          const expressao = temReturn ? `(async () => {\n${codigo}\n})()` : codigo;
+          let r;
+          try {
+            r = await cdp(tabs[0].id, "Runtime.evaluate", {
+              expression: expressao, awaitPromise: true, returnByValue: true,
+              userGesture: true, timeout: 12000,
+            });
+          } catch (e) {
+            r = null;
+            console.warn("[Emily] Runtime.evaluate indisponível, usando executeScript:", e);
+          }
+          if (r) {
+            if (r.exceptionDetails) {
+              const det = r.exceptionDetails;
+              const msg = det.exception?.description || det.text || "erro no JavaScript";
+              responder({ tipo: "erro", acao, mensagem: String(msg).slice(0, 1500) });
+              return;
+            }
+            const v = r.result || {};
+            const valor = ("value" in v) ? v.value : (v.description ?? null);
+            responder({ tipo: "ok", acao, resultado: valor === undefined ? null : valor,
+                        frame_id: 0, via: "cdp" });
+            break;
+          }
+        }
         const alvo = { tabId: tabs[0].id };
         if (typeof comando.frame_id === "number") alvo.frameIds = [comando.frame_id];
         const resultados = await chrome.scripting.executeScript({
@@ -1688,9 +1719,18 @@ async function executarComando(comando) {
         break;
       }
 
-      default:
+      default: {
+        // Recursos avançados (debugger sob demanda, marcas, rede, segurança,
+        // downloads em lote) vivem em poderes.js.
+        const poder = globalThis.EMILY_PODERES && Object.prototype.hasOwnProperty.call(globalThis.EMILY_PODERES, acao)
+          ? globalThis.EMILY_PODERES[acao] : null;
+        if (poder) {
+          responder({ acao, ...(await poder(comando)) });
+          break;
+        }
         console.warn("[Emily] Ação desconhecida:", acao);
         responder({ tipo: "erro", acao, mensagem: "Ação desconhecida: " + acao });
+      }
     }
   } catch (e) {
     console.error("[Emily] Erro ao executar ação '" + acao + "':", e);
@@ -1699,6 +1739,13 @@ async function executarComando(comando) {
 }
 
 // ─── Inicialização ────────────────────────────────────────────────────────────
+
+// Precisa rodar na avaliação inicial do service worker (MV3 não aceita depois).
+try {
+  importScripts("poderes.js");
+} catch (e) {
+  console.error("[Emily] poderes.js não carregou:", e);
+}
 
 conectar();
 

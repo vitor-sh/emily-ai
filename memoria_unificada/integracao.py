@@ -241,6 +241,14 @@ class PonteMemoria:
 
         return self._executar(acao, "")
 
+    def componentes_sincronia(self):
+        """(journal, armazenamento) para a sincronização com a Oracle, ou None."""
+        pronto = self._pronta() if self.ativa else None
+        if pronto is None:
+            return None
+        servico, recuperador = pronto
+        return servico.journal, recuperador.armazenamento
+
     def encerrar(self, aguardar: bool = False, timeout: float = 5.0) -> None:
         if self._servico is None:
             return

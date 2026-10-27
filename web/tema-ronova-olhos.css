@@ -1,0 +1,138 @@
+/* Olhos do tema Ronova. O desenho vem de tema-ronova.js; aqui só tamanho, lugar e movimento. */
+
+/* O CSS global passa stroke=cor do texto para todo <svg>; aqui só vale o traço desenhado. */
+.olho-ronova, .fenda-forma { stroke: none; }
+.olho-ronova { display: block; overflow: visible; }
+.olho-ronova .o-abertura {
+  transform-origin: 60px 30px;
+  transform: scaleY(var(--piscar, 1));
+  transition: transform var(--pisc-ms, 100ms) cubic-bezier(.3, .8, .3, 1);
+}
+.olho-ronova .o-iris {
+  transform: translate(calc(var(--gx, 0) * 1px), calc(var(--gy, 0) * 1px));
+  transition: transform var(--olhar, 90ms) cubic-bezier(.15, .9, .25, 1);
+}
+.olho-ronova .o-brilho { animation: ronova-brilho 3.6s ease-in-out infinite; transform-origin: 60px 30px; }
+@keyframes ronova-brilho { 50% { opacity: .72; transform: scale(.9); } }
+
+html[data-tema="ronova"] .olho-ronova { filter: drop-shadow(0 0 5px rgba(212, 44, 59, .55)); }
+
+/* ── Tela inicial: a fenda com os olhos ─────────────────────────
+   Ela NÃO ocupa espaço: o avatar vira um espaçador invisível (mesmos 96 px de antes) e a
+   fenda fica por cima dele, centrada nesse espaço. Assim a tela inicial tem o espaçamento e
+   a altura do tema padrão e não rola. A altura acompanha a janela, dentro de um teto. */
+html[data-tema="ronova"] .hero { isolation: isolate; width: 100%; }   /* largura cheia: a fenda mede em % dela */
+html[data-tema="ronova"] .hero-av { visibility: hidden; }
+html[data-tema="ronova"] .tela.inicio { overflow-x: hidden; }
+html[data-tema="ronova"] .ronova-fenda {
+  --fh: clamp(118px, 20.8vh, 160px);
+  position: absolute; left: 50%; top: 48px; z-index: -1; translate: -50% -50%;
+  width: min(calc(var(--fh) * 3.707), calc(100% + 24px)); aspect-ratio: 860 / 232;
+  pointer-events: none;
+  animation: fenda-abre 1000ms cubic-bezier(.2, .8, .2, 1) both;
+}
+html[data-tema="ronova"] .fenda-forma {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
+  filter: drop-shadow(0 0 22px rgba(212, 44, 59, .5));
+}
+html[data-tema="ronova"] .ronova-fenda > .olho-ronova {
+  position: absolute; height: auto; transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 6px rgba(212, 44, 59, .6));
+}
+html[data-tema="ronova"] .fenda-fluxo { animation: fenda-fluxo 11s ease-in-out infinite alternate; transform-origin: 430px 176px; }
+html[data-tema="ronova"] .fenda-pingos path { transform-box: fill-box; transform-origin: top; animation: fenda-pinga 5.5s ease-in-out infinite; }
+html[data-tema="ronova"] .fenda-pingos path:nth-child(2) { animation-delay: -1.8s; }
+html[data-tema="ronova"] .fenda-pingos path:nth-child(3) { animation-delay: -3.1s; }
+html[data-tema="ronova"] .fenda-pingos path:nth-child(4) { animation-delay: -4.2s; }
+@keyframes fenda-abre { from { opacity: 0; transform: scaleY(.15); } to { opacity: 1; transform: scaleY(1); } }
+@keyframes fenda-fluxo { to { transform: scale(1.03) translateY(-2px); } }
+@keyframes fenda-pinga { 0%, 100% { transform: scaleY(.82); } 50% { transform: scaleY(1.12); } }
+html[data-tema="ronova"] .hero > *:not(.ronova-fenda) { position: relative; z-index: 1; }
+
+/* ── Controle da música do tema (canto superior direito da tela inicial) ── */
+html[data-tema="ronova"] .tela.inicio > .tema-som { position: absolute; top: 12px; right: 16px; z-index: 5; }
+.tema-som {
+  display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; padding: 4px;
+  border: 1px solid transparent; border-radius: 99px; background: transparent;
+  transition: background var(--medio), border-color var(--medio);
+}
+.tema-som:hover, .tema-som:focus-within { background: rgba(21, 10, 13, .88); border-color: var(--line-forte); }
+.tema-som-btn {
+  display: grid; place-items: center; width: 32px; height: 32px; border-radius: 99px; cursor: pointer;
+  color: var(--acento-mo); background: rgba(21, 10, 13, .6); border: 1px solid var(--line-forte);
+  transition: color var(--rapido), border-color var(--rapido), box-shadow var(--rapido);
+}
+.tema-som-btn:hover { color: #fff; border-color: var(--acento); box-shadow: 0 0 14px -2px rgba(212, 44, 59, .7); }
+.tema-som-btn svg { width: 18px; height: 18px; fill: currentColor; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }
+.tema-som-btn svg path:not([d^="M4"]) { fill: none; }
+.tema-som .risco { opacity: 0; }
+.tema-som[data-mudo="true"] .risco { opacity: 1; }
+.tema-som[data-mudo="true"] .onda { opacity: 0; }
+.tema-som[data-mudo="true"] .tema-som-btn { color: var(--txt-3); }
+.tema-som-volume {
+  -webkit-appearance: none; appearance: none; width: 0; opacity: 0; height: 4px; margin: 0; border-radius: 99px;
+  background: linear-gradient(90deg, var(--acento) var(--p, 35%), var(--line-forte) var(--p, 35%));
+  transition: width var(--medio), opacity var(--medio); cursor: pointer;
+}
+.tema-som:hover .tema-som-volume, .tema-som:focus-within .tema-som-volume { width: 96px; opacity: 1; margin: 0 6px 0 8px; }
+.tema-som-volume::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--acento-mo); border: 2px solid #0c0507; box-shadow: 0 0 8px rgba(212, 44, 59, .7); }
+.tema-som-volume::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--acento-mo);
+  border: 2px solid #0c0507; }
+
+/* ── Barra de estado: o olho no lugar do ponto ─────────────── */
+html[data-tema="ronova"] .status-ponto { display: none; }
+html[data-tema="ronova"] .status-olho { display: inline-flex; width: 25px; margin-right: 7px; }
+html[data-tema="ronova"] .status-olho .olho-ronova { width: 100%; height: auto; }
+html[data-tema="ronova"] .status[data-e="aguardando"] .status-olho { opacity: .55; }
+html[data-tema="ronova"] .status[data-e="erro"] .status-olho { filter: saturate(1.6) brightness(1.15); }
+
+/* ── Chat ───────────────────────────────────────────────────── */
+html[data-tema="ronova"] .msg-autor { display: flex; align-items: center; gap: 8px; }
+html[data-tema="ronova"] .msg-olho { display: inline-flex; width: 21px; flex: 0 0 21px; order: 5; margin-left: 2px; opacity: .85; }
+html[data-tema="ronova"] .msg-olho .olho-ronova { width: 100%; height: auto; }
+html[data-tema="ronova"] .msg.de-emily .msg-corpo { border-left: 2px solid rgba(212, 44, 59, .35); padding-left: 14px; }
+html[data-tema="ronova"] .indicador-espera .progresso-icone-simbolo .ico { display: none; }
+/* O olho (34 px) é mais largo que a caixa padrão do ícone (20 px): sem alargar a caixa ele
+   transbordava por cima do texto. A caixa acompanha o olho e o centra na altura da linha. */
+html[data-tema="ronova"] .indicador-espera .progresso-icone-simbolo {
+  width: 34px; height: 22px; flex: 0 0 34px; margin-right: 3px;
+  display: flex; align-items: center; justify-content: center;
+}
+html[data-tema="ronova"] .indicador-espera .olho-espera { display: block; width: 34px; height: 16px; flex: 0 0 auto; }
+html[data-tema="ronova"] .indicador-espera .progresso-rot { font-family: var(--serif); font-style: italic; letter-spacing: .02em; }
+
+/* ── Configurações ──────────────────────────────────────────── */
+html[data-tema="ronova"] .cfg-side-olho { display: inline-flex; width: 34px; margin-left: 8px; vertical-align: middle; }
+html[data-tema="ronova"] .cfg-side-olho .olho-ronova { width: 100%; height: auto; }
+html[data-tema="ronova"] .cfg-cab { position: relative; }
+html[data-tema="ronova"] .cfg-cab-olho { margin-left: auto; width: 46px; flex: 0 0 46px; opacity: .8; }
+html[data-tema="ronova"] .cfg-cab-olho .olho-ronova { width: 100%; height: auto; }
+html[data-tema="ronova"] .config::after {
+  content: ""; position: fixed; right: -60px; bottom: -40px; width: 460px; height: 180px; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(212, 44, 59, .16), transparent);
+  -webkit-mask-image: linear-gradient(135deg, transparent 30%, #000); mask-image: linear-gradient(135deg, transparent 30%, #000);
+}
+
+/* ── Seletor de tema ────────────────────────────────────────── */
+.tema-opcao .tema-olho { margin-left: auto; width: 46px; flex: 0 0 46px; opacity: .9; }
+.tema-opcao .tema-olho .olho-ronova { width: 100%; height: auto; filter: drop-shadow(0 0 4px rgba(212, 44, 59, .5)); }
+
+/* ── Troca de tema: a tela fecha como uma pálpebra e o olho abre ── */
+.tema-vinheta {
+  position: fixed; inset: 0; z-index: 99999; pointer-events: none; opacity: 0;
+  background: radial-gradient(70% 60% at 50% 50%, #1a0610, #050102);
+  display: grid; place-items: center; transition: opacity 380ms ease;
+}
+.tema-vinheta.fecha { opacity: 1; }
+.tema-vinheta.abre { opacity: 0; transition: opacity 760ms ease; }
+.tema-vinheta .vinheta-olho { width: min(68vw, 560px); height: auto; filter: drop-shadow(0 0 30px rgba(255, 59, 78, .65)); }
+.tema-vinheta[data-para="padrao"] { background: #1c1b19; }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-tema="ronova"] .ronova-fenda, html[data-tema="ronova"] .fenda-fluxo,
+  html[data-tema="ronova"] .fenda-pingos path { animation: none; }
+  .olho-ronova .o-brilho { animation: none; }
+  .tema-vinheta, .tema-vinheta.abre { transition-duration: 1ms; }
+}

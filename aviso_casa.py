@@ -94,6 +94,11 @@ def avisar_pc(texto: str) -> Tuple[bool, str]:
 
 def enviar_push(titulo: str, texto: str, sessao=None) -> dict:
     """FCM só com dados: o app mostra a notificação E fala (mensagem com 'notification' não fala)."""
+    return enviar_push_dados({"type": "casa_aviso", "titulo": titulo[:100], "texto": texto[:600]},
+                             sessao=sessao)
+
+def enviar_push_dados(dados: dict, sessao=None) -> dict:
+    """Push só de dados para o app (aviso da casa, chamado de novidade). Valores viram texto."""
     token = ler_token()
     if not token:
         raise casa.CasaErro("o celular ainda não registrou o token de aviso na Oracle")
@@ -111,7 +116,7 @@ def enviar_push(titulo: str, texto: str, sessao=None) -> dict:
         f"https://fcm.googleapis.com/v1/projects/{PROJECT_ID}/messages:send",
         headers={"Authorization": f"Bearer {credenciais.token}"},
         json={"message": {"token": token,
-                          "data": {"type": "casa_aviso", "titulo": titulo[:100], "texto": texto[:600]},
+                          "data": {str(k): str(v) for k, v in dados.items()},
                           "android": {"priority": "HIGH"}}},
         timeout=15)
     resposta.raise_for_status()

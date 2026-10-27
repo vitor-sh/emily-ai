@@ -288,6 +288,17 @@ def status():
     })
 
 
+def _estado_visual_leve(agente_ui) -> dict:
+    """Estado do agente sem as miniaturas JPEG do painel: o celular não as usa."""
+    estado = dict(agente_ui.estado_agente_ui() or {})
+    if isinstance(estado.get("passos"), list):
+        estado["passos"] = [
+            {k: v for k, v in p.items() if k != "miniatura"} if isinstance(p, dict) else p
+            for p in estado["passos"]
+        ]
+    return estado
+
+
 @app.route("/pc/visual-monitor", methods=["POST"])
 def visual_monitor():
     """Ponte local autenticada para ações visuais iniciadas pelo Android."""
@@ -304,7 +315,7 @@ def visual_monitor():
     import agente_ui
     global _visual_monitor_action_id
     with _visual_monitor_lock:
-        state = agente_ui.estado_agente_ui()
+        state = _estado_visual_leve(agente_ui)
         # A identificação pertence à sessão, não ao último pedido recebido.
         # Uma tarefa nova no PC não herda o acompanhamento antigo do Android.
         owned = bool(_visual_monitor_action_id and state.get("action_id") == _visual_monitor_action_id)
@@ -315,7 +326,7 @@ def visual_monitor():
             if state.get("ativo"):
                 agente_ui.parar_agente_ui()
             return jsonify({"ok": True, "mensagem": "Cancelamento solicitado; consulte o estado até a tarefa parar.",
-                            "estado": agente_ui.estado_agente_ui()})
+                            "estado": _estado_visual_leve(agente_ui)})
         action_id = str(data.get("action_id") or "").strip()
         if not re.fullmatch(r"[a-f0-9-]{8,80}", action_id):
             return jsonify({"ok": False, "mensagem": "identificador inválido"}), 400
@@ -326,7 +337,7 @@ def visual_monitor():
                 agente_ui.parar_agente_ui()
             return jsonify({"ok": True, "action_id": action_id,
                             "instance_id": _visual_monitor_instance_id,
-                            "estado": agente_ui.estado_agente_ui()})
+                            "estado": _estado_visual_leve(agente_ui)})
         if operation == "message":
             message = str(data.get("message") or "").strip()
             if action_id != _visual_monitor_action_id or not owned or not state.get("ativo") or not message or len(message) > 800:
@@ -334,7 +345,7 @@ def visual_monitor():
             accepted = agente_ui.enviar_mensagem_ao_vivo(message)
             return jsonify({"ok": bool(accepted), "action_id": action_id,
                             "instance_id": _visual_monitor_instance_id,
-                            "estado": agente_ui.estado_agente_ui()})
+                            "estado": _estado_visual_leve(agente_ui)})
         objective = str(data.get("objective") or "").strip()
         if not objective or len(objective) > 800:
             return jsonify({"ok": False, "mensagem": "objetivo inválido"}), 400
@@ -348,7 +359,7 @@ def visual_monitor():
             return jsonify({"ok": False, "mensagem": "a Emily já está usando o agente visual",
                             "estado": state}), 409
         result = agente_ui.iniciar_agente_ui(objective, action_id=action_id)
-        state = agente_ui.estado_agente_ui()
+        state = _estado_visual_leve(agente_ui)
         if state.get("action_id") != action_id or state.get("objetivo") != objective:
             return jsonify({"ok": False, "mensagem": result, "estado": state}), 503
         _visual_monitor_action_id = action_id
@@ -945,14 +956,37 @@ def chats_delta():
         desde = float(request.args.get("desde", 0))
     except (TypeError, ValueError):
         desde = 0.0
+    geracao = _conversas.geracao_atual()
     conversas = [c for c in _conversas.listar() if c.get("mexida", 0) > desde]
     apagadas = [a for a in _conversas.listar_apagadas() if a.get("quando", 0) > desde]
     return jsonify({
         "ok": True,
         "agora": time.time(),
+        "geracao": geracao,
         "conversas": conversas,
         "apagadas": apagadas,
     })
+
+
+@app.route("/chats/espera")
+def chats_espera():
+    """Long-poll: segura até o acervo mudar (ou ~25 s) e devolve a geração.
+
+    O celular fica pendurado aqui em vez de perguntar a cada 30 s; qualquer
+    gravação (chat novo, mensagem, título, apagar) solta a resposta na hora.
+    """
+    if not _ponte_token_ok():
+        return jsonify({"erro": "token inválido"}), 401
+    try:
+        geracao = int(request.args.get("geracao", -1))
+    except (TypeError, ValueError):
+        geracao = -1
+    try:
+        timeout = min(25.0, max(0.0, float(request.args.get("timeout", 25))))
+    except (TypeError, ValueError):
+        timeout = 25.0
+    atual, mudou = _conversas.esperar_mudanca(geracao, timeout=timeout)
+    return jsonify({"ok": True, "geracao": atual, "mudou": mudou})
 
 
 @app.route("/chats/abrir/<cid>")
@@ -970,7 +1004,28 @@ def chats_abrir(cid):
         "mexida": meta["mexida"],
         "ramo": meta.get("ramo", 0),
         "mensagens": _conversas.abrir(cid),
+        "versoes": _conversas.versoes(cid),
     })
+
+
+@app.route("/chats/versao", methods=["POST"])
+def chats_versao():
+    """Troca a versão ativa de uma resposta (árvore de mensagens)."""
+    if not _ponte_token_ok():
+        return jsonify({"erro": "token inválido"}), 401
+    corpo = request.get_json(silent=True) or {}
+    try:
+        cid = str(corpo.get("id") or "").strip()
+        pedido, versao = int(corpo.get("pedido")), int(corpo.get("versao"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "erro": "payload inválido"}), 400
+    if _conversas.trocar_versao(cid, pedido, versao) is None:
+        return jsonify({"ok": False, "erro": "versão não encontrada"}), 404
+    meta = next((c for c in _conversas.listar() if c.get("id") == cid), {})
+    return jsonify({"ok": True, "id": cid, "titulo": meta.get("titulo", "Conversa"),
+                    "criada": meta.get("criada", 0), "mexida": meta.get("mexida", 0),
+                    "ramo": meta.get("ramo", 0), "mensagens": _conversas.abrir(cid),
+                    "versoes": _conversas.versoes(cid)})
 
 
 @app.route("/chats/gravar", methods=["POST"])
@@ -996,7 +1051,9 @@ def chats_gravar():
 def chats_apagar(cid):
     if not _ponte_token_ok():
         return jsonify({"erro": "token inválido"}), 401
-    _conversas.apagar(cid)   # idempotente: apagar o que não existe não é erro
+    # idempotente: apagar o que não existe não é erro
+    if _conversas.apagar(cid):
+        _conversas.avisar_mudanca_externa(cid)
     return jsonify({"ok": True})
 
 
@@ -1275,6 +1332,70 @@ def definir_callback_aviso_casa(fn):
     _callback_aviso_casa = fn
 
 
+_callback_aviso_pc = None
+
+
+def definir_callback_aviso_pc(fn):
+    """main.py liga aqui a fala dos avisos que o celular quer dar no PC."""
+    global _callback_aviso_pc
+    _callback_aviso_pc = fn
+
+
+@app.post("/aviso/pc")
+def aviso_pc():
+    """O celular pergunta: o Vitor está no PC? Se estiver, a Emily fala aqui e o celular não fala."""
+    if not _ponte_token_ok():
+        return jsonify(erro="token inválido"), 401
+    data = request.get_json(silent=True)
+    texto = data.get("texto") if isinstance(data, dict) else None
+    if not isinstance(texto, str) or not 1 <= len(texto.strip()) <= 900:
+        return jsonify(erro="Pedido inválido"), 400
+    import presenca_pc
+    ativo = presenca_pc.ativo()
+    if not ativo or _callback_aviso_pc is None:
+        return jsonify(falou=False, pc_ativo=ativo, motivo="o Vitor não está no PC" if not ativo
+                       else "a Emily do PC ainda não está pronta")
+    try:
+        falou, motivo = _callback_aviso_pc(texto.strip())
+    except Exception as erro:  # noqa: BLE001 - o aviso cai para o celular
+        return jsonify(falou=False, pc_ativo=ativo, motivo=f"erro ao falar ({type(erro).__name__})")
+    return jsonify(falou=bool(falou), pc_ativo=ativo, motivo=str(motivo or ""))
+
+
+@app.get("/presenca")
+def presenca():
+    if not _ponte_token_ok():
+        return jsonify(erro="token inválido"), 401
+    import presenca_pc
+    return jsonify(ok=True, **presenca_pc.estado())
+
+
+@app.post("/chamado/responder")
+def chamado_responder():
+    """O celular manda o que o Vitor falou no chamado (pergunta ou permissão)."""
+    if not _PONTE_TOKEN or not _ponte_token_ok():
+        return jsonify(ok=False, erro="token inválido"), 401
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(ok=False, erro="Pedido inválido"), 400
+    ticket, texto = data.get("id"), data.get("texto", "")
+    if (not isinstance(ticket, str) or not re.fullmatch(r"[0-9a-f]{32}", ticket)
+            or not isinstance(texto, str) or len(texto) > 2000):
+        return jsonify(ok=False, erro="Pedido inválido"), 400
+    import chamado_celular
+    return jsonify(chamado_celular.responder_do_celular(ticket, texto))
+
+
+@app.get("/chamado/estado/<ticket>")
+def chamado_estado(ticket):
+    """O celular confere se o chamado ainda vale (pode ter sido respondido no PC)."""
+    if not _PONTE_TOKEN or not _ponte_token_ok():
+        return jsonify(ok=False, erro="token inválido"), 401
+    import chamado_celular
+    return jsonify(ok=True, aberto=ticket in chamado_celular.ativos()
+                   and chamado_celular.resposta(ticket) is None)
+
+
 @app.post("/internal/casa/aviso")
 def casa_aviso():
     """A Oracle pede para a Emily do PC falar o aviso de um agendamento da casa."""
@@ -1294,6 +1415,102 @@ def casa_aviso():
     except Exception as erro:  # noqa: BLE001 - o aviso cai para o celular
         return jsonify(falou=False, motivo=f"erro ao falar ({type(erro).__name__})")
     return jsonify(falou=bool(falou), motivo=str(motivo or ""))
+
+
+def _chave_nuvem_ok() -> bool:
+    import hmac
+    expected = os.getenv("EMILY_CLOUD_RPC_KEY", "")
+    supplied = request.headers.get("X-Emily-Cloud-Key", "")
+    return bool(_ponte_token_ok() and expected and hmac.compare_digest(expected, supplied))
+
+
+def jogo_rodando(rodar=None) -> str:
+    """Jogo aberto pela Steam/Proton no PC (processo do jogo), ou ''."""
+    import subprocess
+    try:
+        saida = (rodar or subprocess.run)(["ps", "-eo", "args="], capture_output=True,
+                                          text=True, timeout=3).stdout
+    except Exception:  # noqa: BLE001
+        return ""
+    for linha in saida.splitlines():
+        m = re.search(r"SteamLaunch AppId=(\d+)", linha)
+        if m and "steam-runtime" not in linha.split()[0]:
+            # A mesma linha cita o runtime/Proton antes do jogo: pega a última pasta que
+            # for jogo de verdade (SteamLinuxRuntime_4, Proton etc. são peças da Steam).
+            pastas = [p for p in re.findall(r"steamapps/common/([^/]+)/", linha)
+                      if not re.search(r"steam\s*linux\s*runtime|^proton\b|steamworks", p, re.I)]
+            if pastas:
+                return pastas[-1]
+            if m.group(1) in ("0", "228980", "1070560", "1391110", "1628350", "2348590"):
+                continue  # AppId de runtime/redistribuíveis, não de jogo
+            return f"jogo da Steam {m.group(1)}"
+    return ""
+
+
+@app.post("/internal/presenca")
+def internal_presenca():
+    """A Oracle pergunta se o Vitor está no PC antes de contar uma novidade."""
+    if not _chave_nuvem_ok():
+        return jsonify(erro="Não autorizado"), 401
+    import presenca_pc
+    import chamado_celular
+    parado = presenca_pc.segundos_sem_mexer()
+    # Mesma regra dos chamados: teclado/mouse, mídia tocando ou Emily nos últimos 20 s.
+    return jsonify(presente=chamado_celular.vitor_no_pc(),
+                   parado_s=parado, jogando=jogo_rodando(),
+                   # Pergunta/permissão esperando resposta: a Oracle não puxa conversa por cima.
+                   pendente=bool(chamado_celular.ativos()),
+                   # Respondendo ele ou em sessão longa: aviso por fora atropelaria a conversa.
+                   ocupada=_emily_ocupada())
+
+
+def _emily_ocupada() -> bool:
+    try:
+        import modelo
+        if modelo.web_turno_ativo():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import sessao_longa
+        return any(isinstance(s, dict) and s.get("estado") == sessao_longa.ATIVA
+                   for s in sessao_longa._ler().values())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_callback_novidade = None
+
+def definir_callback_novidade(fn):
+    """main.py liga aqui a entrega de novidade no PC: fn(titulo, texto, links) -> (entregue, motivo)."""
+    global _callback_novidade
+    _callback_novidade = fn
+
+
+@app.post("/internal/novidade")
+def internal_novidade():
+    """A Oracle achou novidade e o Vitor está no PC: voz no PC + chat novo, celular quieto."""
+    if not _chave_nuvem_ok():
+        return jsonify(erro="Não autorizado"), 401
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(erro="Pedido inválido"), 400
+    titulo, texto = data.get("titulo", "Emily"), data.get("texto")
+    links = [l for l in (data.get("links") or []) if isinstance(l, dict)][:6]
+    if (not isinstance(titulo, str) or not isinstance(texto, str)
+            or not 1 <= len(texto.strip()) <= 3000):
+        return jsonify(erro="Pedido inválido"), 400
+    import presenca_pc
+    import chamado_celular
+    if not chamado_celular.vitor_no_pc():
+        return jsonify(entregue=False, motivo="o Vitor saiu do PC")
+    if _callback_novidade is None:
+        return jsonify(entregue=False, motivo="a Emily do PC ainda não está pronta")
+    try:
+        ok, motivo = _callback_novidade(titulo.strip()[:100], texto.strip(), links)
+    except Exception as erro:  # noqa: BLE001 - cai para o celular
+        return jsonify(entregue=False, motivo=f"erro ({type(erro).__name__})")
+    return jsonify(entregue=bool(ok), motivo=str(motivo or ""))
 
 
 @app.post("/internal/cloud/tool")

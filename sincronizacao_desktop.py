@@ -25,6 +25,23 @@ from emily_paths import arquivo_dados
 _thread: threading.Thread | None = None
 _estado = arquivo_dados("sync_desktop.json")
 _ultima_timeline_notificada: dict[str, tuple[int, float]] = {}
+# Geração do acervo do gateway vista no último delta (-1 = gateway antigo).
+_geracao_remota = -1
+_ESPERA_REMOTA = 10   # s: teto pra uma mudança local deste PC subir
+
+
+def _esperar_remoto(sessao: requests.Session, intervalo: int) -> None:
+    """Dorme até o gateway mudar (long-poll) ou até o teto; gateway antigo: sleep."""
+    base, token = _config()
+    if _geracao_remota >= 0 and base and token:
+        try:
+            _pedido(sessao, "GET", base + "/chats/espera", token,
+                    params={"geracao": _geracao_remota, "timeout": _ESPERA_REMOTA},
+                    timeout=(3, _ESPERA_REMOTA + 10))
+            return
+        except Exception as exc:  # noqa: BLE001 - cai no intervalo normal
+            print(f"[SYNC-DESKTOP] espera em tempo real indisponível: {type(exc).__name__}")
+    time.sleep(max(10, intervalo))
 
 
 def _atualizar_conversa_aberta() -> None:
@@ -136,7 +153,12 @@ def sincronizar_uma_vez(sessao: requests.Session | None = None) -> bool:
     # A identidade e o modelo chegam antes da cópia potencialmente longa de
     # chats. Uma falha nas preferências não impede chats e memória.
     sincronizar_preferencias_uma_vez(sessao)
+    global _geracao_remota
     remoto = _pedido(sessao, "GET", base + "/chats/delta", token, params={"desde": 0})
+    try:
+        _geracao_remota = int(remoto.get("geracao", -1))
+    except (TypeError, ValueError):
+        _geracao_remota = -1
     locais = {c["id"]: c for c in conversas.listar()}
     remotos = {c["id"]: c for c in remoto.get("conversas", [])}
     apagados_local = {a["id"]: float(a["quando"])
@@ -204,7 +226,9 @@ def iniciar(intervalo: int = 30, habilitado: Callable[[], bool] | None = None) -
                     _atualizar_conversa_aberta()
             except Exception as exc:
                 print(f"[SYNC-DESKTOP] aguardando conexão: {type(exc).__name__}: {exc}")
-            time.sleep(max(10, intervalo))
+                time.sleep(max(10, intervalo))
+                continue
+            _esperar_remoto(sessao, intervalo)
 
     _thread = threading.Thread(target=ciclo, name="emily-sync-desktop", daemon=True)
     _thread.start()

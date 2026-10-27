@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import ferramentas
+import saida_ferramentas
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -73,7 +74,7 @@ class Execucao:
     resultado: ferramentas.ResultadoFerramenta
     # A chamada foi barrada porque era idêntica a uma que já rodou neste turno.
     repetida: bool = False
-    # A chamada era abrir_ferramentas: mexeu no catálogo, não no mundo.
+    # A chamada era buscar/abrir_ferramentas: mexeu no catálogo, não no mundo.
     escalonou: bool = False
 
     @property
@@ -84,9 +85,15 @@ class Execucao:
         return self.resultado.ok and self.resultado.mudou
 
     def mensagem(self) -> dict:
-        """O turno 'tool' que volta pro modelo."""
+        """
+        O turno 'tool' que volta pro modelo.
+
+        Com teto: esse texto fica no contexto em TODAS as voltas seguintes, então
+        uma página lida inteira pagava dezenas de milhares de tokens por volta.
+        O corte mantém começo e fim (saida_ferramentas.limitar_resultado).
+        """
         return {"role": "tool", "tool_call_id": self.id_chamada,
-                "content": self.resultado.texto}
+                "content": saida_ferramentas.limitar_resultado(self.resultado.texto or "")}
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -113,6 +120,9 @@ class Execucao:
 # limitador de taxa do llm.py é por rota, e disparar seis chamadas de visão
 # juntas só faz cinco delas esperarem ficha com a thread parada.
 MAX_PARALELAS = 3
+
+# Ferramentas que mexem na mesa, não no mundo.
+_ESCALONADORES = frozenset({"abrir_ferramentas", "buscar_ferramentas"})
 
 
 def _pode_paralelizar(nome: str) -> bool:
@@ -144,6 +154,7 @@ class Motor:
         recalcular_catalogo: Optional[Callable[[], List[dict]]] = None,
         registrar_acao: Optional[Callable[[str, dict, str], None]] = None,
         contexto_execucao: Optional[dict] = None,
+        mesa=None,
     ):
         """
         catalogo            — o que está na mesa agora
@@ -153,8 +164,13 @@ class Motor:
         recalcular_catalogo — chamado depois de abrir um domínio, pra o motor
                               saber a nova mesa
         registrar_acao      — grava a ação pro turno seguinte lembrar
+        mesa                — mesa_ferramentas.Mesa: núcleo + busca. Com ela,
+                              buscar_ferramentas/abrir_ferramentas mexem na
+                              mesa, e uma ferramenta PERMITIDA chamada pelo
+                              nome entra na hora em vez de voltar erro.
         """
-        self.catalogo = list(catalogo)
+        self.mesa = mesa
+        self.catalogo = list(mesa.esquemas() if mesa is not None and not catalogo else catalogo)
         self.rotulo = rotulo
         self._abrir_dominio = abrir_dominio
         self._recalcular = recalcular_catalogo
@@ -237,7 +253,10 @@ class Motor:
         site A e o site B" precisa de abrir_site duas vezes. A versão antiga
         chaveava só pelo nome e fazia metade do pedido.
         """
-        if c.nome in {"programacao_status", "programacao_ler", "programacao_buscar", "programacao_diff", "programacao_arquivos", "programacao_listar", "programacao_comparar", "programacao_atualizar", "programacao_resolver", "programacao_previa", "programacao_aplicar", "programacao_publicar"}:
+        if c.nome in {"programacao_status", "programacao_ler", "programacao_buscar", "programacao_diff", "programacao_arquivos", "programacao_listar", "programacao_comparar", "programacao_atualizar", "programacao_resolver", "programacao_previa", "programacao_aplicar", "programacao_publicar", "programacao_diario", "programacao_historico", "programacao_rascunho",
+                      # Caixa de areia é isolada: reiniciar depois de parar, recapturar
+                      # ou mandar a mesma mensagem de teste de novo é trabalho novo.
+                      "programacao_caixa_de_areia"}:
             return None
         argumentos = assinatura_argumentos(c.argumentos)
         if c.nome == "programacao_executar" or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
@@ -276,20 +295,40 @@ class Motor:
         )
 
     def _escalonar(self, c) -> Execucao:
-        """abrir_ferramentas: muda a mesa, não o mundo."""
+        """buscar_ferramentas / abrir_ferramentas: muda a mesa, não o mundo."""
         argumentos = c.args()
-        texto = self._abrir_dominio(argumentos)
-        if self._recalcular:
-            self.catalogo = list(self._recalcular())
+        if self.mesa is not None:
+            texto = self.mesa.tratar(c.nome, argumentos)
+            self.catalogo = list(self.mesa.esquemas())
+        else:
+            texto = self._abrir_dominio(argumentos)
+            if self._recalcular:
+                self.catalogo = list(self._recalcular())
         return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
                         escalonou=True,
                         resultado=ferramentas.ResultadoFerramenta(
                             texto=texto, ok=True, mudou=False))
 
+    def _na_mesa(self, nome: str) -> bool:
+        return nome in {item.get("function", {}).get("name") for item in self.catalogo}
+
     def _executar_uma(self, c) -> Execucao:
         argumentos = c.args()
-        if callable(self._contexto_execucao.get("autorizar_pedido")) and c.nome not in {
-                item.get("function", {}).get("name") for item in self.catalogo}:
+        if self.mesa is not None and not self._na_mesa(c.nome):
+            if self.mesa.permite(c.nome):
+                # Os prompts citam ferramentas pelo nome; exigir uma busca antes
+                # custaria uma volta inteira. Permitida = pode entrar direto.
+                self.mesa.abrir([c.nome])
+                self.catalogo = list(self.mesa.esquemas())
+                self._log(f"'{c.nome}' chamada direto; trazida pra mesa.")
+            else:
+                return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
+                    resultado=ferramentas.ResultadoFerramenta(
+                        texto=(f"A ferramenta '{c.nome}' não está disponível neste canal. "
+                               "Use buscar_ferramentas para achar a certa ou resolva com "
+                               "as que estão disponíveis."),
+                        ok=False, mudou=False, erro="fora_do_catalogo"))
+        elif callable(self._contexto_execucao.get("autorizar_pedido")) and not self._na_mesa(c.nome):
             return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
                 resultado=ferramentas.ResultadoFerramenta(texto="Ferramenta fora do catálogo autorizado deste turno. Abra o domínio disponível ou escolha outro meio.", ok=False, mudou=False, erro="fora_do_catalogo"))
         resultado = ferramentas.executar_estruturado(
@@ -310,6 +349,7 @@ class Motor:
         chamadas: Sequence,
         antes=None,
         depois=None,
+        parar=None,
     ) -> List[Execucao]:
         """
         Executa as chamadas de UMA resposta do modelo, na ordem pedida.
@@ -327,6 +367,17 @@ class Motor:
         i = 0
         while i < len(pendentes):
             c = pendentes[i]
+            if parar is not None and parar.is_set():
+                # Botão de parar: o que ainda não rodou volta como abortado,
+                # para o par chamada/resultado continuar válido (Codex:
+                # "aborted by user").
+                for resto in pendentes[i:]:
+                    saida.append(Execucao(
+                        nome=resto.nome, id_chamada=resto.id, argumentos=resto.args(),
+                        resultado=ferramentas.ResultadoFerramenta(
+                            texto="abortado: o Vitor parou a tarefa antes desta ferramenta rodar.",
+                            ok=False, mudou=False, erro="abortado")))
+                break
             self._log(f"Ferramenta pedida: {c.nome}({c.argumentos})")
 
             barrada = self._barrar_repetida(c)
@@ -335,7 +386,7 @@ class Motor:
                 i += 1
                 continue
 
-            if c.nome == "abrir_ferramentas" and self._abrir_dominio:
+            if c.nome in _ESCALONADORES and (self.mesa is not None or self._abrir_dominio):
                 saida.append(self._escalonar(c))
                 i += 1
                 continue
@@ -346,7 +397,7 @@ class Motor:
             bloco = []
             j = i
             while j < len(pendentes) and _pode_paralelizar(pendentes[j].nome):
-                if pendentes[j].nome == "abrir_ferramentas":
+                if pendentes[j].nome in _ESCALONADORES:
                     break
                 bloco.append(pendentes[j])
                 j += 1

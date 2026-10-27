@@ -63,6 +63,34 @@ def preparar_node(job, job_path, env, out):
     env['NODE_PATH'] = modules + (os.pathsep+env['NODE_PATH'] if env.get('NODE_PATH') else '')
 
 
+SCRIPTS_AUXILIARES = ('programacao_worker.py', 'programacao_preview.py',
+                      'programacao_deploy.py', 'programacao_ambiente.py')
+
+
+def saude(py, browser, pasta_scripts=None):
+    """Checagem rápida do ambiente: diz o que está quebrado antes do primeiro teste.
+
+    Em 17/10 o executor caiu sem aviso porque faltava um script no pacote;
+    aqui isso aparece já na consulta do ambiente, com o que fazer.
+    """
+    pasta = Path(pasta_scripts) if pasta_scripts else Path(__file__).resolve().parent
+    problemas = []
+    faltando = [n for n in SCRIPTS_AUXILIARES if not (pasta / n).is_file()]
+    if faltando:
+        problemas.append({'item': 'scripts', 'faltando': faltando,
+                          'como_resolver': 'Recompile a Emily (os builds incluem os scripts) ou copie-os do projeto para ' + str(pasta)})
+    if not py.get('versao'):
+        problemas.append({'item': 'python', 'como_resolver': 'Instale o Python 3 e deixe python3 no PATH.'})
+    else:
+        sem = [n for n in ('pytest', 'playwright') if not py.get('pacotes', {}).get(n)]
+        if sem:
+            problemas.append({'item': 'pacotes_python', 'faltando': sem,
+                              'como_resolver': 'python3 -m pip install --user ' + ' '.join(sem)})
+    if not browser:
+        problemas.append({'item': 'navegador', 'como_resolver': 'python3 -m playwright install chromium'})
+    return {'ok': not problemas, 'problemas': problemas}
+
+
 def inspecionar(workspace, python_bin, preview=None):
     """Diagnóstico somente leitura; não importa o app nem lê suas credenciais."""
     import json
@@ -75,6 +103,7 @@ def inspecionar(workspace, python_bin, preview=None):
     candidates=sorted(p for cache in caches for pattern in ('chromium-*/chrome-linux64/chrome','chromium-*/chrome-linux/chrome','chromium-*/chrome-win/chrome.exe') for p in cache.glob(pattern) if p.is_file())
     browser=shutil.which('chromium') or shutil.which('google-chrome') or (str(candidates[-1]) if candidates else None)
     return {'pasta':str(workspace),'python':py,
+            'saude':saude(py,browser),
             'node':shutil.which('node'),'npm':shutil.which('npm.cmd' if os.name=='nt' else 'npm'),
             'navegador':browser,
             'previa':preview,'variaveis':['EMILY_PREVIEW_URL'] if preview else [],

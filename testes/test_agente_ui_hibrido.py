@@ -143,22 +143,23 @@ def test_cancelar_interrompe_pergunta_sem_resposta(monkeypatch):
 
 
 def test_terminal_nao_aceita_confirmacao_inventada(monkeypatch):
-    import ferramentas, terminal
-    args_recebidos = []
-    def executar(nome, args, contexto=None):
-        args_recebidos.append(dict(args))
-        return SimpleNamespace(ok=bool(args["confirmado"]), texto="Resultado", erro=None)
-    monkeypatch.setattr(ferramentas, "executar_estruturado", executar)
-    monkeypatch.setattr(terminal, "classificar", lambda _: terminal.CONFIRMAR)
+    import permissoes, terminal
+    rodou = []
+    monkeypatch.setattr(permissoes, "modo", lambda: "padrao")
+    monkeypatch.setattr(permissoes, "regras_salvas", lambda: [])
+    monkeypatch.setattr(terminal, "_rodar_shell",
+                        lambda cmd, entrada="", **kw: rodou.append(cmd) or ("Resultado", True))
+    terminal.descartar_pendente()
     s = sessao(lambda *_: {"acao": "concluido"})
     s.estado.estado = "rodando"
-    s.adicionar_ouvinte(lambda st: s.enviar_mensagem("sim, confirmo")
+    perguntas = []
+    s.adicionar_ouvinte(lambda st: (perguntas.append(1), s.enviar_mensagem("sim, confirmo"))
                        if st["tipo_pergunta"] == "confirmacao" else None)
+    # O modelo manda confirmado/autorizacao_direta por conta própria: não vale.
     ok, _ = s._executar_ferramenta({"ferramenta": "executar_terminal", "argumentos": {
         "comando": "dnf install exemplo", "confirmado": True, "autorizacao_direta": True}})
-    assert ok
-    assert [args["confirmado"] for args in args_recebidos] == [False, True]
-    assert all("autorizacao_direta" not in args for args in args_recebidos)
+    assert ok and rodou == ["dnf install exemplo"]
+    assert perguntas, "a confirmação humana tem que acontecer"
 
 
 def test_travamento_pede_orientacao_e_retoma_mesma_sessao(monkeypatch):

@@ -196,10 +196,11 @@ def enviar_comando_com_id(acao: str, timeout: float = 10.0, **kwargs) -> Optiona
     sem colisão com respostas de outros comandos em andamento.
     Usado pela pesquisa e por qualquer fluxo sequencial com múltiplas chamadas.
     """
-    with _lock_clientes:
-        if not _clientes:
+    if not _tem_cliente_direto():
+        resultado = _executar_via_gateway(acao, timeout, dict(kwargs))
+        if resultado is None:
             print(f"[NAVEGADOR] Nenhuma extensão conectada. Comando '{acao}' descartado.")
-            return None
+        return resultado
 
     rid = _novo_request_id()
     evento = threading.Event()
@@ -240,10 +241,13 @@ def enviar_comando(acao: str, aguardar_resposta: bool = False, timeout: float = 
     Retorna:
         dict com a resposta da extensão, ou None se sem resposta / sem cliente conectado.
     """
-    with _lock_clientes:
-        if not _clientes:
-            print(f"[NAVEGADOR] Nenhuma extensão conectada. Comando '{acao}' descartado.")
-            return None
+    if not _tem_cliente_direto():
+        if aguardar_resposta:
+            return _executar_via_gateway(acao, timeout, dict(kwargs))
+        # Sem esperar: dispara numa thread pra não travar quem chamou.
+        threading.Thread(target=_executar_via_gateway, args=(acao, timeout, dict(kwargs)),
+                         daemon=True, name="EmilyNavGateway").start()
+        return None
 
     comando = {"acao": acao, **kwargs}
     if _modo_bastidor and "bastidor" not in kwargs:
@@ -267,10 +271,128 @@ def enviar_comando(acao: str, aguardar_resposta: bool = False, timeout: float = 
     return None
 
 
-def esta_conectado() -> bool:
-    """Retorna True se pelo menos uma extensão está conectada ao WebSocket."""
+def _tem_cliente_direto() -> bool:
     with _lock_clientes:
         return len(_clientes) > 0
+
+
+# ─── Ponte pelo gateway ──────────────────────────────────────────────────────
+# O gateway permanente segura a porta 8765 com autenticação, então na prática
+# a extensão conecta NELE, não aqui. Sem isto, toda ferramenta de navegador da
+# Emily do PC respondia "extensão não conectada". A rota é só local e exige o
+# segredo que o gateway grava num arquivo 0600 do usuário.
+import os as _os
+from pathlib import Path as _Path
+
+_CAMINHO_SEGREDO_GATEWAY = _Path.home() / ".local/share/emily/ponte_navegador_local.secret"
+_cache_status_gateway = {"quando": 0.0, "conectado": False}
+_lock_status_gateway = threading.Lock()
+
+
+def _url_gateway_local() -> str:
+    porta = str(_os.getenv("EMILY_GATEWAY_PORTA", "5000")).strip() or "5000"
+    return f"http://127.0.0.1:{porta}/local/navegador"
+
+
+def _segredo_gateway() -> str:
+    try:
+        return _CAMINHO_SEGREDO_GATEWAY.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+_MOTIVOS_DESCONEXAO = {
+    "sem_segredo": ("o arquivo de senha interna do gateway não existe ou está vazio "
+                    "(o serviço do gateway provavelmente nunca subiu); reiniciar o "
+                    "serviço do gateway resolve"),
+    "gateway_offline": ("o gateway local não respondeu (serviço parado ou travado); "
+                        "a extensão não tem culpa, é preciso reiniciar o serviço do gateway"),
+    "segredo_recusado": ("o gateway recusou a senha interna (o arquivo de senha mudou "
+                         "depois que ele subiu); a extensão pode estar conectada, é "
+                         "preciso reiniciar o serviço do gateway, não mexer na extensão"),
+    "resposta_invalida": "o gateway respondeu algo inesperado ao status",
+    "sem_extensao": ("o gateway está de pé mas nenhuma extensão está conectada nele; "
+                     "o Vitor precisa abrir o navegador ou ativar a extensão Emily"),
+}
+
+
+def _consultar_gateway() -> tuple[bool, str]:
+    """(conectado, motivo). motivo vazio quando conectado."""
+    segredo = _segredo_gateway()
+    if not segredo:
+        return False, "sem_segredo"
+    try:
+        import requests
+        r = requests.get(_url_gateway_local() + "/status",
+                         headers={"X-Emily-Local": segredo}, timeout=1.5)
+    except Exception:
+        return False, "gateway_offline"
+    if getattr(r, "status_code", 200) in (401, 403):
+        return False, "segredo_recusado"
+    if not r.ok:
+        return False, "resposta_invalida"
+    try:
+        conectado = bool(r.json().get("conectado"))
+    except Exception:
+        return False, "resposta_invalida"
+    return (True, "") if conectado else (False, "sem_extensao")
+
+
+def _gateway_conectado(forcar: bool = False) -> bool:
+    import time
+    agora = time.monotonic()
+    with _lock_status_gateway:
+        if not forcar and agora - _cache_status_gateway["quando"] < 2.0:
+            return _cache_status_gateway["conectado"]
+    conectado, motivo = _consultar_gateway()
+    with _lock_status_gateway:
+        _cache_status_gateway.update(quando=agora, conectado=conectado, motivo=motivo)
+    return conectado
+
+
+def motivo_desconexao() -> str:
+    """Frase com a causa REAL de a extensão parecer offline, pra repassar."""
+    if _tem_cliente_direto():
+        return ""
+    conectado, motivo = _consultar_gateway()
+    with _lock_status_gateway:
+        import time
+        _cache_status_gateway.update(quando=time.monotonic(), conectado=conectado,
+                                     motivo=motivo)
+    if conectado:
+        return ""
+    return _MOTIVOS_DESCONEXAO.get(motivo, "motivo desconhecido")
+
+
+def mensagem_sem_extensao() -> str:
+    motivo = motivo_desconexao() or "ela caiu entre a checagem e o pedido; tente de novo"
+    return f"Não consegui falar com a extensão Emily do navegador. Causa: {motivo}."
+
+
+def _executar_via_gateway(acao: str, timeout: float, parametros: dict) -> Optional[dict]:
+    segredo = _segredo_gateway()
+    if not segredo:
+        return None
+    if _modo_bastidor and "bastidor" not in parametros:
+        parametros = {**parametros, "bastidor": True}
+    try:
+        import requests
+        r = requests.post(
+            _url_gateway_local() + "/executar",
+            headers={"X-Emily-Local": segredo},
+            json={"acao": acao, "parametros": parametros, "timeout": timeout},
+            timeout=timeout + 5.0,
+        )
+        dados = r.json()
+    except Exception as exc:
+        print(f"[NAVEGADOR] Gateway não respondeu a '{acao}': {exc}")
+        return None
+    return dados if isinstance(dados, dict) else None
+
+
+def esta_conectado() -> bool:
+    """True se a extensão está ligada direto aqui ou pelo gateway permanente."""
+    return _tem_cliente_direto() or _gateway_conectado()
 
 
 def obter_ultima_mensagem() -> Optional[dict]:

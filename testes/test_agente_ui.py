@@ -807,10 +807,12 @@ def test_acao_ferramenta_usa_executor_estruturado_com_contexto(monkeypatch):
     sessao = _sessao(backend, lambda *_: next(decisoes))
 
     assert sessao.iniciar("usar ferramenta", em_thread=False) is True
-    assert chamadas == [(
-        "eco", {"texto": "oi"},
-        {"pedido_explicito": True, "dono_confirmado": True},
-    )]
+    assert len(chamadas) == 1
+    nome, argumentos, contexto = chamadas[0]
+    assert (nome, argumentos) == ("eco", {"texto": "oi"})
+    assert contexto["pedido_explicito"] is True and contexto["dono_confirmado"] is True
+    # As permissões perguntam pela confirmação falada do próprio agente.
+    assert callable(contexto["aprovar"]) and contexto["ja_aprovado"] is False
     assert any("Passo 1: OK" in item for item in sessao.retrato()["historico"])
 
 

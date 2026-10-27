@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Emily — Assistente do Navegador",
   "short_name": "Emily",
-  "version": "2.3.0",
+  "version": "2.4.1",
   "description": "Conecta a Emily ao navegador para ler páginas, preencher formulários, navegar e encontrar mídias na aba atual.",
   "icons": {
     "16": "icons/icon16.png",
@@ -18,7 +18,8 @@
     "scripting",
     "storage",
     "webRequest",
-    "favicon"
+    "favicon",
+    "debugger"
   ],
   "host_permissions": [
     "<all_urls>"

@@ -6,6 +6,11 @@ import time
 from typing import Optional
 
 _MODO_PUBLICO = os.getenv("EMILY_PUBLIC_MODE") == "1"
+# Caixa de areia (emily_sandbox.py): a Emily roda inteira, com modelos reais,
+# mas sem nenhum serviço que fale com o mundo de fora (Discord, ngrok, ponte,
+# memória unificada, presença, microfone, notificações).
+_SANDBOX = os.getenv("EMILY_SANDBOX") == "1"
+_SEM_SERVICOS = _MODO_PUBLICO or _SANDBOX
 
 # No Windows o primeiro import de uma lib de tela fixa a consciência de DPI do
 # processo. Faça-o antes de carregar os módulos que importam pyautogui/mss.
@@ -43,6 +48,49 @@ def _aquecer_memoria_no_boot() -> None:
                      daemon=True).start()
 
 
+def _iniciar_sincronia_memoria_no_boot() -> None:
+    """Liga a troca da memória unificada e da personalidade com a Oracle (o centro).
+
+    Só no PC: a Oracle é quem recebe. Roda em thread e espera o boot assentar; se
+    a Oracle estiver fora, tenta de novo com espera crescente e nada trava.
+    """
+    def rodar():
+        try:
+            import json
+            import time
+            import requests
+            import cloud_runtime_client as nuvem
+            if os.getenv("EMILY_RUNTIME_CLOUD") == "1" or not nuvem.hospedado_na_oracle():
+                return
+            import memoria_unificada as mu
+            import preferencias
+            from memoria_unificada import sincronia
+            if not mu.ponte_ativa():
+                return
+            time.sleep(60)
+
+            def enviar(corpo):
+                cfg = json.loads(nuvem.CONFIG.read_text())
+                resposta = requests.post(cfg["url"].rstrip("/") + "/admin/memoria",
+                                         headers={"Authorization": "Bearer " + cfg["key"]},
+                                         json=corpo, timeout=(5, 120))
+                resposta.raise_for_status()
+                return resposta.json()
+
+            compartilhadas = ("nome", "personalidade_extra")
+            estado = sincronia.EstadoSincronia(mu.ponte().config.pasta_dados / sincronia.ARQUIVO_ESTADO)
+            sinc = sincronia.SincroniaOracle(
+                lambda: mu.ponte().componentes_sincronia(), enviar, mu.dono_id(), estado,
+                prefs_locais=lambda: preferencias.exportar_sync_explicito(compartilhadas),
+                aplicar_prefs=lambda p: preferencias.mesclar_sync(
+                    {k: v for k, v in p.items() if k in compartilhadas}))
+            sinc.iniciar()
+            print("[MEMORIA-SINCRONIA] troca com a Oracle ligada")
+        except Exception as erro:  # noqa: BLE001 - sincronizar é melhoria
+            print(f"[MEMORIA-SINCRONIA] não iniciou (seguindo): {type(erro).__name__}: {erro}")
+    threading.Thread(target=rodar, name="memoria-sincronia-boot", daemon=True).start()
+
+
 def _aquecer_provedor_llm_no_boot() -> None:
     """
     Abre a conexão com o provedor ATIVO em thread de fundo, no boot.
@@ -77,8 +125,13 @@ _emily_logs.configurar()
 # Aquece a memória unificada em background: a primeira consulta paga o
 # cold-load do Chroma + embedding do Ollama (10,4s medidos). Em thread, o
 # boot não espera nada.
-if not _MODO_PUBLICO:
+# Importado sempre: o resto do main usa _presenca_pc mesmo quando o monitor
+# não sobe (modo público/caixa de areia), e sem isso o chat dava NameError.
+import presenca_pc as _presenca_pc
+if not _SEM_SERVICOS:
     _aquecer_memoria_no_boot()
+    _iniciar_sincronia_memoria_no_boot()
+    _presenca_pc.iniciar()
 
 # ─────────────────────────────────────────────────────────────────
 # BOOTSTRAP LINUX — tem que vir ANTES dos imports abaixo.
@@ -168,7 +221,7 @@ except Exception as _erro_prefs:  # noqa: BLE001
 
 automacao.inicializar()
 import discord_monitor
-if not _MODO_PUBLICO:
+if not _SEM_SERVICOS:
     discord_monitor.preparar_legado()
     discord_bot.inicializar()
 else:
@@ -291,7 +344,8 @@ def _avisar_download(mensagem: str):
 
     threading.Thread(target=_falar, daemon=True).start()
 
-automacao.definir_callback_download(_avisar_download)
+# Aviso de download novo desativado a pedido do Vitor: sem callback, nada é
+# falado nem vai pros chats.
 
 def _avisar_notificacao(app_nome: str, contato: str, mensagem: str):
     """Chamado quando chega uma notificação nova de WhatsApp, Telegram, etc."""
@@ -318,7 +372,7 @@ def _avisar_notificacao(app_nome: str, contato: str, mensagem: str):
     threading.Thread(target=_falar, daemon=True).start()
 
 notificacoes.definir_callback(_avisar_notificacao)
-if not _MODO_PUBLICO:
+if not _SEM_SERVICOS:
     notificacoes.iniciar_monitor()
       
       
@@ -337,6 +391,7 @@ COOLDOWN_VISAO = 10
 # Android ou agentes. O catálogo rápido é montado uma vez no boot.
 _orquestrador_voz = orquestrador_voz.OrquestradorVoz()
 _trava_aviso_delegacao = threading.Lock()
+ESPERA_VOZ_NOVIDADE_S = 45  # novidade espera a fala/escuta em curso acabar antes de desistir da voz
 
 
 def _voz_delegacao_rapida_ativa() -> bool:
@@ -352,6 +407,7 @@ def _executar_turno_voz_pc(texto: str) -> str:
     """Seleciona somente a rota do PTT, mantendo o chat e o Android intactos."""
     global ultimo_uso_usuario
     ultimo_uso_usuario = time.time()   # PTT também conta como "PC em uso"
+    _presenca_pc.registrar_uso_emily()
     if _voz_delegacao_rapida_ativa():
         return _executar_turno_voz_rapido(texto)
     return _executar_turno_com_ferramentas(texto, canal="voz")
@@ -368,9 +424,10 @@ def _pc_livre_para_aviso_delegacao() -> bool:
 
 
 def _falar_aviso_casa(texto: str):
-    """Aviso de um agendamento da casa, pedido pela Oracle. (falou, motivo).
+    """Aviso pedido de fora (Oracle ou celular) para falar no PC. (falou, motivo).
 
-    Só fala se o PC está em uso recente e livre; senão a Oracle manda para o
+    Só fala se o Vitor está no PC (teclado/mouse físico, mídia tocando ou uso da
+    Emily nos últimos 20 s) e a Emily está livre; senão quem pediu avisa pelo
     celular. Mesma reserva de saída do aviso de delegação, para nunca abrir o
     microfone em cima da própria fala nem interromper um turno.
     """
@@ -380,7 +437,8 @@ def _falar_aviso_casa(texto: str):
         return False, "sem texto"
     with _trava_aviso_delegacao:
         pode, motivo = aviso_casa.pc_pode_falar(
-            ultimo_uso=ultimo_uso_usuario, agora=time.time(),
+            ultimo_uso=_presenca_pc.ultima_atividade(), agora=time.time(),
+            janela=_presenca_pc.JANELA_S,
             ocupada=emily_ocupada.is_set(), falando=voz.falar_ativo.is_set(),
             escutando=voz.escutando_ativo.is_set(), mudo=voz.mudo.is_set(),
             escrito=bool(modo_escrito_ativo))
@@ -407,10 +465,14 @@ def _falar_aviso_casa(texto: str):
 
 
 def _falar_aviso_delegacao(texto: str, eh_resultado: bool) -> bool:
-    """Saída espontânea exclusivamente por voz, serializada com o resto do PC."""
+    """Saída espontânea por voz no PC; com o Vitor longe do PC, o resultado vai pro celular."""
     texto = (texto or "").strip()
     if not texto:
         return False
+    if not _presenca_pc.ativo():
+        # Progresso sem ninguém pra ouvir é descartado (True = não insistir); o
+        # resultado final vai pro celular com voz, e nada sai no PC.
+        return _presenca_pc.avisar_celular(texto, falar=True) if eh_resultado else True
     with _trava_aviso_delegacao:
         if not _pc_livre_para_aviso_delegacao():
             return False
@@ -852,16 +914,23 @@ def _executar_turno_com_ferramentas(texto: str, canal: str) -> str:
     thread_gerar.start()
     thread_falar.start()
     thread_gerar.join()
+
+    resposta_final = respostas[0] if respostas else ""
+    # Chat escrito: a bolha definitiva entra assim que o texto fica pronto,
+    # junto da fala, e não depois que a voz termina (era o "reaparecer" no
+    # fim). Na conversa por voz a tela acompanha o áudio, então espera a fala.
+    if resposta_final and not erros and canal != "voz":
+        janela.progresso_evento("resposta", {"texto": resposta_final})
     thread_falar.join()
 
     if erros:
         raise erros[0]
 
-    resposta_final = respostas[0] if respostas else ""
     if resposta_final:
-        # Fonte da verdade da bolha e do histórico: preserva markdown e permite
-        # retirar os comentários intermediários registrados em fase="fala".
-        janela.progresso_evento("resposta", {"texto": resposta_final})
+        if canal == "voz":
+            # Fonte da verdade da bolha e do histórico: preserva markdown e
+            # permite retirar os comentários registrados em fase="fala".
+            janela.progresso_evento("resposta", {"texto": resposta_final})
         if not modelo._memoria_unificada_ativa():
             memoria.processar_conversa_async(texto, resposta_final)
     return resposta_final
@@ -924,10 +993,13 @@ def _registrar_entrada_voz_no_chat(texto: str) -> None:
         if hasattr(janela, "add_mensagem_usuario"):
             janela.add_mensagem_usuario(texto)
         if hasattr(janela, "_registrar_na_conversa"):
+            novo_chat = not getattr(janela, "_cid", None)
             janela._registrar_na_conversa("user", texto)
-            if hasattr(janela, "_titular"):
+            cid = getattr(janela, "_cid", None)
+            # Só a primeira fala de um chat novo ganha título (antes ia a cada fala, sem o id).
+            if novo_chat and cid and hasattr(janela, "_titular"):
                 threading.Thread(
-                    target=janela._titular, args=(texto,), daemon=True
+                    target=janela._titular, args=(cid, texto), daemon=True
                 ).start()
     except Exception as erro_registro:
         print(f"[VOZ] registro na conversa falhou: {erro_registro}")
@@ -936,6 +1008,7 @@ def _registrar_entrada_voz_no_chat(texto: str) -> None:
 def processar_texto_digitado(texto):
     global ultimo_uso_usuario, modo_ui_ativo
     ultimo_uso_usuario = time.time()
+    _presenca_pc.registrar_uso_emily()
     emily_ocupada.set()
     # Silencia a voz por todo o turno escrito. No finally, sempre — se sair por
     # exceção e o mudo ficar preso, a Emily emudece pro resto da sessão, e um
@@ -1353,6 +1426,81 @@ janela.callback_trocar_monitor = visao.trocar_monitor
 
 servidor.definir_callback(processar_texto_digitado)
 servidor.definir_callback_aviso_casa(_falar_aviso_casa)
+servidor.definir_callback_aviso_pc(_falar_aviso_casa)
+
+
+def _entregar_novidade(titulo: str, texto: str, links: list):
+    """Novidade que a Oracle achou, com o Vitor no PC: fala por voz aqui e guarda num chat novo.
+
+    O celular fica quieto (a Oracle só chama o celular quando isto devolve False).
+    Voz muda, modo escrito ou Emily ocupada: cai para a notificação do sistema.
+    """
+    import chamado_celular
+    import conversas
+    links_md = "\n".join(f"- [{l.get('titulo', 'link')}]({l['link']})" for l in links
+                         if str(l.get("link", "")).startswith("http"))
+    completo = texto + ("\n\n" + links_md if links_md else "")
+    # Chat novo, sem trocar o chat que ele está olhando: aparece na lista pra ele continuar a conversa.
+    try:
+        cid = conversas.criar("")
+        conversas.acrescentar(cid, "emily", completo)
+        conversas.renomear(cid, titulo)
+        janela._push("conversas", {})
+    except Exception as erro:  # noqa: BLE001
+        return False, f"chat indisponível ({type(erro).__name__})"
+    falou, motivo = _falar_novidade_pc(texto)
+    if not falou:
+        print(f"[NOVIDADES] não falei no PC ({motivo}); vai por notificação")
+        try:
+            chamado_celular._notificar_pc_padrao(titulo, texto)
+        except Exception as erro:  # noqa: BLE001 - o chat já recebeu
+            print(f"[NOVIDADES] notificação falhou: {erro}")
+    return True, ""
+
+
+def _falar_novidade_pc(texto: str):
+    """Fala a novidade no PC. A presença já foi conferida por quem chamou.
+
+    Emily ocupada num turno escrito (programação, conversa) NÃO impede a voz: o
+    Vitor costuma trabalhar sem usar a voz e quer ouvir a novidade. Só espera a
+    fala/escuta em curso terminar, pra nunca falar por cima nem abrir o microfone
+    em cima da própria fala. O turno que já rodava não tem o estado mexido.
+    """
+    import aviso_casa
+    with _trava_aviso_delegacao:
+        limite = time.time() + ESPERA_VOZ_NOVIDADE_S
+        while (voz.falar_ativo.is_set() or voz.escutando_ativo.is_set()) and time.time() < limite:
+            time.sleep(0.5)
+        pode, motivo = aviso_casa.pc_pode_falar(
+            ultimo_uso=time.time(), agora=time.time(), janela=_presenca_pc.JANELA_S,
+            ocupada=False, falando=voz.falar_ativo.is_set(),
+            escutando=voz.escutando_ativo.is_set(), mudo=voz.mudo.is_set(),
+            escrito=bool(modo_escrito_ativo))
+        if not pode:
+            return False, motivo
+        ja_ocupada = emily_ocupada.is_set()
+        emily_ocupada.set()
+        try:
+            voz.falar_ativo.set()
+            try:
+                voz.falar(texto)
+            finally:
+                voz.falar_ativo.clear()
+            try:
+                _orquestrador_voz.registrar_aviso_emitido(texto)
+            except Exception:  # noqa: BLE001 - histórico é extra
+                pass
+            return True, ""
+        except Exception as erro:  # noqa: BLE001
+            return False, f"erro ao falar ({type(erro).__name__})"
+        finally:
+            # Turno escrito em andamento continua dono do estado: não libera nem troca o status dele.
+            if not ja_ocupada:
+                emily_ocupada.clear()
+                restaurar_status()
+
+
+servidor.definir_callback_novidade(_entregar_novidade)
 servidor.definir_callbacks_remota(_remota_inicio, _remota_fim)
 # Passos das ferramentas do CELULAR durante um comando remoto: retransmitidos
 # pro painel de progresso da interface (mesma animação dos turnos locais).
@@ -1381,13 +1529,13 @@ def iniciar_ngrok(porta: int = 5000) -> None:
 # O servidor local precisa existir ANTES do túnel. O inicializador do ngrok
 # espera a porta responder sem bloquear o restante do boot.
 thread_servidor = threading.Thread(target=servidor.iniciar_servidor, daemon=True)
-if not _MODO_PUBLICO:
+if not _SEM_SERVICOS:
     thread_servidor.start()
     iniciar_ngrok()
 
 # No notebook Windows, mantém o acervo local alinhado ao gateway Fedora que
 # também atende o Android. O primeiro ciclo roda em segundo plano.
-if os.name == "nt" and not _MODO_PUBLICO:
+if os.name == "nt" and not _SEM_SERVICOS:
     try:
         import sincronizacao_desktop
         sincronizacao_desktop.iniciar()
@@ -1395,14 +1543,14 @@ if os.name == "nt" and not _MODO_PUBLICO:
         print(f"[SYNC-DESKTOP] indisponível: {_erro_sync}")
 
 # Servidor SEPARADO e exclusivamente loopback. Nunca passa pelo gateway/ngrok.
-if hollow_knight_ponte is not None and not _MODO_PUBLICO:
+if hollow_knight_ponte is not None and not _SEM_SERVICOS:
     try:
         hollow_knight_ponte.iniciar()
     except Exception as _erro_hk_boot:
         print(f"[HOLLOW-KNIGHT] ponte não subiu (Emily segue normal): {_erro_hk_boot}")
 
 # ─── NAVEGADOR (WebSocket extensão Chrome/Brave) ───
-if not _MODO_PUBLICO:
+if not _SEM_SERVICOS:
     navegador.iniciar_servidor_websocket()
 
 # ─── ESPIADINHA (comentário espontâneo, bem de vez em quando) ───
@@ -1411,7 +1559,7 @@ if not _MODO_PUBLICO:
 # comenta por voz. Desligável nas configurações da interface.
 try:
     import espiadinha
-    if not _MODO_PUBLICO:
+    if not _SEM_SERVICOS:
         espiadinha.iniciar()
 except Exception as _e_esp:
     print(f"[MAIN] espiadinha não subiu (a Emily funciona sem ela): {_e_esp}")
@@ -1563,7 +1711,8 @@ def rodar_emily():
 
     while True:
         entrada = voz.ouvir_ptt(
-            callback_gravando=lambda: janela.atualizar_status("gravando", "🔴 Gravando...")
+            callback_gravando=lambda: janela.atualizar_status("gravando", "🔴 Gravando..."),
+            callback_transcrevendo=lambda: janela.atualizar_status("pensando", "Entendendo o que você disse..."),
         )
 
         if not entrada:
@@ -2040,6 +2189,7 @@ def rodar_emily():
 
             global ultimo_uso_usuario
             ultimo_uso_usuario = time.time()
+            _presenca_pc.registrar_uso_emily()
             janela.atualizar_status("ouvindo", f'Você disse: "{entrada}"')
             discord_bot.atualizar_status_discord("ouvindo")
             time.sleep(0.2)
@@ -2258,7 +2408,7 @@ atexit.register(encerrar_tudo)
 
 if modelo.TOOL_CALLING_ATIVO:
     _registrar_ferramentas_de_modo()
-    if not _MODO_PUBLICO:
+    if not _SEM_SERVICOS:
         _orquestrador_voz.aquecer_async()
         _orquestrador_voz.iniciar_monitor(
             pode_falar=_pc_livre_para_aviso_delegacao,
@@ -2272,6 +2422,6 @@ thread_visao = threading.Thread(target=loop_visao, daemon=True)
 thread_visao.start()
 
 thread = threading.Thread(target=rodar_emily, daemon=True)
-if not _MODO_PUBLICO or (os.getenv("EMILY_PUBLIC_MICROFONE") == "1" and os.getenv("GROQ_API_KEY")):
+if not _SEM_SERVICOS or (_MODO_PUBLICO and os.getenv("EMILY_PUBLIC_MICROFONE") == "1" and os.getenv("GROQ_API_KEY")):
     thread.start()
 janela.iniciar()

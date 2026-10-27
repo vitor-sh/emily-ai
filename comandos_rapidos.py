@@ -74,7 +74,13 @@ def context_allows(history):
     return True
 
 
+# Atalho que executava sem o modelo e devolvia o texto cru da ferramenta como
+# resposta. Desligado a pedido do Vitor: o modelo chama a ferramenta e fala.
+ATALHO_ATIVO = False
+
+
 def try_execute(text, execute, progress=None, history=None):
+    if not ATALHO_ATIVO: return None
     if not context_allows(history): return None
     action = parse(text)
     if action is None: return None

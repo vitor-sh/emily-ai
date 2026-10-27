@@ -84,12 +84,23 @@ _PADROES: Dict[str, Any] = {
     "visual_modelo": "",
     "visual_raciocinio": "",
     "modelo_discord": "",       # override do modelo das respostas no Discord
+    "discord_seguir_call": False,  # entrar sozinha na call quando o Vitor entra
+    "tema": "padrao",           # tema visual da interface do PC: padrao | ronova
+    "tema_musica_volume": 0.35,  # volume da música do tema (0 a 1), local deste PC
+    "tema_musica_mudo": False,   # música do tema silenciada, local deste PC
     "monitor_discord_host": "",  # um único desktop acompanha o Discord
+    # Permissões (permissoes.py): sempre_perguntar | padrao | irrestrito
+    "permissoes_modo": "padrao",
+    "tomada_pc_perguntar": True,       # cortar a energia do PC sempre pergunta
+    "permissoes_pastas_extras": [],    # pastas graváveis além das padrão (só neste PC)
+    "permissoes_ferramentas_sempre": [],  # liberadas com "Sempre" no modo sempre_perguntar
 }
 
 # Configurações locais como emily_code_projeto/permissões não atravessam PCs.
 SINCRONIZAVEIS = frozenset(_PADROES) - {"tecla_ptt", "tecla_ptt_rotulo",
-                                      "pet_desktop_ativo", "pet_desktop_tamanho"}
+                                      "pet_desktop_ativo", "pet_desktop_tamanho", "tema",
+                                      "tema_musica_volume", "tema_musica_mudo",
+                                      "permissoes_pastas_extras"}
 
 # Modelos válidos POR PROVEDOR. Uma preferência salva só é aplicada na
 # inicialização se o (provedor, modelo) bater com o que está registrado e a
@@ -365,6 +376,19 @@ def definir(**campos: Any) -> bool:
             _log(f"preferência salva, mas revisão de sync não gravada: {exc}")
             return False
         return True
+
+
+def exportar_sync_explicito(chaves: Any = None) -> Dict[str, Dict[str, Any]]:
+    """Como exportar_sync, mas só campos que tiveram edição registrada.
+
+    Sem revisão registrada o "quando" de um campo é a hora de gravação do arquivo
+    inteiro, que muda por qualquer motivo. Usar esse valor faria um padrão antigo
+    vencer uma edição mais nova do outro lado.
+    """
+    with _lock:
+        revisoes = _ler_revisoes()
+        return {k: v for k, v in exportar_sync().items()
+                if k in revisoes and (chaves is None or k in chaves)}
 
 
 def exportar_sync() -> Dict[str, Dict[str, Any]]:

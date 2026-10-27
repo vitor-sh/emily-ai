@@ -10,6 +10,7 @@ import time
 import shlex
 from pathlib import Path
 
+import saida_ferramentas
 import terminal as politica
 
 
@@ -117,7 +118,8 @@ class TerminalRemoto:
                 return self.erro("Há trabalhos demais no terminal. Consulte ou cancele os pendentes.")
             ident = secrets.token_urlsafe(24)
             job = dict(job_id=ident, estado='executando', codigo_saida=None, stdout='', stderr='', saida_truncada=False,
-                       created=now, process=None, cancel=False, cwd=str(cwd))
+                       created=now, process=None, cancel=False, cwd=str(cwd),
+                       _buf_stdout=saida_ferramentas.CabecaCauda(15900), _buf_stderr=saida_ferramentas.CabecaCauda(15900))
             self.jobs[ident] = job
             self.requests[key] = (signature, ident)
             thread = threading.Thread(target=self._run, args=(job, command, cwd), daemon=True, name='pc-terminal')
@@ -198,9 +200,10 @@ class TerminalRemoto:
                 raw = os.read(stream.fileno(), 4096)
                 chunk = decoder.decode(raw, final=not raw)
                 with self.lock:
-                    room = max(0, 16000 - len(job[field]))
-                    job[field] += chunk[:room]
-                    job['saida_truncada'] |= len(chunk) > room
+                    # Começo e fim: o erro de um build costuma estar na última linha.
+                    job['_buf_' + field].escrever(chunk.encode('utf-8'))
+                    job[field] = job['_buf_' + field].texto()
+                    job['saida_truncada'] |= bool(job['_buf_' + field].omitidos)
                 if not raw:
                     break
         finally:
@@ -208,7 +211,7 @@ class TerminalRemoto:
 
     def _run(self, job, command, cwd):
         try:
-            env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+            env = saida_ferramentas.ambiente_limpo()
             process = subprocess.Popen(['/bin/bash', '-c', command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             with self.lock:

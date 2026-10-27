@@ -48,7 +48,10 @@ def test_endpoint_do_windows_persistido_apos_consulta_autenticada(monkeypatch, t
         def json(self):
             return {"ok": True, "url": "https://novo.ngrok-free.dev", "atualizado_em": 10.5}
     class Sessao:
-        def get(self, url, **kwargs):
+        # sincronizar_endpoint_cliente usa .request() (mesmo protocolo da
+        # sincronização desktop), não .get().
+        def request(self, metodo, url, **kwargs):
+            assert metodo == "GET"
             assert url == "https://antigo.ngrok-free.dev/gateway/endpoint"
             assert kwargs["headers"]["Authorization"] == "Bearer teste"
             return Resposta()

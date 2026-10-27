@@ -137,6 +137,14 @@ class BackendDesktop:
                 time.sleep(min(0.05, fim - time.monotonic()))
         return True
 
+    def fixar_monitor(self, numero: int) -> dict[str, Any]:
+        """Passa a capturar e clicar só no monitor `numero` (1 = principal)."""
+        import visao
+        resultado = visao.trocar_monitor(int(numero))
+        if not isinstance(resultado, int):
+            raise ErroBackendDesktop(str(resultado))
+        return {"numero": resultado, "nome": f"monitor {resultado}"}
+
     def fechar(self) -> None:
         """Gancho para backends que mantêm recursos persistentes."""
 
@@ -425,6 +433,7 @@ class BackendKDEWayland(BackendDesktop):
         self.ydotool = ydotool or shutil.which("ydotool")
         self.busctl = shutil.which("busctl")
         self.kscreen_doctor = shutil.which("kscreen-doctor")
+        self._saida_fixa = ""   # nome do monitor fixado pela tarefa; vazio = o monitor com foco
         self._ultima_geometria = {"left": 0, "top": 0, "width": 1280, "height": 720}
         self._ultimo_mapa_zoom: Optional[dict[str, int]] = None
 
@@ -737,10 +746,72 @@ class BackendKDEWayland(BackendDesktop):
             raise ErroBackendDesktop(f"entrada indisponível no KDE Wayland: {motivo}")
         return self.ydotool
 
+    def _saidas_ordenadas(self) -> list[dict[str, Any]]:
+        """Monitores ligados na numeração humana: o principal é o 1."""
+        return sorted(self._saidas_kscreen(), key=lambda s: (
+            int(s.get("priority") or 9999), int((s.get("pos") or {}).get("x") or 0)))
+
+    def fixar_monitor(self, numero: int) -> dict[str, Any]:
+        saidas = self._saidas_ordenadas()
+        if not saidas:
+            raise ErroBackendDesktop("não consegui listar os monitores (kscreen-doctor)")
+        if not 1 <= int(numero) <= len(saidas):
+            raise ErroBackendDesktop(f"não existe monitor {numero}; há {len(saidas)}")
+        saida = saidas[int(numero) - 1]
+        self._saida_fixa = str(saida.get("name"))
+        largura, altura = self._dimensao_logica_saida(saida)
+        return {"numero": int(numero), "nome": self._saida_fixa, "largura": largura, "altura": altura}
+
+    def _capturar_saida_fixa(self, caminho: str, incluir_ponteiro: bool):
+        """Captura a área de trabalho inteira e recorta o monitor fixado.
+
+        O Spectacle só sabe capturar o monitor com foco (-m) ou tudo (-f). A
+        imagem de -f vem na escala do maior fator dos monitores, então o recorte
+        usa a proporção entre a imagem e o tamanho lógico de toda a área.
+        """
+        saidas = self._saidas_kscreen()
+        retangulos = {}
+        for s in saidas:
+            largura, altura = self._dimensao_logica_saida(s)
+            pos = s.get("pos") or {}
+            retangulos[str(s.get("name"))] = (int(pos.get("x") or 0), int(pos.get("y") or 0), largura, altura)
+        if self._saida_fixa not in retangulos:
+            self._saida_fixa = ""
+            raise ErroBackendDesktop("o monitor fixado foi desligado; escolha outro com usar_monitor")
+        argumentos = [self.spectacle, "-b", "-n", "-f", "-d", "0"]
+        if incluir_ponteiro:
+            argumentos.append("-p")
+        argumentos.extend(("-o", caminho))
+        self._rodar(argumentos, timeout=20.0)
+        from PIL import Image
+        min_x = min(r[0] for r in retangulos.values())
+        min_y = min(r[1] for r in retangulos.values())
+        max_x = max(r[0] + r[2] for r in retangulos.values())
+        max_y = max(r[1] + r[3] for r in retangulos.values())
+        x, y, largura, altura = retangulos[self._saida_fixa]
+        with Image.open(caminho) as tudo:
+            fx = tudo.width / max(1, max_x - min_x)
+            fy = tudo.height / max(1, max_y - min_y)
+            recorte = tudo.crop((round((x - min_x) * fx), round((y - min_y) * fy),
+                                 round((x - min_x + largura) * fx), round((y - min_y + altura) * fy)))
+            imagem = recorte.resize((largura, altura)) if recorte.size != (largura, altura) else recorte.copy()
+        self._ultima_geometria = {"left": x, "top": y, "width": largura, "height": altura}
+        return imagem
+
     def _capturar_monitor(self, incluir_ponteiro: bool = False):
         if not self.spectacle:
             raise ErroBackendDesktop("Spectacle não está instalado")
         caminho = None
+        if getattr(self, "_saida_fixa", ""):
+            try:
+                with tempfile.NamedTemporaryFile(prefix="emily-tela-", suffix=".png", delete=False) as arq:
+                    caminho = arq.name
+                return self._capturar_saida_fixa(caminho, incluir_ponteiro)
+            finally:
+                try:
+                    os.unlink(caminho)
+                except OSError:
+                    pass
         try:
             with tempfile.NamedTemporaryFile(prefix="emily-tela-", suffix=".png", delete=False) as arq:
                 caminho = arq.name

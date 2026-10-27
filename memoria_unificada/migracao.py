@@ -108,6 +108,38 @@ def _ler_json(caminho: Path):
         return None
 
 
+def _ler_conversas_web(caminho: Path):
+    """Chats da interface: JSON antigo ou o banco SQLite que o substituiu.
+
+    O banco é aberto em modo somente leitura (mode=ro), como o resto daqui.
+    """
+    dados = _ler_json(caminho)
+    if dados is not None:
+        return dados
+    banco = Path(caminho).with_suffix(".db")
+    if not banco.exists():
+        return None
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"{banco.as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            linhas = con.execute("SELECT dados FROM conversas ORDER BY mexida").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as erro:
+        print(f"[MIGRACAO] não consegui ler {banco}: {erro}")
+        return None
+    conversas = []
+    for (bruto,) in linhas:
+        try:
+            item = json.loads(bruto)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            conversas.append(item)
+    return {"versao": 1, "conversas": conversas}
+
+
 def _id_dono_discord() -> str:
     """ID do Discord do Vitor, lido da config do bot (read-only)."""
     dados = _ler_json(CAMINHO_CONFIG_DISCORD)
@@ -348,7 +380,7 @@ class MigradorMemoria:
 
         if "conversas" in escolhidas:
             eventos, contagem = _coletar_conversas(
-                self.dono, _ler_json(CAMINHO_CONVERSAS),
+                self.dono, _ler_conversas_web(CAMINHO_CONVERSAS),
                 fonte="conversas", canal="web", pool="general")
             eventos = self._limitar(eventos, limite_eventos)
             plano["eventos"].extend(eventos)
