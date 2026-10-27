@@ -388,7 +388,10 @@ def _parece_windows_no_linux(cmd: str) -> bool:
             return True
         if base in {"powershell", "pwsh"} and not shutil.which(base):
             return True
-        if base not in _PROGRAMAS_WINE and any(
+        # Caminho do Windows como argumento só denuncia comando de Windows
+        # quando o programa não existe aqui ('copy C:\x D:\y'). Programa do
+        # Linux recebendo esse texto ('rg "C:\\Users" log') é só busca/dado.
+        if base not in _PROGRAMAS_WINE and not shutil.which(programa) and any(
                 _DRIVE_WINDOWS.match(p) for p in partes[i + 1:]):
             return True
     return False

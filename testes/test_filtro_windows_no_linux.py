@@ -11,6 +11,7 @@ def filtro(monkeypatch):
     import terminal
 
     instalados = {"pwsh": "/usr/bin/pwsh"}
+    instalados.update({p: f"/usr/bin/{p}" for p in ("rg", "grep", "cat", "ls", "echo", "python3")})
     monkeypatch.setattr(shutil, "which", lambda nome: instalados.get(nome))
     return terminal._parece_windows_no_linux
 
@@ -29,6 +30,8 @@ def filtro(monkeypatch):
     "cat > s.py <<'EOF'\nimport subprocess\nsubprocess.run(['cmd','/c','dir'])\nEOF\npython3 s.py",
     "cat <<EOF > x.txt\npowershell -Command dir\nEOF",
     "python3 -c \"print('a; cmd /c dir')\"",
+    "rg -n 'C:\\\\Users' log.txt",
+    "grep -F \"C:\\\\Windows\" config.ini",
 ])
 def test_comandos_linux_passam(filtro, cmd):
     assert filtro(cmd) is False
