@@ -1,5 +1,6 @@
 -r requirements.txt
 pywin32>=306,<400
+comtypes>=1.4,<2
 pystray>=0.19,<1
 pyinstaller>=6.21,<7
 SoundCard==0.4.6

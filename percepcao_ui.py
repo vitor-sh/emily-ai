@@ -139,28 +139,38 @@ def _ligar_barramento_acessibilidade() -> None:
 
 
 class LeitorAcessibilidade:
-    """Lê os elementos visíveis da janela ativa e do painel do Plasma."""
+    """Lê os elementos visíveis da janela ativa e do painel do Plasma.
+
+    No Windows, delega para o UI Automation (janela ativa + barra de tarefas).
+    """
 
     def __init__(self) -> None:
         self._pyatspi = None
+        self._uia: Optional["LeitorUIAutomation"] = None
         self._preparado = False
 
     def disponivel(self) -> bool:
         if not self._preparado:
             self._preparado = True
-            if os.name == "nt" or os.getenv("EMILY_AGENTE_UI_ACESSIBILIDADE", "1") == "0":
+            if os.getenv("EMILY_AGENTE_UI_ACESSIBILIDADE", "1") == "0":
                 return False
+            if os.name == "nt":
+                leitor = LeitorUIAutomation()
+                self._uia = leitor if leitor.disponivel() else None
+                return self._uia is not None
             try:
                 import pyatspi  # type: ignore
                 self._pyatspi = pyatspi
                 _ligar_barramento_acessibilidade()
             except Exception:  # noqa: BLE001
                 self._pyatspi = None
-        return self._pyatspi is not None
+        return self._pyatspi is not None or self._uia is not None
 
     def ler(self, geometria: dict[str, int]) -> list[dict[str, Any]]:
         if not self.disponivel():
             return []
+        if self._uia is not None:
+            return self._uia.ler(geometria)
         atspi = self._pyatspi
         limite_tempo = time.monotonic() + TEMPO_MAX_ATSPI
         contador = [0]
@@ -223,6 +233,132 @@ class LeitorAcessibilidade:
                     percorrer(janela, 0, bool(confiavel))
             except Exception:  # noqa: BLE001
                 continue
+        return achados
+
+
+# ── UI Automation (Windows) ──────────────────────────────────────────
+
+# ControlType do UIA -> papel em português (mesmos rótulos do AT-SPI).
+_PAPEIS_UIA = {
+    50000: "botão", 50031: "botão", 50002: "caixa de seleção", 50003: "lista suspensa",
+    50004: "campo", 50005: "link", 50007: "item", 50009: "menu", 50011: "item de menu",
+    50013: "opção", 50015: "controle deslizante", 50016: "campo numérico", 50019: "aba",
+    50024: "item", 50029: "célula",
+}
+_UIA_RETANGULO, _UIA_TIPO, _UIA_NOME = 30001, 30003, 30005
+_UIA_HABILITADO, _UIA_AJUDA, _UIA_SENHA, _UIA_FORA_DA_TELA = 30010, 30013, 30019, 30022
+_UIA_DESCENDENTES = 4
+
+
+def elemento_uia_para_bruto(tipo: Any, nome: Any, retangulo: Any, habilitado: bool = True,
+                            fora_da_tela: bool = False, senha: bool = False,
+                            ajuda: Any = "") -> Optional[dict[str, Any]]:
+    """Converte as propriedades de um elemento UIA no formato do AT-SPI.
+
+    ``retangulo`` vem como (esquerda, topo, direita, base), em pixels físicos.
+    """
+    papel = _PAPEIS_UIA.get(int(tipo or 0))
+    if not papel or fora_da_tela:
+        return None
+    if papel == "campo" and senha:
+        papel = "campo de senha"
+    try:
+        esquerda, topo, direita, base = (int(v) for v in retangulo)
+    except Exception:  # noqa: BLE001
+        return None
+    largura, altura = direita - esquerda, base - topo
+    texto = str(nome or "").strip()
+    if not texto and papel in _PAPEIS_COM_TEXTO_OPCIONAL:
+        texto = str(ajuda or "").strip() or "(vazio)"
+    if not texto or largura <= 2 or altura <= 2:
+        return None
+    return {
+        "papel": papel, "nome": texto, "x": esquerda, "y": topo,
+        "largura": largura, "altura": altura,
+        "posicao_confiavel": True, "habilitado": bool(habilitado),
+    }
+
+
+class LeitorUIAutomation:
+    """Lê botões, campos, abas e itens da janela em primeiro plano via UI Automation.
+
+    Usa uma só chamada ``FindAllBuildCache`` por janela, filtrada pelos tipos de
+    controle que interessam, para não atravessar a árvore elemento por elemento.
+    """
+
+    def __init__(self) -> None:
+        self._uia = None
+        self._condicao = None
+        self._cache = None
+        self._preparado = False
+
+    def disponivel(self) -> bool:
+        if not self._preparado:
+            self._preparado = True
+            if os.name != "nt":
+                return False
+            try:
+                import comtypes  # type: ignore
+                import comtypes.client  # type: ignore
+                comtypes.CoInitialize()
+                modulo = comtypes.client.GetModule("UIAutomationCore.dll")
+                uia = comtypes.client.CreateObject(modulo.CUIAutomation, interface=modulo.IUIAutomation)
+                condicoes = [uia.CreatePropertyCondition(_UIA_TIPO, t) for t in _PAPEIS_UIA]
+                condicao = condicoes[0]
+                for outra in condicoes[1:]:
+                    condicao = uia.CreateOrCondition(condicao, outra)
+                cache = uia.CreateCacheRequest()
+                for prop in (_UIA_RETANGULO, _UIA_TIPO, _UIA_NOME, _UIA_HABILITADO,
+                             _UIA_AJUDA, _UIA_SENHA, _UIA_FORA_DA_TELA):
+                    cache.AddProperty(prop)
+                self._uia, self._condicao, self._cache = uia, condicao, cache
+            except Exception:  # noqa: BLE001 - sem comtypes/UIA: segue só com OCR
+                self._uia = None
+        return self._uia is not None
+
+    @staticmethod
+    def _janelas() -> list[int]:
+        import ctypes
+        user32 = ctypes.windll.user32
+        janelas: list[int] = []
+        ativa = user32.GetForegroundWindow()
+        if ativa:
+            janelas.append(int(ativa))
+        # Barra de tarefas: sempre por cima, como o painel do Plasma no Linux.
+        for classe in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            hwnd = user32.FindWindowW(classe, None)
+            if hwnd and int(hwnd) not in janelas:
+                janelas.append(int(hwnd))
+        return janelas
+
+    def ler(self, geometria: dict[str, int]) -> list[dict[str, Any]]:
+        if not self.disponivel():
+            return []
+        achados: list[dict[str, Any]] = []
+        limite_tempo = time.monotonic() + TEMPO_MAX_ATSPI
+        for hwnd in self._janelas():
+            if time.monotonic() > limite_tempo or len(achados) >= MAX_NOS_ATSPI:
+                break
+            try:
+                raiz = self._uia.ElementFromHandle(hwnd)
+                elementos = raiz.FindAllBuildCache(_UIA_DESCENDENTES, self._condicao, self._cache)
+                total = min(int(elementos.Length), MAX_NOS_ATSPI)
+            except Exception:  # noqa: BLE001 - janela fechou no meio
+                continue
+            for indice in range(total):
+                try:
+                    el = elementos.GetElement(indice)
+                    r = el.CachedBoundingRectangle
+                    bruto = elemento_uia_para_bruto(
+                        el.CachedControlType, el.CachedName, (r.left, r.top, r.right, r.bottom),
+                        habilitado=bool(el.CachedIsEnabled),
+                        fora_da_tela=bool(el.CachedIsOffscreen),
+                        senha=bool(el.CachedIsPassword), ajuda=el.CachedHelpText,
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if bruto:
+                    achados.append(bruto)
         return achados
 
 
