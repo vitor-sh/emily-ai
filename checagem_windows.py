@@ -9,12 +9,10 @@ no sistema atual e por quê, para guiar o port.
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
+import subprocess
 import sys
-import threading
-import traceback
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent
@@ -24,24 +22,37 @@ IGNORAR = {
 }
 TEMPO_LIMITE = 20.0
 
+_FILHO = r"""
+import importlib, json, os, sys, traceback
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+try:
+    importlib.import_module(sys.argv[1])
+    r = ("ok", "")
+except BaseException as erro:
+    ultima = traceback.extract_tb(erro.__traceback__)[-1:]
+    onde = f"{Path(ultima[0].filename).name}:{ultima[0].lineno}" if ultima else ""
+    r = ("falha", f"{type(erro).__name__}: {erro} [{onde}]"[:400])
+sys.stdout.write("\n@@CHECAGEM@@" + json.dumps(r) + "\n")
+sys.stdout.flush()
+os._exit(0)
+"""
+
 def _importar(nome: str) -> tuple[str, str]:
-    resultado: list[tuple[str, str]] = []
-
-    def alvo():
-        try:
-            importlib.import_module(nome)
-            resultado.append(("ok", ""))
-        except BaseException as erro:  # noqa: BLE001 - queremos tudo, até SystemExit
-            ultima = traceback.extract_tb(erro.__traceback__)[-1:]  # onde quebrou
-            onde = f"{Path(ultima[0].filename).name}:{ultima[0].lineno}" if ultima else ""
-            resultado.append(("falha", f"{type(erro).__name__}: {erro} [{onde}]"[:400]))
-
-    t = threading.Thread(target=alvo, daemon=True)
-    t.start()
-    t.join(TEMPO_LIMITE)
-    if t.is_alive():
+    # Um processo por módulo: import que trava, abre janela ou deixa thread
+    # presa não segura a checagem inteira (o Actions ficou 25 min preso assim).
+    try:
+        proc = subprocess.run([sys.executable, "-c", _FILHO, nome, str(RAIZ)],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=TEMPO_LIMITE, cwd=str(RAIZ))
+    except subprocess.TimeoutExpired:
         return "travou", f"import passou de {TEMPO_LIMITE:.0f}s"
-    return resultado[0] if resultado else ("falha", "sem resultado")
+    for linha in reversed((proc.stdout or "").splitlines()):
+        if linha.startswith("@@CHECAGEM@@"):
+            estado, detalhe = json.loads(linha[len("@@CHECAGEM@@"):])
+            return estado, detalhe
+    erro = (proc.stderr or "").strip().splitlines()[-1:] or [f"saída {proc.returncode}"]
+    return "falha", f"processo morreu: {erro[0]}"[:400]
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
