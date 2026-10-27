@@ -37,6 +37,9 @@ def test_gateway_do_release_e_lido_do_pacote(monkeypatch, tmp_path):
         "sync_url": "https://fedora.exemplo/"}), encoding="utf-8")
     monkeypatch.delenv("EMILY_SYNC_URL", raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    # No Windows, endpoint salvo e Firebase vêm antes do release: sem eles.
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "sem-endpoint"))
+    monkeypatch.setattr(emily_remote, "_sincronizar_firebase_se_hora", lambda: None)
     assert emily_remote.gateway_fedora() == "https://fedora.exemplo"
     assert emily_remote.base_llm_fedora() == "https://fedora.exemplo/llm/v1"
 

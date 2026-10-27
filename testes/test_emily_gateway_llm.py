@@ -42,6 +42,10 @@ def gateway(monkeypatch):
         "EMILY_PROVEDOR_OMNIROUTE_MODELOS": "kr/claude-sonnet-4.5,kr/claude-haiku-4.5",
     }
     monkeypatch.setattr(modulo, "_cfg", lambda nome, padrao="": valores.get(nome, padrao))
+    # No Windows o OmniRoute de loopback é desviado pela ponte do Fedora
+    # (consulta Firebase/endpoint real). Estes testes cobrem a rota direta.
+    import emily_remote
+    monkeypatch.setattr(emily_remote, "provedor_via_fedora", lambda *_a, **_k: False)
     modulo.APP.testing = True
     return modulo, modulo.APP.test_client()
 
