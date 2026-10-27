@@ -255,3 +255,10 @@ node_modules/
 :memory:*
 EmilyAPP2/
 android-editor-draft.json
+
+# Aparência da Emily: entra no repo para o build do Windows no Actions
+!emilyimage.png
+!web/assets/emily-app-icon.png
+!extensao_emily/icon.png
+!extensao_emily/icons/*.png
+!assets/desktop_pet_v2/**/*.png
