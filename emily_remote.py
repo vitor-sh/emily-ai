@@ -162,6 +162,40 @@ def provedor_via_fedora(provedor: str, base_url: str,
                 and host in {"localhost", "127.0.0.1", "::1"})
 
 
+ORACLE_PADRAO = "https://emily-hiucksam.duckdns.org/bridge"
+
+
+def oracle_url() -> str:
+    """Ponte da Oracle, sempre ligada: centro de chats, preferências e modelos."""
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        return ""
+    configurada = os.getenv("EMILY_ORACLE_URL", "").strip().rstrip("/")
+    if configurada:
+        return configurada if configurada.startswith("https://") else ""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    try:
+        da_release = str(json.loads((base / "windows-release.json").read_text(
+            encoding="utf-8")).get("oracle_url") or "").strip().rstrip("/")
+        if da_release.startswith("https://"):
+            return da_release
+    except (OSError, ValueError):
+        pass
+    # Só a instalação pessoal (com o token do dono) conhece a ponte padrão.
+    return ORACLE_PADRAO if _token_gateway() else ""
+
+
+def token_dono() -> str:
+    return _token_gateway()
+
+
+def base_llm_windows() -> str:
+    """Modelos OmniRoute no Windows: a Oracle primeiro, o gateway Fedora se ela faltar."""
+    origem = oracle_url()
+    if origem:
+        return origem + "/v1"
+    return base_llm_fedora()
+
+
 def base_llm_fedora() -> str:
     origem = gateway_fedora()
     if not origem.startswith("https://"):

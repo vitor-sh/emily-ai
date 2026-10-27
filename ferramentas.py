@@ -6660,6 +6660,34 @@ registrar(Ferramenta(
 # ═════════════════════════════════════════════════════════════════
 
 
+def _programar_pela_oracle() -> bool:
+    """Windows instalado não tem o código-fonte: programa na cópia da Oracle."""
+    if os.name != "nt" or os.getenv("EMILY_RUNTIME_CLOUD") == "1":
+        return False
+    try:
+        import programacao as _p
+        _p.root_source()
+        return False
+    except Exception:  # noqa: BLE001 - sem fonte local
+        from emily_remote import oracle_url, token_dono
+        return bool(oracle_url() and token_dono())
+
+
+def _programacao_na_oracle(op: str, args: dict) -> dict:
+    import requests
+    from emily_remote import oracle_url, token_dono
+    try:
+        resposta = requests.post(oracle_url() + "/programacao/nuvem",
+                                 headers={"Authorization": "Bearer " + token_dono()},
+                                 json={"operacao": op, "argumentos": args},
+                                 timeout=(5, 250))
+        dados = resposta.json()
+    except (requests.RequestException, ValueError) as exc:
+        return {"ok": False, "erro": "Não consegui falar com a cópia do código na Oracle: "
+                + type(exc).__name__}
+    return dados if isinstance(dados, dict) else {"ok": False, "erro": "resposta inválida da Oracle"}
+
+
 # Programação no chat comum: mesmo catálogo e autorização semântica das demais ações.
 def _registrar_programacao():
     # programacao_sessao envolve o programacao.py (protegido) para a mesma
@@ -6667,7 +6695,8 @@ def _registrar_programacao():
     import programacao_sessao as programacao
     import programacao_diario
     def execute(op, progress=None, **args):
-        data = programacao.execute(op, args, progress=progress)
+        data = (_programacao_na_oracle(op, args) if _programar_pela_oracle()
+                else programacao.execute(op, args, progress=progress))
         # Diário/histórico: falha aqui nunca derruba a operação real.
         programacao_diario.registrar(op, args, data)
         return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False),

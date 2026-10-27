@@ -76,6 +76,27 @@ def _atualizar_conversa_aberta() -> None:
 
 
 def _config() -> tuple[str, str]:
+    """Acervo da Oracle (sempre ligada) primeiro; o gateway Fedora é o reserva."""
+    if os.getenv("EMILY_SYNC_URL", "").strip():
+        return _config_fedora()
+    try:
+        from emily_remote import oracle_url, token_dono
+        base, token = oracle_url(), token_dono()
+    except Exception:  # noqa: BLE001 - sem ponte da Oracle, segue o Fedora
+        base, token = "", ""
+    if base and token:
+        return base + "/acervo", token
+    if os.name != "nt":
+        # No Fedora o reserva seria ele mesmo: sem Oracle, não sincroniza.
+        return "", ""
+    return _config_fedora()
+
+
+def _na_oracle(base: str) -> bool:
+    return base.endswith("/acervo")
+
+
+def _config_fedora() -> tuple[str, str]:
     from emily_remote import gateway_fedora
     origem = gateway_fedora().strip()
     token = os.getenv("EMILY_PONTE_TOKEN", "").strip()
@@ -121,8 +142,9 @@ def sincronizar_preferencias_uma_vez(sessao: requests.Session | None = None) -> 
     sessao = sessao or requests.Session()
     try:
         remoto_prefs = _pedido(sessao, "GET", base + "/preferencias/sync", token)
-        from emily_remote import sincronizar_endpoint_cliente
-        sincronizar_endpoint_cliente(base, token, sessao)
+        if not _na_oracle(base):
+            from emily_remote import sincronizar_endpoint_cliente
+            sincronizar_endpoint_cliente(base, token, sessao)
         locais_prefs = preferencias.exportar_sync()
         enviar = {k: v for k, v in locais_prefs.items()
                   if k != "monitor_discord_host" and float(v["quando"]) > float(
@@ -211,7 +233,9 @@ def sincronizar_uma_vez(sessao: requests.Session | None = None) -> bool:
 
 def iniciar(intervalo: int = 30, habilitado: Callable[[], bool] | None = None) -> None:
     global _thread
-    if os.name != "nt" or (_thread and _thread.is_alive()):
+    if _thread and _thread.is_alive():
+        return
+    if os.name != "nt" and not _config()[0]:
         return
 
     def ciclo() -> None:

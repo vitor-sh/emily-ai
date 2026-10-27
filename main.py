@@ -1533,9 +1533,10 @@ if not _SEM_SERVICOS:
     thread_servidor.start()
     iniciar_ngrok()
 
-# No notebook Windows, mantém o acervo local alinhado ao gateway Fedora que
-# também atende o Android. O primeiro ciclo roda em segundo plano.
-if os.name == "nt" and not _SEM_SERVICOS:
+# Fedora e Windows alinham chats, fatos e preferências com o acervo da Oracle,
+# que fica sempre ligada (o Windows cai no gateway Fedora se ela faltar).
+# O primeiro ciclo roda em segundo plano.
+if not _SEM_SERVICOS and os.getenv("EMILY_RUNTIME_CLOUD") != "1":
     try:
         import sincronizacao_desktop
         sincronizacao_desktop.iniciar()

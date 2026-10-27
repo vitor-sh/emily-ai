@@ -1565,13 +1565,13 @@ def _parsear_secoes_provedor(caminho_env: str) -> Dict[str, ProvedorConfig]:
             continue
 
         if pid in ("openai", "omniroute"):
-            from emily_remote import provedor_via_fedora, base_llm_fedora
+            from emily_remote import provedor_via_fedora, base_llm_windows
             if provedor_via_fedora(pid, base_url):
                 try:
-                    base_url = base_llm_fedora()
+                    base_url = base_llm_windows()
                     env_chave = "EMILY_PONTE_TOKEN"
                     sem_chave = False
-                    _log(f"provedor '{pid}': OmniRoute pela ponte Fedora")
+                    _log(f"provedor '{pid}': OmniRoute por {base_url}")
                 except RuntimeError as exc:
                     _log(f"provedor '{pid}': {exc}")
 

@@ -52,6 +52,56 @@ class RelayTest(unittest.TestCase):
                 self.assertFalse(call.call_args.kwargs['allow_redirects'])
         self.assertEqual(self.c.get('/v1/api/providers',headers=self.h).status_code,404)
 
+    def test_acervo_aceita_token_do_dono_e_vai_pra_nuvem(self):
+        self.cfg.update(runtime_url='http://127.0.0.1:15100',upload_key='up')
+        class Up:
+            status_code=200;content=b'{"ok": true, "conversas": []}';headers={'Content-Type':'application/json'}
+            def close(self):pass
+        dono={'Authorization':'Bearer pc-secret'}
+        with patch('relay.requests.request',return_value=Up()) as cloud:
+            r=self.c.get('/acervo/chats/delta?desde=0',headers=dono)
+        self.assertEqual(r.status_code,200); self.assertTrue(r.get_json()['ok'])
+        self.assertEqual(cloud.call_args.args[1],'http://127.0.0.1:15100/acervo/chats/delta')
+        self.assertEqual(cloud.call_args.kwargs['headers']['Authorization'],'Bearer up')
+        self.assertIn(('desde','0'),cloud.call_args.kwargs['params'])
+        # O token do dono não abre o resto da ponte (controle do PC, admin).
+        self.assertEqual(self.c.get('/pc/status',headers=dono).status_code,401)
+        self.assertEqual(self.c.post('/admin/memoria',headers=dono,json={}).status_code,401)
+        self.assertEqual(self.c.get('/acervo/chats/delta',headers={'Authorization':'Bearer errado'}).status_code,401)
+        self.assertEqual(self.c.get('/acervo/chats/delta').status_code,401)
+        with patch('relay.requests.post',return_value=Up()) as cloud:
+            r=self.c.post('/programacao/nuvem',headers=dono,json={'operacao':'listar','argumentos':{}})
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(cloud.call_args.args[0],'http://127.0.0.1:15100/programacao')
+        self.assertEqual(self.c.post('/programacao/nuvem',json={}).status_code,401)
+
+    def _prog(self, sessao=None):
+        args={'operacao':'ler','argumentos':{'sessao':sessao} if sessao else {}}
+        return self.c.post('/pc/action',headers=self.h,json={'action':'programacao','args':args,'turn_id':'t'})
+
+    def test_programming_goes_to_cloud_when_pc_offline(self):
+        self.cfg.update(runtime_url='http://127.0.0.1:15100',upload_key='up',programming_store=self.tmp.name+'/prog')
+        class Up:
+            status_code=200;content=b'{"ok": true, "onde": "oracle"}';headers={'Content-Type':'application/json'}
+            def close(self):pass
+        with patch('relay.requests.get',side_effect=requests.ConnectTimeout), patch('relay.requests.post',return_value=Up()) as cloud, patch('relay.requests.request') as pc:
+            r=self._prog()
+        self.assertEqual(r.get_json()['onde'],'oracle'); pc.assert_not_called()
+        self.assertTrue(cloud.call_args.args[0].endswith('/programacao'))
+        self.assertEqual(cloud.call_args.kwargs['json'],{'operacao':'ler','argumentos':{}})
+
+    def test_programming_stays_on_pc_when_online_and_cloud_session_stays_in_cloud(self):
+        store=Path(self.tmp.name)/'prog';sid='a'*32;(store/sid).mkdir(parents=True);(store/sid/'session.json').write_text('{}')
+        self.cfg.update(runtime_url='http://127.0.0.1:15100',upload_key='up',programming_store=str(store))
+        class Health:
+            status_code=200
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+        with patch('relay.requests.get',return_value=Health()), patch('relay.requests.post') as cloud, patch('relay.requests.request',side_effect=requests.ConnectionError) as pc:
+            self._prog(); self.assertEqual(pc.call_count,1); cloud.assert_not_called()
+            cloud.return_value=type('U',(),{'status_code':200,'content':b'{}','headers':{},'close':lambda s:None})()
+            self._prog(sid); cloud.assert_called_once(); self.assertEqual(pc.call_count,1)
+
     def test_pc_action_offline_is_bounded_and_never_sent(self):
         with patch('relay.requests.get',side_effect=requests.ReadTimeout) as health, patch('relay.requests.request') as action:
             response=self.c.post('/pc/action',headers=self.h,json={'action':'preparar_energia'})
@@ -139,3 +189,32 @@ class TurnCredentialTests(unittest.TestCase):
             expected=base64.b64encode(hmac.new(b'private-test-secret',server['username'].encode(),hashlib.sha1).digest()).decode()
             assert server['credential']==expected
             assert b'private-test-secret' not in response.data
+
+class AndroidEventsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.cfg=dict(data_dir=self.tmp.name,public_base='https://t',pc_url='http://127.0.0.1:1',pc_token='pc')
+        self.c=create_app(self.cfg).test_client()
+        r=self.c.post('/pair/claim',json={'code':make_pair(self.cfg)}).get_json()
+        self.h={'Authorization':'Bearer '+r['token']};self.dev=r['device_id']
+    def arquivo(self): return Path(self.tmp.name)/'diagnostics'/self.dev/'eventos.jsonl'
+    def test_requires_device(self):
+        assert self.c.post('/android/eventos',json={'lote_id':'abcdefgh','linhas':[]}).status_code==401
+    def test_stores_valid_lines_and_dedups_batch(self):
+        linhas=[json.dumps({'t':1,'tipo':'bolha','visivel':True}),'nao json','{"sem":"tipo"}']
+        r=self.c.post('/android/eventos',json={'lote_id':'lote-0001','linhas':linhas},headers=self.h).get_json()
+        assert r['ok'] and r['aceitas']==1 and r['descartadas']==2
+        r=self.c.post('/android/eventos',json={'lote_id':'lote-0001','linhas':linhas},headers=self.h).get_json()
+        assert r['repetido'] and r['aceitas']==0
+        rows=[json.loads(l) for l in self.arquivo().read_text().splitlines()]
+        assert len(rows)==1 and rows[0]['tipo']=='bolha' and 'recebido' in rows[0]
+    def test_rejects_bad_batch(self):
+        assert self.c.post('/android/eventos',json={'lote_id':'../x','linhas':[]},headers=self.h).status_code==400
+        assert self.c.post('/android/eventos',json={'lote_id':'abcdefgh','linhas':'x'},headers=self.h).status_code==400
+    def test_rotates(self):
+        import relay
+        with patch.object(relay,'EVENTOS_LIMITE',10):
+            for i in range(3):
+                self.c.post('/android/eventos',json={'lote_id':f'lote-000{i}','linhas':[json.dumps({'tipo':'x','i':i})]},headers=self.h)
+        assert (self.arquivo().parent/'eventos.1.jsonl').exists()
+        assert len(self.arquivo().read_text().splitlines())==1

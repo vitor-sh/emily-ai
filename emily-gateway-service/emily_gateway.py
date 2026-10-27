@@ -239,10 +239,10 @@ def _config_provedor(provedor: str) -> dict[str, Any]:
     base = _url_com_v1(_cfg(f"{prefixo}_BASE"))
     chave = _cfg(f"{prefixo}_CHAVE")
     if os.name == "nt":
-        from emily_remote import provedor_via_fedora, base_llm_fedora
+        from emily_remote import provedor_via_fedora, base_llm_windows
         if provedor_via_fedora(provedor, base):
             try:
-                base = base_llm_fedora()
+                base = base_llm_windows()
                 chave = _cfg("EMILY_PONTE_TOKEN")
             except RuntimeError as exc:
                 _log(f"provedor '{provedor}': {exc}")

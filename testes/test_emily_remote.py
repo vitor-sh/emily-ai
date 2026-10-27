@@ -76,8 +76,21 @@ def test_config_openai_do_windows_troca_chave_e_base(monkeypatch, tmp_path):
     ]), encoding="utf-8")
     monkeypatch.setattr(emily_remote, "provedor_via_fedora",
                         lambda *_a, **_k: True)
-    monkeypatch.setattr(emily_remote, "base_llm_fedora",
+    monkeypatch.setattr(emily_remote, "base_llm_windows",
                         lambda: "https://fedora.exemplo/llm/v1")
     config = llm._parsear_secoes_provedor(str(arquivo))["openai"]
     assert config.base_url == "https://fedora.exemplo/llm/v1"
     assert config.env_chave == "EMILY_PONTE_TOKEN"
+
+
+def test_windows_usa_oracle_para_modelos_e_fedora_como_reserva(monkeypatch):
+    monkeypatch.delenv("EMILY_PUBLIC_MODE", raising=False)
+    monkeypatch.setenv("EMILY_ORACLE_URL", "https://oracle.exemplo/bridge/")
+    assert emily_remote.oracle_url() == "https://oracle.exemplo/bridge"
+    assert emily_remote.base_llm_windows() == "https://oracle.exemplo/bridge/v1"
+    monkeypatch.setenv("EMILY_ORACLE_URL", "http://sem-https.exemplo")
+    monkeypatch.setattr(emily_remote, "base_llm_fedora", lambda: "https://fedora.exemplo/llm/v1")
+    assert emily_remote.oracle_url() == ""
+    assert emily_remote.base_llm_windows() == "https://fedora.exemplo/llm/v1"
+    monkeypatch.setenv("EMILY_PUBLIC_MODE", "1")
+    assert emily_remote.oracle_url() == ""

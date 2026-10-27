@@ -15,10 +15,13 @@ import time
 from urllib.parse import urlsplit
 import re
 import requests
-from flask import Flask, Response, jsonify, request, send_file, stream_with_context
+from flask import Flask, Response, g, jsonify, request, send_file, stream_with_context
 
 CONFIG_FILE = Path(os.getenv('EMILY_RELAY_CONFIG', str(Path.home()/'.config/emily-relay/config.json')))
 MODELS = ['kr/claude-sonnet-5.5','kr/claude-opus-5.5','kr/claude-opus-5','kr/claude-haiku-4.5']
+EVENTOS_LIMITE = 2*1024*1024      # rotação do log de eventos por aparelho
+EVENTOS_REQ_MAX = 512*1024        # tamanho máximo de um lote
+EVENTOS_LINHAS_MAX = 2000
 
 def load_config():
     return json.loads(CONFIG_FILE.read_text())
@@ -34,7 +37,11 @@ def database(cfg):
     db.row_factory = sqlite3.Row
     db.executescript('''CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,label TEXT,token_hash TEXT UNIQUE,created REAL,revoked INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS pairing(code_hash TEXT PRIMARY KEY,expires REAL,used INTEGER DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS attempts(ip TEXT,at REAL);''')
+      CREATE TABLE IF NOT EXISTS attempts(ip TEXT,at REAL);
+      CREATE TABLE IF NOT EXISTS tv_pair(id TEXT PRIMARY KEY,code TEXT,label TEXT,expires REAL,token TEXT,device_id TEXT);
+      CREATE TABLE IF NOT EXISTS tv_cmd(id INTEGER PRIMARY KEY AUTOINCREMENT,device_id TEXT,tipo TEXT,dados TEXT,criado REAL,entregue REAL,concluido REAL,resultado TEXT);
+      CREATE TABLE IF NOT EXISTS tv_estado(device_id TEXT PRIMARY KEY,estado TEXT,atualizado REAL,visto REAL);
+      CREATE TABLE IF NOT EXISTS tv_evento(id INTEGER PRIMARY KEY AUTOINCREMENT,device_id TEXT,tipo TEXT,dados TEXT,criado REAL);''')
     try:
         with db: yield db
     finally: db.close()
@@ -63,6 +70,12 @@ def create_app(cfg=None):
             if expected and secrets.compare_digest(supplied, 'Bearer '+expected): return
             return jsonify(erro='Publicação não autorizada'),401
         if request.path == '/pair/claim' and request.method == 'POST': return
+        # Desktops (Fedora e Windows) usam o token do dono para o acervo e os modelos.
+        if (request.path.startswith(('/acervo/','/v1/')) or request.path=='/programacao/nuvem') and cfg.get('pc_token') and \
+                secrets.compare_digest(request.headers.get('Authorization',''), 'Bearer '+cfg['pc_token']):
+            g.device_id = 'desktop'; return
+        # Pareamento da TV: o código aparece na tela dela e o PC aprova.
+        if request.path in ('/tv/pair/start','/tv/pair/status'): return
         # Links de visualização existentes: a assinatura é validada pelo PC,
         # sem acrescentar a credencial do proprietário a pedidos públicos.
         if public_viewer(): return
@@ -72,6 +85,7 @@ def create_app(cfg=None):
         with database(cfg) as db:
             row = db.execute('SELECT id FROM devices WHERE token_hash=? AND revoked=0', (digest(auth[7:]),)).fetchone()
         if row is None: return jsonify(ok=False, erro='Dispositivo não autorizado. Conecte novamente.'),401
+        g.device_id = row['id']
 
     @app.after_request
     def private_cache(response):
@@ -143,6 +157,47 @@ def create_app(cfg=None):
     def endpoint():
         return jsonify(ok=True,url=cfg['public_base'],atualizado_em=cfg.get('created_at',0),tipo='oracle')
 
+    @app.post('/android/eventos')
+    def android_events():
+        """Recebe um lote do AppEventLog do celular (só rótulos e estados, sem texto).
+
+        Idempotente pelo lote_id: o app reenvia o mesmo lote se a resposta se perder,
+        e um lote já aceito não é gravado de novo. Cada aparelho tem sua pasta, com
+        rotação em EVENTOS_LIMITE (fica o atual e um .1).
+        """
+        if request.content_length is None or request.content_length > EVENTOS_REQ_MAX:
+            return jsonify(ok=False,erro='Lote grande demais'),413
+        data = request.get_json(silent=True)
+        if not isinstance(data,dict): return jsonify(ok=False,erro='Lote inválido'),400
+        lote = str(data.get('lote_id',''))
+        linhas = data.get('linhas')
+        if not re.fullmatch('[A-Za-z0-9_-]{8,64}',lote) or not isinstance(linhas,list) or len(linhas) > EVENTOS_LINHAS_MAX:
+            return jsonify(ok=False,erro='Lote inválido'),400
+        validas = []
+        for item in linhas:
+            if not isinstance(item,str) or len(item) > 2048: continue
+            try: row = json.loads(item)
+            except ValueError: continue
+            if not isinstance(row,dict) or 'tipo' not in row: continue
+            validas.append(row)
+        dev = getattr(g,'device_id','')
+        if not re.fullmatch('[0-9a-f]{1,32}',dev): return jsonify(ok=False,erro='Dispositivo não autorizado.'),401
+        folder = Path(cfg['data_dir'])/'diagnostics'/dev
+        folder.mkdir(parents=True,exist_ok=True,mode=0o700)
+        vistos_file = folder/'lotes.txt'
+        vistos = vistos_file.read_text().split() if vistos_file.exists() else []
+        if lote in vistos: return jsonify(ok=True,aceitas=0,repetido=True)
+        file = folder/'eventos.jsonl'
+        if file.exists() and file.stat().st_size > EVENTOS_LIMITE:
+            file.replace(folder/'eventos.1.jsonl')
+        recebido = round(time.time(),3)
+        with open(file,'a',encoding='utf-8') as out:
+            for row in validas:
+                row['recebido'] = recebido
+                out.write(json.dumps(row,ensure_ascii=False,separators=(',',':'))+'\n')
+        vistos_file.write_text('\n'.join((vistos+[lote])[-200:])+'\n')
+        return jsonify(ok=True,aceitas=len(validas),descartadas=len(linhas)-len(validas))
+
     @app.get('/android/update')
     def update():
         try:
@@ -178,6 +233,39 @@ def create_app(cfg=None):
         except requests.RequestException:
             return jsonify(erro='Serviço da nuvem reconectando. Tente novamente.'),503
 
+    def pc_online():
+        try:
+            with requests.get(cfg['pc_url'].rstrip('/')+'/pc/status',
+                    headers={'Authorization':'Bearer '+cfg['pc_token']},
+                    timeout=(1,2), allow_redirects=False) as health:
+                return health.status_code == 200
+        except requests.RequestException: return False
+
+    def programming_target(body):
+        """Ferramentas de código: sessão criada na Oracle fica nela; sem PC, tudo vai pra Oracle."""
+        if not isinstance(body, dict) or body.get('action') != 'programacao' or not cfg.get('runtime_url'): return 'pc'
+        args = body.get('args') if isinstance(body.get('args'), dict) else {}
+        inner = args.get('argumentos') if isinstance(args.get('argumentos'), dict) else {}
+        sid = inner.get('sessao')
+        store = Path(cfg.get('programming_store', str(Path.home()/'.local/share/emily/programacao')))
+        if isinstance(sid, str) and re.fullmatch('[a-f0-9]{32}', sid) and (store/sid/'session.json').is_file():
+            return 'oracle'
+        return 'pc' if pc_online() else 'oracle'
+
+    def programming_in_cloud():
+        body = request.get_json(silent=True) or {}
+        args = body.get('args') if isinstance(body.get('args'), dict) else {}
+        try:
+            upstream = requests.post(cfg['runtime_url'].rstrip('/')+'/programacao',
+                headers={'Authorization':'Bearer '+cfg['upload_key']},
+                json={'operacao': args.get('operacao'), 'argumentos': args.get('argumentos', {})},
+                timeout=(3,240), allow_redirects=False)
+            try: return Response(upstream.content, status=upstream.status_code,
+                                 content_type=upstream.headers.get('Content-Type','application/json'))
+            finally: upstream.close()
+        except requests.RequestException:
+            return jsonify(ok=False, mensagem='Serviço de código na nuvem reconectando. Tente novamente.'), 503
+
     @app.get('/llm/usage')
     @app.post('/admin/llm/usage')
     def model_usage():
@@ -210,11 +298,256 @@ def create_app(cfg=None):
             return jsonify(ok=False,mensagem='Pedido grande demais'),413
         return runtime_proxy('casa')
 
+    def memory_proxy(allowed,limit):
+        if request.content_length and request.content_length > limit:
+            return jsonify(ok=False,mensagem='Pedido grande demais'),413
+        body=request.get_json(silent=True)
+        if not isinstance(body,dict) or body.get('operation') not in allowed:
+            return jsonify(ok=False,mensagem='Operação não permitida'),400
+        return runtime_proxy('memoria')
+
+    @app.post('/memoria')
+    def memory_device():
+        # Celular: personalidade, contexto e registro. A troca de journals é só do PC.
+        return memory_proxy({'persona','contexto','registrar'},64*1024)
+
+    @app.post('/admin/memoria')
+    def memory_admin():
+        # Emily do PC (chave de administração): sincroniza journal, fatos e personalidade.
+        return memory_proxy({'persona','contexto','registrar','trocar'},8*1024*1024)
+
     @app.post('/admin/discord/rpc')
     def discord_rpc():
         if request.content_length and request.content_length > 256*1024:
             return jsonify(erro='Pedido grande demais'),413
         return runtime_proxy('discord/rpc')
+
+    # ---- Emily TV: pareamento pela tela, fila de comandos, estado e eventos ----
+    TV_TIPOS = {'falar','aviso','abrir','tecla','midia','app','ui_clicar','ui_ler','ui_roteiro','ultimos','mostrar','sonho','config','ping','ouvir','chamado','chamado_fim'}
+
+    def tv_json(limit):
+        if request.content_length and request.content_length > limit: return None
+        data = request.get_json(silent=True)
+        return data if isinstance(data,dict) else None
+
+    def tv_device():
+        dev = getattr(g,'device_id','')
+        with database(cfg) as db:
+            row = db.execute("SELECT id FROM devices WHERE id=? AND revoked=0 AND label LIKE 'tv:%'",(dev,)).fetchone()
+        return row['id'] if row else None
+
+    def tv_enfileirar(db,device_id,tipo,dados):
+        db.execute('DELETE FROM tv_cmd WHERE criado < ?',(time.time()-86400,))
+        cur = db.execute('INSERT INTO tv_cmd(device_id,tipo,dados,criado) VALUES(?,?,?,?)',
+            (device_id,tipo,json.dumps(dados,ensure_ascii=False)[:16384],time.time()))
+        return cur.lastrowid
+
+    def tv_alvo(db,device_id):
+        if device_id:
+            row = db.execute("SELECT id FROM devices WHERE id=? AND revoked=0 AND label LIKE 'tv:%'",(device_id,)).fetchone()
+        else:
+            row = db.execute("SELECT d.id FROM devices d LEFT JOIN tv_estado e ON e.device_id=d.id WHERE d.revoked=0 AND d.label LIKE 'tv:%' ORDER BY COALESCE(e.visto,0) DESC, d.created DESC LIMIT 1").fetchone()
+        return row['id'] if row else None
+
+    @app.post('/tv/pair/start')
+    def tv_pair_start():
+        data = tv_json(2048)
+        if data is None: return jsonify(ok=False,erro='Pedido inválido'),400
+        label = re.sub(r'[^\w .-]','',str(data.get('label','TV')))[:60] or 'TV'
+        now = time.time(); ip = request.remote_addr or 'unknown'
+        with database(cfg) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM attempts WHERE at < ?',(now-60,))
+            if db.execute('SELECT COUNT(*) FROM attempts WHERE ip=?',(ip,)).fetchone()[0] >= 10:
+                return jsonify(ok=False,erro='Aguarde um minuto antes de tentar novamente.'),429
+            db.execute('INSERT INTO attempts VALUES(?,?)',(ip,now))
+            db.execute('DELETE FROM tv_pair WHERE expires < ?',(now-60,))
+            pid = secrets.token_hex(16)
+            code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(6))
+            db.execute('INSERT INTO tv_pair VALUES(?,?,?,?,NULL,NULL)',(pid,code,label,now+600))
+        return jsonify(ok=True,id=pid,code=code,expires_in=600)
+
+    @app.get('/tv/pair/status')
+    def tv_pair_status():
+        pid = request.args.get('id','')
+        if not re.fullmatch('[0-9a-f]{32}',pid): return jsonify(ok=False,erro='Pedido inválido'),400
+        with database(cfg) as db:
+            row = db.execute('SELECT * FROM tv_pair WHERE id=?',(pid,)).fetchone()
+            if row is None or (row['expires'] < time.time() and not row['token']):
+                return jsonify(ok=False,estado='expirado'),404
+            if not row['token']: return jsonify(ok=True,estado='aguardando')
+            # O token sai uma vez só; depois o registro some.
+            db.execute('DELETE FROM tv_pair WHERE id=?',(pid,))
+        return jsonify(ok=True,estado='aprovado',token=row['token'],device_id=row['device_id'],base=cfg['public_base'])
+
+    @app.post('/admin/tv/pair/approve')
+    def tv_pair_approve():
+        data = tv_json(2048) or {}
+        code = str(data.get('code','')).upper().replace('-','').replace(' ','')
+        with database(cfg) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM tv_pair WHERE code=? AND token IS NULL AND expires>?',(code,time.time())).fetchone()
+            if row is None: return jsonify(ok=False,erro='Código inválido ou expirado.'),400
+            token = secrets.token_urlsafe(32); device_id = secrets.token_hex(8)
+            db.execute('INSERT INTO devices VALUES(?,?,?,?,0)',(device_id,'tv:'+row['label'],digest(token),time.time()))
+            db.execute('UPDATE tv_pair SET token=?,device_id=?,expires=? WHERE id=?',(token,device_id,time.time()+300,row['id']))
+        return jsonify(ok=True,device_id=device_id,label=row['label'])
+
+    @app.get('/tv/poll')
+    def tv_poll():
+        dev = tv_device()
+        if not dev: return jsonify(ok=False,erro='Só a TV usa esta rota.'),403
+        try: wait = max(0,min(25,int(request.args.get('wait','20'))))
+        except ValueError: wait = 20
+        fim = time.time()+wait
+        while True:
+            with database(cfg) as db:
+                db.execute('INSERT INTO tv_estado(device_id,estado,atualizado,visto) VALUES(?,?,0,?) ON CONFLICT(device_id) DO UPDATE SET visto=excluded.visto',(dev,'{}',time.time()))
+                rows = db.execute('SELECT id,tipo,dados,criado FROM tv_cmd WHERE device_id=? AND entregue IS NULL AND criado>? ORDER BY id LIMIT 20',(dev,time.time()-600)).fetchall()
+                if rows:
+                    db.executemany('UPDATE tv_cmd SET entregue=? WHERE id=?',[(time.time(),r['id']) for r in rows])
+            if rows or time.time() >= fim:
+                return jsonify(ok=True,comandos=[dict(id=r['id'],tipo=r['tipo'],dados=json.loads(r['dados'] or '{}'),criado=r['criado']) for r in rows])
+            time.sleep(1)
+
+    @app.post('/tv/resultado')
+    def tv_result():
+        dev = tv_device(); data = tv_json(64*1024)
+        if not dev or data is None: return jsonify(ok=False,erro='Pedido inválido'),400
+        try: cid = int(data.get('id'))
+        except (TypeError,ValueError): return jsonify(ok=False,erro='Pedido inválido'),400
+        with database(cfg) as db:
+            db.execute('UPDATE tv_cmd SET concluido=?,resultado=? WHERE id=? AND device_id=?',
+                (time.time(),json.dumps({'ok':bool(data.get('ok')),'resultado':data.get('resultado')},ensure_ascii=False)[:60000],cid,dev))
+        return jsonify(ok=True)
+
+    @app.post('/tv/estado')
+    def tv_state():
+        dev = tv_device(); data = tv_json(32*1024)
+        if not dev or data is None: return jsonify(ok=False,erro='Pedido inválido'),400
+        now = time.time()
+        with database(cfg) as db:
+            db.execute('INSERT INTO tv_estado VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET estado=excluded.estado,atualizado=excluded.atualizado,visto=excluded.visto',
+                (dev,json.dumps(data,ensure_ascii=False),now,now))
+        return jsonify(ok=True)
+
+    @app.post('/tv/evento')
+    def tv_event():
+        dev = tv_device(); data = tv_json(16*1024)
+        if not dev or data is None or not str(data.get('tipo','')).strip(): return jsonify(ok=False,erro='Pedido inválido'),400
+        with database(cfg) as db:
+            db.execute('DELETE FROM tv_evento WHERE criado < ?',(time.time()-7*86400,))
+            db.execute('INSERT INTO tv_evento(device_id,tipo,dados,criado) VALUES(?,?,?,?)',
+                (dev,str(data['tipo'])[:40],json.dumps(data.get('dados',{}),ensure_ascii=False)[:12000],time.time()))
+        return jsonify(ok=True)
+
+    # Voz da Emily na TV: a Oracle sobe o MP3 da resposta e a TV baixa com o token dela.
+    # Os arquivos vivem 1 hora; ninguém mais lista nem lê esta pasta.
+    def tv_audio_dir():
+        pasta = Path(cfg['data_dir'])/'tv_audio'
+        pasta.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return pasta
+
+    @app.post('/admin/tv/audio')
+    def tv_audio_up():
+        bruto = request.get_data(cache=False)
+        if not bruto or len(bruto) > 4*1024*1024: return jsonify(ok=False,erro='Áudio inválido'),400
+        pasta = tv_audio_dir(); agora = time.time()
+        for velho in pasta.glob('*.mp3'):
+            try:
+                if velho.stat().st_mtime < agora-3600: velho.unlink()
+            except OSError: pass
+        aid = secrets.token_hex(16)
+        (pasta/(aid+'.mp3')).write_bytes(bruto)
+        return jsonify(ok=True,id=aid)
+
+    @app.get('/tv/audio/<aid>')
+    def tv_audio_get(aid):
+        if not tv_device(): return jsonify(ok=False,erro='Só a TV usa esta rota.'),403
+        if not re.fullmatch('[0-9a-f]{32}',aid): return jsonify(ok=False,erro='Áudio inválido'),404
+        arq = tv_audio_dir()/(aid+'.mp3')
+        if not arq.is_file(): return jsonify(ok=False,erro='Áudio expirou'),404
+        return send_file(arq,mimetype='audio/mpeg')
+
+    def tv_comando_criar():
+        data = tv_json(32*1024)
+        if data is None or data.get('tipo') not in TV_TIPOS: return jsonify(ok=False,erro='Comando inválido'),400
+        dados = data.get('dados') if isinstance(data.get('dados'),dict) else {}
+        with database(cfg) as db:
+            alvo = tv_alvo(db,str(data.get('device_id','')))
+            if not alvo: return jsonify(ok=False,erro='Nenhuma TV pareada.'),404
+            cid = tv_enfileirar(db,alvo,data['tipo'],dados)
+        return jsonify(ok=True,id=cid,device_id=alvo)
+
+    def tv_comando_ler(cid):
+        with database(cfg) as db:
+            row = db.execute('SELECT * FROM tv_cmd WHERE id=?',(cid,)).fetchone()
+        if row is None: return jsonify(ok=False,erro='Comando não encontrado'),404
+        res = json.loads(row['resultado']) if row['resultado'] else None
+        estado = 'concluido' if row['concluido'] else 'entregue' if row['entregue'] else 'na_fila'
+        return jsonify(ok=True,id=cid,estado=estado,resultado=res)
+
+    def tv_estados():
+        now = time.time()
+        with database(cfg) as db:
+            rows = db.execute("SELECT d.id,d.label,e.estado,e.atualizado,e.visto FROM devices d LEFT JOIN tv_estado e ON e.device_id=d.id WHERE d.revoked=0 AND d.label LIKE 'tv:%' ORDER BY COALESCE(e.visto,0) DESC").fetchall()
+        return jsonify(ok=True,tvs=[dict(device_id=r['id'],nome=r['label'][3:],online=bool(r['visto'] and now-r['visto']<60),
+            visto=r['visto'],atualizado=r['atualizado'],estado=json.loads(r['estado'] or '{}')) for r in rows])
+
+    @app.post('/admin/tv/comando')
+    def tv_cmd_admin(): return tv_comando_criar()
+    @app.get('/admin/tv/comando/<int:cid>')
+    def tv_cmd_admin_read(cid): return tv_comando_ler(cid)
+    @app.get('/admin/tv/estado')
+    def tv_state_admin(): return tv_estados()
+
+    @app.get('/admin/tv/eventos')
+    def tv_events_admin():
+        try: desde = int(request.args.get('desde','0'))
+        except ValueError: desde = 0
+        with database(cfg) as db:
+            rows = db.execute('SELECT * FROM tv_evento WHERE id>? ORDER BY id DESC LIMIT 200',(desde,)).fetchall()
+        return jsonify(ok=True,eventos=[dict(id=r['id'],device_id=r['device_id'],tipo=r['tipo'],dados=json.loads(r['dados'] or '{}'),criado=r['criado']) for r in reversed(rows)])
+
+    # O celular (outro aparelho do Vitor) também manda na TV, sem precisar do PC.
+    @app.post('/tv/comando')
+    def tv_cmd_device():
+        if tv_device(): return jsonify(ok=False,erro='A TV não manda comandos para si mesma.'),403
+        return tv_comando_criar()
+    @app.get('/tv/comando/<int:cid>')
+    def tv_cmd_device_read(cid): return tv_comando_ler(cid)
+    @app.get('/tv/lista')
+    def tv_list_device(): return tv_estados()
+
+    @app.post('/programacao/nuvem')
+    def programacao_desktop():
+        """Desktop sem o código-fonte (Windows) programa na cópia da Oracle."""
+        if not cfg.get('runtime_url'): return jsonify(ok=False,mensagem='Serviço de código na nuvem não configurado'),503
+        try:
+            upstream=requests.post(cfg['runtime_url'].rstrip('/')+'/programacao',
+                headers={'Authorization':'Bearer '+cfg['upload_key'],'Content-Type':'application/json'},
+                data=request.get_data(),timeout=(3,240),allow_redirects=False)
+            try: return Response(upstream.content,status=upstream.status_code,
+                                 content_type=upstream.headers.get('Content-Type','application/json'))
+            finally: upstream.close()
+        except requests.RequestException:
+            return jsonify(ok=False,mensagem='Serviço de código na nuvem reconectando. Tente novamente.'),503
+
+    @app.route('/acervo/<path:path>', methods=['GET','POST','DELETE'])
+    def acervo(path):
+        """Chats, fatos e preferências guardados na Oracle, com o PC ligado ou não."""
+        if '..' in path.split('/') or not cfg.get('runtime_url'):
+            return jsonify(ok=False,erro='Acervo da nuvem não configurado'),503
+        try:
+            upstream=requests.request(request.method,cfg['runtime_url'].rstrip('/')+'/acervo/'+path,
+                params=list(request.args.items(multi=True)),data=request.get_data(),
+                headers={'Authorization':'Bearer '+cfg['upload_key'],'Content-Type':'application/json'},
+                timeout=(3,60),allow_redirects=False)
+            try: return Response(upstream.content,status=upstream.status_code,
+                                 content_type=upstream.headers.get('Content-Type','application/json'))
+            finally: upstream.close()
+        except requests.RequestException:
+            return jsonify(ok=False,erro='Acervo da nuvem reconectando. Tente novamente.'),503
 
     @app.route('/<path:path>', methods=['GET','POST','PUT','PATCH','DELETE','OPTIONS'])
     def proxy(path):
@@ -230,6 +563,9 @@ def create_app(cfg=None):
             key=cfg['pc_token']
         # Não envie uma ação mutável para um túnel que só aceita TCP mas já
         # perdeu o PC. A consulta é autenticada e nunca repete o comando.
+        if path == 'pc/action' and request.method == 'POST':
+            destino = programming_target(request.get_json(silent=True))
+            if destino == 'oracle': return programming_in_cloud()
         if path == 'pc/action':
             try:
                 with requests.get(cfg['pc_url'].rstrip('/')+'/pc/status',

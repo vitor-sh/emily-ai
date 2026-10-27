@@ -307,6 +307,23 @@ def create_app():
             print(f'[MEMORIA-ORACLE] {operation}: {type(exc).__name__}: {exc}', flush=True)
             return jsonify(ok=False, mensagem='A memória não respondeu agora.'), 502
 
+    @app.route('/acervo/<path:caminho>', methods=['GET', 'POST', 'DELETE'])
+    def acervo(caminho):
+        """Chats, fatos e preferências dos desktops: a Oracle é o centro sempre ligado."""
+        import sync_acervo
+        prefs = sync_acervo.preparar_nuvem(Path(os.environ.get('EMILY_DATA_DIR', '.')))
+        corpo = request.get_json(silent=True)
+        try:
+            if caminho == 'preferencias/sync':
+                dados, status = sync_acervo.preferencias(
+                    request.method, corpo, prefs.exportar, prefs.mesclar, request.content_length)
+            else:
+                dados, status = sync_acervo.atender(request.method, caminho, request.args, corpo)
+        except Exception as exc:  # noqa: BLE001 - nunca vaza traceback ao cliente
+            print(f'[ACERVO] {caminho}: {type(exc).__name__}: {exc}', flush=True)
+            return jsonify(ok=False, erro='O acervo da nuvem falhou agora. Tente de novo.'), 502
+        return jsonify(dados), status
+
     @app.post('/discord/rpc')
     def rpc():
         import discord_bot as bot
