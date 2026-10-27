@@ -45,8 +45,19 @@ jobs:
         shell: pwsh
         continue-on-error: true
         timeout-minutes: 25
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
-          python -m pytest testes -q -p no:cacheprovider -rfE --timeout=120 --continue-on-collection-errors --junitxml=pytest.xml *>&1 | Tee-Object pytest.log
+          # Saida direto em arquivo (sem pipe): processo neto que herda o handle nao prende o passo.
+          $args_pytest = @('-m','pytest','testes','-v','-p','no:cacheprovider','-rfE','--timeout=120','--timeout-method=thread','--continue-on-collection-errors','--junitxml=pytest.xml','-o','faulthandler_timeout=180')
+          $p = Start-Process python -ArgumentList $args_pytest -RedirectStandardOutput pytest.log -RedirectStandardError pytest.err -NoNewWindow -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(22 * 60 * 1000)) {
+            "pytest passou de 22 min; matando a arvore do PID $($p.Id)" | Out-File -Append -Encoding utf8 pytest.log
+            taskkill /PID $p.Id /T /F
+          }
+          Get-Content pytest.log -Tail 80
+          taskkill /F /IM python.exe 2>$null
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -56,6 +67,7 @@ jobs:
             checagem.json
             checagem.log
             pytest.log
+            pytest.err
             pytest.xml
             pip.log
           if-no-files-found: ignore
