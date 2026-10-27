@@ -13,6 +13,33 @@ from pathlib import Path
 import saida_ferramentas
 import terminal as politica
 
+_WINDOWS = os.name == 'nt'
+# Saída do PowerShell em UTF-8: sem isso acento e emoji chegam como '?' ou vazios.
+_PREFIXO_PS = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+               "$OutputEncoding=[System.Text.Encoding]::UTF8;")
+
+
+def _argv_shell(command):
+    if _WINDOWS:
+        return ['powershell', '-NoProfile', '-NonInteractive', '-Command', _PREFIXO_PS + command]
+    return ['/bin/bash', '-c', command]
+
+
+def _opcoes_processo():
+    if _WINDOWS:
+        return {'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+                | getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+    return {'start_new_session': True}
+
+
+def _matar_arvore(process, forte=False):
+    if _WINDOWS:
+        subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return
+    os.killpg(process.pid, signal.SIGKILL if forte else signal.SIGTERM)
+
 
 class TerminalRemoto:
     def __init__(self, home):
@@ -175,7 +202,7 @@ class TerminalRemoto:
             process = job['process']
             if process and process.poll() is None:
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    _matar_arvore(process)
                 except ProcessLookupError:
                     pass
         result = self.status(ident)
@@ -194,9 +221,11 @@ class TerminalRemoto:
                     ended_at = ended_at or time.monotonic()
                     if time.monotonic() - ended_at > 1:
                         break
-                ready, _, _ = select.select([stream], [], [], 0.1)
-                if not ready:
-                    continue
+                if not _WINDOWS:
+                    # select em pipe só existe no POSIX; no Windows a thread lê bloqueando.
+                    ready, _, _ = select.select([stream], [], [], 0.1)
+                    if not ready:
+                        continue
                 raw = os.read(stream.fileno(), 4096)
                 chunk = decoder.decode(raw, final=not raw)
                 with self.lock:
@@ -212,8 +241,8 @@ class TerminalRemoto:
     def _run(self, job, command, cwd):
         try:
             env = saida_ferramentas.ambiente_limpo()
-            process = subprocess.Popen(['/bin/bash', '-c', command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            process = subprocess.Popen(_argv_shell(command), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_opcoes_processo())
             with self.lock:
                 job['process'] = process
             readers = [threading.Thread(target=self._read, args=(job, stream, name), daemon=True)
@@ -227,7 +256,7 @@ class TerminalRemoto:
                     if cancel_at is None:
                         cancel_at = time.monotonic()
                     try:
-                        os.killpg(process.pid, signal.SIGKILL if time.monotonic()-cancel_at > 2 else signal.SIGTERM)
+                        _matar_arvore(process, forte=time.monotonic()-cancel_at > 2)
                     except ProcessLookupError:
                         pass
                 time.sleep(0.05)

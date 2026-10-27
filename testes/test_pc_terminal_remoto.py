@@ -2,6 +2,16 @@ import time
 from pathlib import Path
 
 from pc_terminal import TerminalRemoto
+import os
+
+# O terminal remoto roda bash no Linux e PowerShell no Windows.
+if os.name == 'nt':
+    CMD_SAIDA = ("Add-Content -NoNewline -Path teste -Value x; "
+                 "[Console]::Out.Write('ação 🧡'); [Console]::Error.Write('erro')")
+    CMD_FALHA = "[Console]::Out.Write('0' * 100000); exit 7"
+else:
+    CMD_SAIDA = 'printf x >> teste; printf "ação 🧡"; printf erro >&2'
+    CMD_FALHA = 'head -c 100000 /dev/zero; exit 7'
 
 
 def esperar(t, ident):
@@ -15,7 +25,7 @@ def esperar(t, ident):
 
 def test_execucao_real_idempotente_e_saida(tmp_path):
     t = TerminalRemoto(tmp_path)
-    args = dict(comando='printf x >> teste; printf "ação 🧡"; printf erro >&2', request_id='teste-1234')
+    args = dict(comando=CMD_SAIDA, request_id='teste-1234')
     a = t.iniciar(args, 'turno')
     b = t.iniciar(args, 'turno')
     assert a['job_id'] == b['job_id']
@@ -28,7 +38,7 @@ def test_execucao_real_idempotente_e_saida(tmp_path):
 
 def test_falha_nao_e_sucesso_e_saida_limitada(tmp_path):
     t = TerminalRemoto(tmp_path)
-    r = t.iniciar(dict(comando='head -c 100000 /dev/zero; exit 7', request_id='teste-1234'), 'turno')
+    r = t.iniciar(dict(comando=CMD_FALHA, request_id='teste-1234'), 'turno')
     r = esperar(t, r['job_id'])
     assert not r['ok'] and r['codigo_saida'] == 7 and r['estado'] == 'falhou'
     assert len(r['stdout']) <= 16000 and r['saida_truncada']
