@@ -37,6 +37,11 @@ if _ISOLAR:
         # app ficam em APPDATA/LOCALAPPDATA.
         for _sub in ("AppData/Roaming", "AppData/Local"):
             (_HOME_TESTE / _sub).mkdir(parents=True, exist_ok=True)
+        # O Chromium do Playwright mora em LOCALAPPDATA\ms-playwright; sem isso
+        # a pasta falsa esconde o navegador já instalado.
+        _local_real = os.environ.get("LOCALAPPDATA")
+        if _local_real and not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(_local_real) / "ms-playwright")
         os.environ["USERPROFILE"] = str(_HOME_TESTE)
         os.environ["APPDATA"] = str(_HOME_TESTE / "AppData/Roaming")
         os.environ["LOCALAPPDATA"] = str(_HOME_TESTE / "AppData/Local")

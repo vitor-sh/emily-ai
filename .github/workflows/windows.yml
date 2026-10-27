@@ -49,15 +49,24 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           # Saida direto em arquivo (sem pipe): processo neto que herda o handle nao prende o passo.
+          $inicio = Get-Date
           $args_pytest = @('-m','pytest','testes','-v','-p','no:cacheprovider','-rfE','--timeout=120','--timeout-method=thread','--continue-on-collection-errors','--junitxml=pytest.xml','-o','faulthandler_timeout=180')
-          $p = Start-Process python -ArgumentList $args_pytest -RedirectStandardOutput pytest.log -RedirectStandardError pytest.err -NoNewWindow -PassThru
+          $p = Start-Process python -ArgumentList $args_pytest -RedirectStandardOutput pytest.log -RedirectStandardError pytest.err -WindowStyle Hidden -PassThru
           $null = $p.Handle
-          if (-not $p.WaitForExit(22 * 60 * 1000)) {
-            "pytest passou de 22 min; matando a arvore do PID $($p.Id)" | Out-File -Append -Encoding utf8 pytest.log
+          if (-not $p.WaitForExit(20 * 60 * 1000)) {
+            "pytest passou de 20 min; matando a arvore do PID $($p.Id)" | Out-File -Append -Encoding utf8 pytest.log
             taskkill /PID $p.Id /T /F
           }
+          # Netos orfaos (fora da arvore depois que o pai morre) prendem o passo: mata tudo criado depois do inicio.
+          $proprios = @($PID)
+          Get-CimInstance Win32_Process | Where-Object {
+            $_.CreationDate -gt $inicio -and $proprios -notcontains $_.ProcessId -and
+            @('pwsh.exe','powershell.exe','conhost.exe','Runner.Worker.exe','Runner.Listener.exe','cmd.exe') -notcontains $_.Name
+          } | ForEach-Object {
+            "matando sobra: $($_.Name) PID $($_.ProcessId)" | Out-File -Append -Encoding utf8 pytest.log
+            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+          }
           Get-Content pytest.log -Tail 80
-          taskkill /F /IM python.exe 2>$null
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
