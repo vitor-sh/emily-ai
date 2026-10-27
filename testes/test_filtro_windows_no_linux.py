@@ -25,6 +25,10 @@ def filtro(monkeypatch):
     "wine C:\\\\Windows\\\\notepad.exe",
     "ls ~/Downloads && echo ok",
     "LANG=C python3 script.py",
+    'rg -n "powershell|shell=True|cmd\\.exe|/bin/sh" programacao.py | head',
+    "cat > s.py <<'EOF'\nimport subprocess\nsubprocess.run(['cmd','/c','dir'])\nEOF\npython3 s.py",
+    "cat <<EOF > x.txt\npowershell -Command dir\nEOF",
+    "python3 -c \"print('a; cmd /c dir')\"",
 ])
 def test_comandos_linux_passam(filtro, cmd):
     assert filtro(cmd) is False
@@ -38,6 +42,8 @@ def test_comandos_linux_passam(filtro, cmd):
     "ls && Remove-Item foo",
     "copy C:\\\\x D:\\\\y",
     "C:\\\\Windows\\\\notepad.exe",
+    "cat > s.txt <<EOF\noi\nEOF\npowershell -Command dir",
+    "echo 'a' ; cmd /c dir",
 ])
 def test_comandos_windows_barrados(filtro, cmd):
     assert filtro(cmd) is True

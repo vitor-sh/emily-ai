@@ -294,6 +294,62 @@ _MSG_WINDOWS_NO_LINUX = (
 )
 
 
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def _trechos_shell(cmd: str) -> list[str]:
+    """Separa o comando em ;, &, | e quebra de linha FORA de aspas.
+
+    O corpo de heredoc (<<EOF ... EOF) é dado, não comando: fica de fora.
+    """
+    trechos: list[str] = []
+    atual: list[str] = []
+    aspas = ""
+    heredocs: list[str] = []
+    i = 0
+    n = len(cmd)
+    while i < n:
+        c = cmd[i]
+        if aspas:
+            if c == "\\" and aspas == '"' and i + 1 < n:
+                atual.append(cmd[i:i + 2])
+                i += 2
+                continue
+            if c == aspas:
+                aspas = ""
+            atual.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            atual.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            aspas = c
+            atual.append(c)
+            i += 1
+            continue
+        if c in ";&|\n":
+            trecho = "".join(atual)
+            heredocs.extend(m.group(2) for m in _HEREDOC.finditer(trecho))
+            trechos.append(trecho)
+            atual = []
+            if c == "\n" and heredocs:
+                # pula as linhas do corpo até cada delimitador
+                while heredocs and i < n:
+                    fim = cmd.find("\n", i + 1)
+                    linha = cmd[i + 1:fim if fim >= 0 else n]
+                    i = fim if fim >= 0 else n
+                    if linha.strip() == heredocs[0]:
+                        heredocs.pop(0)
+            i += 1
+            continue
+        atual.append(c)
+        i += 1
+    trechos.append("".join(atual))
+    return trechos
+
+
 def _parece_windows_no_linux(cmd: str) -> bool:
     """True só quando o PROGRAMA executado é do Windows.
 
@@ -303,7 +359,7 @@ def _parece_windows_no_linux(cmd: str) -> bool:
     pwsh/powershell só passam se estiverem instalados aqui.
     """
     import shutil
-    for trecho in _SEPARADORES_SHELL.split(cmd or ""):
+    for trecho in _trechos_shell(cmd or ""):
         trecho = trecho.strip()
         if not trecho:
             continue
