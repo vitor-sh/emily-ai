@@ -504,7 +504,20 @@ def _trabalhar() -> None:
                                 pagina.mouse.click(x, y, button=botao)
                             pagina = popup.value
                         else:
+                            id_antes = id_upload
                             pagina.mouse.click(x, y, button=botao)
+                            if botao == "left" and pagina.evaluate(
+                                "([x,y]) => { const e = document.elementFromPoint(x,y);"
+                                " const i = e && (e.closest('input[type=file]') ||"
+                                " (e.closest('label') && e.closest('label').control));"
+                                " return !!(i && i.type === 'file'); }",
+                                [x, y],
+                            ):
+                                # O evento do seletor chega depois do clique; no Windows
+                                # demora mais, então espera ele antes de responder.
+                                limite = time.monotonic() + 2.0
+                                while id_upload == id_antes and time.monotonic() < limite:
+                                    pagina.wait_for_timeout(50)
                     elif operacao == "pressionar":
                         x, y, botao = parametros
                         pagina.mouse.move(float(x), float(y))
