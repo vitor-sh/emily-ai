@@ -1,4 +1,7 @@
 import json
+import sys
+
+import pytest
 
 import saida_ferramentas as s
 
@@ -98,6 +101,7 @@ def test_normalizar_pares_historico_certo_fica_igual():
     assert s.normalizar_pares(msgs) == msgs
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="caminho bash/Linux; no Windows vale o PowerShell")
 def test_terminal_devolve_formato_novo():
     import terminal
     texto, ok = terminal.executar("printf 'oi'; echo erro >&2; exit 3")
@@ -108,6 +112,7 @@ def test_terminal_devolve_formato_novo():
     assert ok and "dumb cat" in texto
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="caminho bash/Linux; no Windows vale o PowerShell")
 def test_terminal_remoto_guarda_fim_da_saida(tmp_path):
     import time
     import pc_terminal

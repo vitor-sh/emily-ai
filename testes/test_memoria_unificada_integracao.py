@@ -135,7 +135,9 @@ def test_circuit_breaker_pausa_e_reativa_sem_restart(tmp_path, monkeypatch):
     )
     _reset_para_testes(ponte)
     # Pasta de dados dentro de /proc: toda operação falha na frente do breaker.
-    ponte.config.__dict__["pasta_dados"] = Path("/proc/nao_da/emily")
+    bloqueio = tmp_path / "arquivo_no_lugar_da_pasta"
+    bloqueio.write_text("x", encoding="utf-8")
+    ponte.config.__dict__["pasta_dados"] = bloqueio / "emily"
 
     for _ in range(3):
         ponte.registrar_troca(dono_id(), "web", "oi", "olá")
@@ -409,7 +411,9 @@ def test_stream_memoria_quebrada_nao_quebra_resposta(tmp_path, monkeypatch):
         chamar_extracao=lambda **_: '{"facts": []}',
     )
     _reset_para_testes(ponte)
-    ponte.config.__dict__["pasta_dados"] = Path("/proc/nao_da/emily")
+    bloqueio = tmp_path / "arquivo_no_lugar_da_pasta"
+    bloqueio.write_text("x", encoding="utf-8")
+    ponte.config.__dict__["pasta_dados"] = bloqueio / "emily"
 
     capturadas = _isolar_modelo(monkeypatch)
 

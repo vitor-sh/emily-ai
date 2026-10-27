@@ -41,6 +41,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         run: python checagem_windows.py --json checagem.json *>&1 | Tee-Object checagem.log
+      - name: Fuso de Belo Horizonte
+        shell: pwsh
+        run: tzutil /s "E. South America Standard Time"
+
       - name: Testes
         shell: pwsh
         continue-on-error: true

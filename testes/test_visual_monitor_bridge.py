@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import sys
+
+import pytest
+
+import sys
 from types import SimpleNamespace
 
 
@@ -62,6 +66,7 @@ def test_desktop_visual_request_requires_bridge_token(monkeypatch):
     assert servidor.app.test_client().post("/pc/visual-monitor", json={"operation": "status"}).status_code == 401
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="PCController do Linux (/proc, dist/Emily/Emily); o Windows usa o WindowsPCController")
 def test_gateway_starts_only_the_fixed_compiled_binary(monkeypatch, tmp_path):
     from pathlib import Path
 
@@ -142,6 +147,7 @@ def test_servidor_local_isola_socket_do_gateway_e_do_webkit(monkeypatch):
         server.shutdown();thread.join(2)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="PCController do Linux (/proc, dist/Emily/Emily); o Windows usa o WindowsPCController")
 def test_gateway_nao_duplica_desktop_aberto_quando_ponte_falha(monkeypatch,tmp_path):
     import importlib.util
     from pathlib import Path

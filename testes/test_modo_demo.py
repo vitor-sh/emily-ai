@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -242,7 +243,9 @@ def test_envio_forjado_de_anexo_real_e_bloqueado(tmp_path):
     janela._cid = cid
     assert api.enviar_arquivos([anexo_demo["caminho"]], "resuma") == cid
     assert terminou.wait(2.0)
-    assert chamadas == [([anexo_demo["caminho"]], "resuma")]
+    # No Windows o TEMP pode vir no nome curto 8.3 (RUNNER~1); compara o caminho real.
+    assert [([os.path.realpath(c) for c in cs], tx) for cs, tx in chamadas] == [
+        ([os.path.realpath(anexo_demo["caminho"])], "resuma")]
     assert api.estado_demo()["turnos_ativos"] == 0
 
 
