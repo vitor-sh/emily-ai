@@ -27,6 +27,7 @@ import io
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -37,7 +38,7 @@ from PIL import Image
 INTERVALO_CAPTURA = float(os.getenv("EMILY_TELA_INTERVALO", "1.15"))
 VIDA_SEM_ESPECTADOR = float(os.getenv("EMILY_TELA_VIDA", "45"))
 
-_PASTA = os.path.join(os.getenv("TMPDIR", "/tmp"), "emily_tela_stream")
+_PASTA = os.path.join(os.getenv("TMPDIR") or tempfile.gettempdir(), "emily_tela_stream")
 os.makedirs(_PASTA, exist_ok=True)
 
 _ULTIMA: dict = {"img": None, "w": 0, "h": 0, "ts": 0.0}
@@ -57,6 +58,8 @@ _aviso_erro_dado = False
 
 def _capturar_uma_vez() -> Image.Image:
     """Um passe do spectacle: mesa inteira (todos os monitores), pixels físicos."""
+    if os.name == "nt":
+        return _capturar_uma_vez_windows()
     destino = os.path.join(_PASTA, f"quadro_{os.getpid()}_{threading.get_ident()}.jpg")
     with _TRAVA_CAPTURA:
         r = subprocess.run(
@@ -74,6 +77,16 @@ def _capturar_uma_vez() -> Image.Image:
                 os.remove(destino)
             except OSError:
                 pass
+
+
+def _capturar_uma_vez_windows() -> Image.Image:
+    """No Windows o mss (GDI) enxerga a mesa inteira direto, sem processo externo.
+    O mss deixa o processo ciente do DPI, então quadro e geometria saem nos
+    mesmos pixels físicos e a escala do recorte fica 1."""
+    with _TRAVA_CAPTURA:
+        with mss.mss() as sct:
+            bruto = sct.grab(sct.monitors[0])
+        return Image.frombytes("RGB", bruto.size, bruto.bgra, "raw", "BGRX")
 
 
 def _loop() -> None:
@@ -216,9 +229,13 @@ def capturar_jpeg(monitor: int = 1, largura: int = 900,
     # O frame é em pixels FÍSICOS; a geometria do mss é LÓGICA. A escala entre
     # os dois se mede no próprio frame (1.6 na mesa dele) — nunca chutar.
     escala = w_fis / float(virtual["width"]) if virtual["width"] else 1.0
-    caixa = (int(m["left"] * escala), int(m["top"] * escala),
-             int((m["left"] + m["width"]) * escala),
-             int((m["top"] + m["height"]) * escala))
+    # Relativo à origem da área virtual: no Windows um monitor à esquerda do
+    # principal tem left negativo, e o quadro começa nessa origem.
+    x0 = m["left"] - virtual.get("left", 0)
+    y0 = m["top"] - virtual.get("top", 0)
+    caixa = (int(x0 * escala), int(y0 * escala),
+             int((x0 + m["width"]) * escala),
+             int((y0 + m["height"]) * escala))
     caixa = (max(0, caixa[0]), max(0, caixa[1]),
              min(w_fis, caixa[2]), min(h_fis, caixa[3]))
     if caixa[2] <= caixa[0] or caixa[3] <= caixa[1]:
