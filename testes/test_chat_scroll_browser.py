@@ -4,7 +4,7 @@ from playwright.sync_api import sync_playwright
 
 
 def test_chat_acompanha_mensagem_e_resposta_mesmo_longe_do_fim():
-    js = (Path(__file__).resolve().parent.parent / 'web/app.js').read_text()
+    js = (Path(__file__).resolve().parent.parent / 'web/app.js').read_text(encoding='utf-8')
     trecho = js[js.index('function ligarFluxo()'):js.index('function fontesDaResposta(')]
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -20,6 +20,7 @@ def test_chat_acompanha_mensagem_e_resposta_mesmo_longe_do_fim():
           window.irPara = () => {};
           window._marcarMensagemEstruturada = () => {};
           window.acoesDaMsg = () => {};
+          window._dividirAtividadeNaFalaDoUsuario = () => {};
         }''')
         page.add_script_tag(content=trecho)
         page.evaluate('''() => {
