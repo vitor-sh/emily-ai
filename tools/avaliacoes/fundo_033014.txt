@@ -1,0 +1,137 @@
+PESQUISA WEB INVISÍVEL — profundidade a fundo (várias rodadas, conferida)
+Pergunta pesquisada: Qual foi o último resultado do Cruzeiro e quando é o próximo jogo?
+Cobertura: 19 afirmações conferidas em 17 fontes de 14 sites · 18 páginas lidas inteiras · 3 rodada(s) · 65s · chamadas pagas: 12
+Afirmações descartadas por não baterem com a página: 2
+Consultas executadas: Cruzeiro último resultado jogo 2026 | Cruzeiro próximo jogo calendário 2026 | Cruzeiro resultado jogo mais recente outubro 2026 | Cruzeiro próximo jogo após 17 outubro 2026 | Cruzeiro último jogo resultado data outubro 2026 | Cruzeiro próximo jogo 18 outubro 19 outubro Grêmio 2026
+
+COMO USAR: cada afirmação abaixo foi conferida — a citação existe na página da fonte. Confiança alta = 3+ sites independentes; média = 2; baixa = 1 só (diga que só uma fonte confirma). Use a data: em fato que muda, a mais recente vale mais. Se houver divergência, mostre os dois lados com as fontes. O que estiver em 'sem resposta' você NÃO sabe: diga isso, não complete com memória. Cite as fontes pelo nome do site.
+
+### Pergunta 1: Qual foi o último resultado do Cruzeiro?
+- O Cruzeiro venceu o São Paulo por 2 a 0 no Mineirão.
+  confiança alta · sites: boainformacao.com.br, otempo.com.br, tmc.com.br · data mais recente: 2026-10-16
+  citação (otempo.com.br): "Vindo de importante vitória por 2 a 0 sobre o São Paulo, que recolocou o clube no G5"
+- Red Bull Bragantino derrotou o Cruzeiro por 4 a 2 no último jogo do Cruzeiro.
+  confiança média · sites: clib.com.br, jc.uol.com.br · data mais recente: 2026-10-15
+  citação (clib.com.br): "Red Bull Bragantino 4×2 Cruzeiro"
+- O Cruzeiro venceu o Vitória por 3 x 1 no Barradão antes da pausa para a Data Fifa.
+  confiança média · sites: fotmob.com, trivela.com.br · data mais recente: 2026-10-07
+  citação (trivela.com.br): "O Cruzeiro venceu o Vitória por 3 x 1 no Barradão e entrou na pausa para a Data Fifa com um resultado importante."
+- O Cruzeiro perdeu para o RB Bragantino por 4 a 2 pela 30ª rodada do Brasileirão.
+  confiança baixa (uma fonte) · sites: gazetaesportiva.com · data mais recente: 2026-10-13
+  citação (gazetaesportiva.com): "o Cruzeiro foi derrotado pelo Red Bull Bragantino por 4 a 2, pela 30ª rodada do Brasileirão"
+- O jogo entre Cruzeiro e RB Bragantino ocorreu no dia 12 de outubro de 2026.
+  confiança baixa (uma fonte) · sites: gazetaesportiva.com · data mais recente: 2026-10-13
+  citação (gazetaesportiva.com): "Data: 12 de outubro de 2026 (segunda-feira)"
+- Cruzeiro reagiu com triunfo fora de casa.
+  confiança baixa (uma fonte) · sites: boca.com.br · data mais recente: 2026-10-05
+  citação (boca.com.br): "Raposa reagiu com triunfo fora de casa"
+  (+1 afirmações menos confirmadas omitidas)
+
+### Pergunta 2: Quando é o próximo jogo do Cruzeiro?
+- O Cruzeiro enfrenta o Grêmio no domingo, 18 de outubro de 2026, às 16:00, na Arena do Grêmio, em Porto Alegre.
+  confiança alta · sites: bh24horas.com.br, boainformacao.com.br, clib.com.br, gazetaesportiva.com, moonbh.com.br, otempo.com.br, portaldogremista.com.br · data mais recente: 2026-10-16
+  citação (moonbh.com.br): "18/10 · Domingo · Grêmio x Cruzeiro · Arena do Grêmio · 16h"
+- O próximo jogo do Cruzeiro é contra o Grêmio no domingo (18) às 16h (horário de Brasília), na Arena do Grêmio, em Porto Alegre, pela 31ª rodada da Série A.
+  confiança alta · sites: centraldatoca.com.br, gazetaesportiva.com, jc.uol.com.br · data mais recente: 2026-10-16
+  citação (gazetaesportiva.com): "Jogo: Grêmio x Cruzeiro 🏆 Competição: Brasileirão Série A - Rodada 31"
+- O Cruzeiro enfrentará o Remo em 23 de outubro às 20h no Mineirão.
+  confiança alta · sites: bh24horas.com.br, moonbh.com.br, otempo.com.br · data mais recente: 2026-10-02
+  citação (moonbh.com.br): "23/10 · Sexta-feira · Cruzeiro x Remo · Mineirão · 20h"
+- O próximo jogo do Cruzeiro é contra o Red Bull Bragantino no dia 12 de outubro, às 21h, pelo Campeonato Brasileiro.
+  confiança média · sites: otempo.com.br, trivela.com.br · data mais recente: 2026-10-12
+  citação (trivela.com.br): "Red Bull Bragantino x Cruzeiro - Competição: Campeonato Brasileiro - Data e Horário: Dia 12 de outubro, às 21h"
+- O Cruzeiro enfrentará o Bragantino em 12 de outubro às 21h no estádio Cícero de Souza Marques.
+  confiança média · sites: centraldatoca.com.br, moonbh.com.br · data mais recente: 2026-10-11
+  citação (moonbh.com.br): "12/10 · Segunda-feira · Bragantino x Cruzeiro · Cícero de Souza Marques · 21h"
+- O próximo jogo do Cruzeiro é contra o São Paulo no Mineirão em 7 de outubro às 21h30.
+  confiança média · sites: boca.com.br, moonbh.com.br · data mais recente: 2026-10-05
+  citação (moonbh.com.br): "7/10 · Quarta-feira · Cruzeiro x São Paulo · Mineirão · 21h30"
+  (+6 afirmações menos confirmadas omitidas)
+
+DIVERGÊNCIAS ENTRE FONTES:
+- "O próximo jogo do Cruzeiro é contra o São Paulo no Mineirão em 7 de outubro às 21h30." (boca.com.br, moonbh.com.br)  ×  "O Cruzeiro enfrentará o Remo em 23 de outubro às 20h no Mineirão." (bh24horas.com.br, moonbh.com.br, otempo.com.br)
+- "O próximo jogo do Cruzeiro é contra o São Paulo no Mineirão em 7 de outubro às 21h30." (boca.com.br, moonbh.com.br)  ×  "O próximo jogo do Cruzeiro é contra o Flamengo em 12 de agosto no Mineirão." (gol.conmebol.com)
+- "O próximo jogo do Cruzeiro é contra o São Paulo no Mineirão em 7 de outubro às 21h30." (boca.com.br, moonbh.com.br)  ×  "O próximo jogo do Cruzeiro é contra o Red Bull Bragantino no dia 12 de outubro, às 21h, pelo Campeonato Brasileiro." (otempo.com.br, trivela.com.br)
+- "O Cruzeiro enfrentará o Bragantino em 12 de outubro às 21h no estádio Cícero de Souza Marques." (centraldatoca.com.br, moonbh.com.br)  ×  "O Cruzeiro enfrentará o Remo em 23 de outubro às 20h no Mineirão." (bh24horas.com.br, moonbh.com.br, otempo.com.br)
+- "O Cruzeiro enfrenta o Grêmio no domingo, 18 de outubro de 2026, às 16:00, na Arena do Grêmio, em Porto Alegre." (bh24horas.com.br, boainformacao.com.br, clib.com.br, gazetaesportiva.com, moonbh.com.br, otempo.com.br, portaldogremista.com.br)  ×  "O Cruzeiro enfrentará o Remo em 23 de outubro às 20h no Mineirão." (bh24horas.com.br, moonbh.com.br, otempo.com.br)
+- "O Cruzeiro enfrenta o Grêmio no domingo, 18 de outubro de 2026, às 16:00, na Arena do Grêmio, em Porto Alegre." (bh24horas.com.br, boainformacao.com.br, clib.com.br, gazetaesportiva.com, moonbh.com.br, otempo.com.br, portaldogremista.com.br)  ×  "O próximo jogo do Cruzeiro é contra o Grêmio no domingo (18) às 16h (horário de Brasília), na Arena do Grêmio, em Porto Alegre, pela 31ª rodada da Série A." (centraldatoca.com.br, gazetaesportiva.com, jc.uol.com.br)
+
+--- Fonte 1: Cruzeiro terá jogo numa sexta-feira e três partidas fora em outubro; veja a agenda » Moon BH ---
+Site: moonbh.com.br
+URL: https://moonbh.com.br/esportes/cruzeiro/2026/10/02/cruzeiro-jogos-outubro-2026-horarios-calendario
+Data: 2026-10-02
+
+--- Fonte 2: Cruzeiro inicia outubro com calendário apertado e mira vaga na Libertadores ---
+Site: boca.com.br
+URL: https://boca.com.br/esportes/cruzeiro-inicia-outubro-agenda-apertada
+Data: 2026-10-05
+
+--- Fonte 3: Grêmio terá desfalque e retorno em jogo contra o Cruzeiro pelo Brasileiro - Central da Toca ---
+Site: centraldatoca.com.br
+URL: https://www.centraldatoca.com.br/adversarios/2026/10/11/gremio-tera-desfalque-e-retorno-em-jogo-contra-o-cruzeiro-pelo-brasileiro
+Data: 2026-10-11
+
+--- Fonte 4: Jogos do Cruzeiro: próximo jogo, tabela e resultados | Clib ---
+Site: clib.com.br
+URL: https://clib.com.br/futebol/cruzeiro
+Data: 2026-09-20
+
+--- Fonte 5: Cruzeiro conhece datas e horários de quatro próximas rodadas do Campeonato Brasileiro de 2026 - BH 24 Horas ---
+Site: bh24horas.com.br
+URL: https://bh24horas.com.br/esportes/cruzeiro/cruzeiro-conhece-datas-e-horarios-de-quatro-proximas-rodadas-do-campeonato-brasileiro-de-2026
+Data: 2026-09-27
+
+--- Fonte 6: Cruzeiro conhece datas e horários das próximas rodadas do Brasileirão; veja jogos ---
+Site: otempo.com.br
+URL: https://www.otempo.com.br/sports/cruzeiro/2026/9/27/cruzeiro-conhece-datas-e-horarios-das-proximas-rodadas-do-brasileirao-veja-jogos
+Data: 2026-09-27
+
+--- Fonte 7: Cruzeiro perde do RB Bragantino e sai do G5 do Brasileirão - Gazeta Esportiva ---
+Site: gazetaesportiva.com
+URL: https://www.gazetaesportiva.com/times/cruzeiro/rb-bragantino-cruzeiro-brasileirao-2026-rodada-30
+Data: 2026-10-13
+
+--- Fonte 8: Grêmio x Cruzeiro no domingo na Arena do Grêmio ---
+Site: boainformacao.com.br
+URL: https://boainformacao.com.br/2026/10/gremio-x-cruzeiro-no-domingo-na-arena
+Data: 2026-10-16
+
+--- Fonte 9: Árbitro de Grêmio x Cruzeiro tem retrospecto positivo em jogos do Tricolor - Portal do Gremista ---
+Site: portaldogremista.com.br
+URL: https://portaldogremista.com.br/joao-vitor-gobi-arbitro-gremio-cruzeiro-retrospecto
+
+--- Fonte 10: Grêmio x Cruzeiro: horário, onde assistir e ingressos ---
+Site: clib.com.br
+URL: https://clib.com.br/noticias/gremio-x-cruzeiro-horario-onde-assistir-e-ingressos
+Data: 2026-10-15
+
+--- Fonte 11: Grêmio x Cruzeiro: onde assistir ao vivo, horário e prováveis escalações pela 31ª rodada da Série A ---
+Site: jc.uol.com.br
+URL: https://jc.uol.com.br/blog-do-torcedor/onde-assistir/2026/10/16/gremio-x-cruzeiro-onde-assistir-ao-vivo-horario-e-provaveis-escalacoes-pela-31-rodada-da-serie-a.html
+
+--- Fonte 12: Cruzeiro na CONMEBOL Libertadores 2026: resultados, elenco e calendário ---
+Site: gol.conmebol.com
+URL: https://gol.conmebol.com/libertadores/pt-br/news/cruzeiro-en-la-conmebol-libertadores-2026-resultados-plantel-y-calendario
+
+--- Fonte 13: Próximo jogo do Cruzeiro: Onde assistir ao vivo e Escalação ---
+Site: trivela.com.br
+URL: https://trivela.com.br/onde-assistir/jogo-do-cruzeiro-onde-assistir-ao-vivo
+Data: 2026-10-07
+
+--- Fonte 14: Cruzeiro visita o Bragantino focado em sequência de vitórias e subida no Brasileirão ---
+Site: otempo.com.br
+URL: https://www.otempo.com.br/sports/cruzeiro/2026/10/12/cruzeiro-visita-bragantino-brasileirao
+Data: 2026-10-12
+
+--- Fonte 15: Grêmio x Cruzeiro - placar ao vivo, escalações prováveis e estatísticas H2H ---
+Site: fotmob.com
+URL: https://www.fotmob.com/pt-BR/matches/gremio-vs-cruzeiro/35sdra
+
+--- Fonte 16: Cruzeiro de olho: CBF define data para nova convocação de Ancelotti - Central da Toca ---
+Site: centraldatoca.com.br
+URL: https://www.centraldatoca.com.br/selecao-brasileira/2026/10/16/cruzeiro-de-olho-cbf-define-data-para-nova-convocacao-de-ancelotti
+Data: 2026-10-16
+
+--- Fonte 17: Red Bull Bragantino x Cruzeiro: onde assistir ao vivo e horário ---
+Site: tmc.com.br
+URL: https://tmc.com.br/esporte/red-bull-bragantino-x-cruzeiro-onde-assistir-brasileiro-serie-a-2026

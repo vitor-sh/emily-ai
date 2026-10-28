@@ -1,0 +1,139 @@
+PESQUISA WEB INVISÍVEL — profundidade a fundo (várias rodadas, conferida)
+Pergunta pesquisada: Qual foi o ultimo resultado do Cruzeiro e quando e o proximo jogo?
+Cobertura: 21 afirmações conferidas em 17 fontes de 14 sites · 18 páginas lidas inteiras · 3 rodada(s) · 76s · chamadas pagas: 12
+Afirmações descartadas por não baterem com a página: 3
+Consultas executadas: Cruzeiro último jogo resultado 2026 | Cruzeiro próximo jogo data 2026 | Cruzeiro resultado jogo 2026 outubro última partida | Cruzeiro próximo jogo hoje 17 outubro 2026 | Cruzeiro último jogo resultado 17 outubro 2026 | Cruzeiro próximo jogo 18 outubro 2026 Grêmio horário
+
+COMO USAR: cada afirmação abaixo foi conferida — a citação existe na página da fonte. Confiança alta = 3+ sites independentes; média = 2; baixa = 1 só (diga que só uma fonte confirma). Em pergunta de 'último' ou 'próximo', quem decide é a data do evento ('aconteceu/acontece em'), não quantos sites repetem: as afirmações já vêm nessa ordem. Em fato que muda, a fonte mais recente vale mais. Se houver divergência, mostre os dois lados com as fontes. O que estiver em 'sem resposta' você NÃO sabe: diga isso, não complete com memória. Cite as fontes pelo nome do site.
+
+### Pergunta 1: Qual foi o último resultado do Cruzeiro?
+- O Cruzeiro venceu a LDU por 2 a 1 em Quito, no Equador.
+  confiança média · sites: boainformacao.com.br, noataque.com.br · aconteceu/acontece em: 2026-10-16 · data da fonte: 2026-10-17
+  citação (boainformacao.com.br): "o Cruzeiro garantiu o triunfo por 2 a 1 contra a LDU nesta sexta-feira (16), em Quito, no Equador"
+- O Cruzeiro perdeu para o Bragantino por 4 a 2 em 12 de outubro.
+  confiança alta · sites: boainformacao.com.br, clib.com.br, diarioceleste.com.br, jc.uol.com.br, vavel.com · aconteceu/acontece em: 2026-10-12 · data da fonte: 2026-10-16
+  citação (vavel.com): "seg., 12 de out. D Bragantino 4 - 2 Cruzeiro Fim Serie A"
+- O Cruzeiro venceu o Vitória por 3 x 1 no Barradão.
+  confiança alta · sites: clib.com.br, otempo.com.br, trivela.com.br · data da fonte: 2026-10-15
+  citação (trivela.com.br): "O Cruzeiro venceu o Vitória por 3 x 1 no Barradão"
+- Os autores dos gols do Cruzeiro foram Arroyo, Villalba e Pereira.
+  confiança baixa (uma fonte) · sites: otempo.com.br · data da fonte: 2026-09-20 · ATENÇÃO: fonte de 2026-09-20, mais antiga que as outras: pode estar desatualizada
+  citação (otempo.com.br): "Arroyo, Villalba e Pereira foram os autores dos gols do triunfo"
+- O Cruzeiro venceu o Universitario por 1 a 0.
+  confiança baixa (uma fonte) · sites: boainformacao.com.br · data da fonte: 2026-10-17
+  citação (boainformacao.com.br): "a equipe do Cruzeiro venceu o time peruano Universitario por 1 a 0"
+- Gisseli e Byanca Brasil marcaram os gols do Cruzeiro contra a LDU.
+  confiança baixa (uma fonte) · sites: noataque.com.br · data da fonte: 2026-10-17
+  citação (noataque.com.br): "Gisseli e Byanca Brasil marcaram os gols da equipe celeste"
+  (+5 afirmações menos confirmadas omitidas)
+
+### Pergunta 2: Quando é o próximo jogo do Cruzeiro?
+- O Cruzeiro enfrenta o Grêmio no domingo, 18 de outubro de 2026, às 16:00, na Arena do Grêmio, em Porto Alegre.
+  confiança alta · sites: boainformacao.com.br, clib.com.br, diarioceleste.com.br, moonbh.com.br, portaldogremista.com.br, radiogrenal.com.br · aconteceu/acontece em: 2026-10-18 · data da fonte: 2026-10-16
+  citação (moonbh.com.br): "O segundo será o único jogo dominical do Cruzeiro no mês, com início às 16h, no dia 18."
+- O próximo jogo do Cruzeiro é contra o Grêmio no domingo, 18 de outubro, às 16h, na Arena do Grêmio, pela 31ª rodada do Brasileirão 2026.
+  confiança média · sites: jc.uol.com.br, mktesportivo.com · aconteceu/acontece em: 2026-10-18 · data da fonte: 2026-10-16
+  citação (jc.uol.com.br): "Grêmio e Cruzeiro se enfrentam neste domingo (18), às 16h (horário de Brasília), na Arena do Grêmio, em Porto Alegre, pela 31ª rodada"
+- O Cruzeiro joga contra o Remo no Mineirão em 23 de outubro às 20h.
+  confiança baixa (uma fonte) · sites: moonbh.com.br · aconteceu/acontece em: 2026-10-23 · data da fonte: 2026-10-02
+  citação (moonbh.com.br): "23/10 · Sexta-feira · Cruzeiro x Remo · Mineirão · 20h"
+- O Cruzeiro joga contra o Atlético em 29 de outubro às 19h30.
+  confiança média · sites: diarioceleste.com.br, moonbh.com.br · aconteceu/acontece em: 2026-10-29 · data da fonte: 2026-10-02
+  citação (moonbh.com.br): "O último compromisso de outubro será diante do Atlético, em 29 de outubro, às 19h30."
+- O Cruzeiro joga contra o São Paulo no Mineirão em 7 de outubro às 21h30.
+  confiança média · sites: moonbh.com.br, otempo.com.br · aconteceu/acontece em: 2026-10-07 · data da fonte: 2026-10-02 · ATENÇÃO: evento de 2026-10-07: JÁ PASSOU, não é o próximo
+  citação (moonbh.com.br): "Antes disso, o time volta a campo na quarta-feira, dia 7, contra o São Paulo, às 21h30."
+- O Cruzeiro joga contra o Bragantino em 12 de outubro às 21h.
+  confiança média · sites: moonbh.com.br, vavel.com · aconteceu/acontece em: 2026-10-12 · data da fonte: 2026-10-02 · ATENÇÃO: evento de 2026-10-12: JÁ PASSOU, não é o próximo
+  citação (moonbh.com.br): "O primeiro acontece na segunda-feira, 12 de outubro, às 21h."
+  (+4 afirmações menos confirmadas omitidas)
+
+DIVERGÊNCIAS ENTRE FONTES:
+- "O Cruzeiro joga contra o São Paulo no Mineirão em 7 de outubro às 21h30." (moonbh.com.br, otempo.com.br)  ×  "O Cruzeiro joga contra o Bragantino em 12 de outubro às 21h." (moonbh.com.br, vavel.com)
+- "O Cruzeiro joga contra o São Paulo no Mineirão em 7 de outubro às 21h30." (moonbh.com.br, otempo.com.br)  ×  "O Cruzeiro joga contra o Remo no Mineirão em 23 de outubro às 20h." (moonbh.com.br)
+- "O Cruzeiro joga contra o São Paulo no Mineirão em 7 de outubro às 21h30." (moonbh.com.br, otempo.com.br)  ×  "O Cruzeiro joga contra o Atlético em 29 de outubro às 19h30." (diarioceleste.com.br, moonbh.com.br)
+- "O Cruzeiro joga contra o Bragantino em 12 de outubro às 21h." (moonbh.com.br, vavel.com)  ×  "O Cruzeiro joga contra o Remo no Mineirão em 23 de outubro às 20h." (moonbh.com.br)
+- "O Cruzeiro joga contra o Bragantino em 12 de outubro às 21h." (moonbh.com.br, vavel.com)  ×  "O Cruzeiro joga contra o Atlético em 29 de outubro às 19h30." (diarioceleste.com.br, moonbh.com.br)
+- "O Cruzeiro joga contra o Bragantino em 12 de outubro às 21h." (moonbh.com.br, vavel.com)  ×  "O próximo jogo do Cruzeiro é contra o Grêmio no domingo, 18 de outubro, às 16h, na Arena do Grêmio, pela 31ª rodada do Brasileirão 2026." (jc.uol.com.br, mktesportivo.com)
+
+--- Fonte 1: Cruzeiro terá jogo numa sexta-feira e três partidas fora em outubro; veja a agenda » Moon BH ---
+Site: moonbh.com.br
+URL: https://moonbh.com.br/esportes/cruzeiro/2026/10/02/cruzeiro-jogos-outubro-2026-horarios-calendario
+Data: 2026-10-02
+
+--- Fonte 2: Análise: Cruzeiro faz tempos distintos, se recupera e ganha do Vitória de virada no Barradão ---
+Site: otempo.com.br
+URL: https://www.otempo.com.br/sports/cruzeiro/2026/9/20/analise-cruzeiro-faz-tempos-distintos-se-recupera-e-ganha-do-vitoria-de-virada-no-barradao
+Data: 2026-09-20
+
+--- Fonte 3: Resultados Cruzeiro Esporte Clube 2026: últimos jogos e placares ---
+Site: vavel.com
+URL: https://www.vavel.com/br/data/cruzeiro/resultados
+Data: 2026-09-20
+
+--- Fonte 4: Jogos do Cruzeiro: próximo jogo, tabela e resultados | Clib ---
+Site: clib.com.br
+URL: https://clib.com.br/futebol/cruzeiro
+Data: 2026-09-20
+
+--- Fonte 5: Diário Celeste - Notícias do Cruzeiro, o Maior de Minas ---
+Site: diarioceleste.com.br
+URL: https://www.diarioceleste.com.br/
+Data: 2026-09-27
+
+--- Fonte 6: Árbitro de Grêmio x Cruzeiro tem retrospecto positivo em jogos do Tricolor - Portal do Gremista ---
+Site: portaldogremista.com.br
+URL: https://portaldogremista.com.br/joao-vitor-gobi-arbitro-gremio-cruzeiro-retrospecto
+
+--- Fonte 7: Grêmio x Cruzeiro: Escalações, como chegam as equipes e transmissão - Radio Grenal ---
+Site: radiogrenal.com.br
+URL: https://www.radiogrenal.com.br/gremio-x-cruzeiro-escalacoes-como-chegam-as-equipes-e-transmissao
+Data: 2026-10-16
+
+--- Fonte 8: Grêmio x Cruzeiro: horário, onde assistir e ingressos ---
+Site: clib.com.br
+URL: https://clib.com.br/noticias/gremio-x-cruzeiro-horario-onde-assistir-e-ingressos
+Data: 2026-10-15
+
+--- Fonte 9: Grêmio x Cruzeiro no domingo na Arena do Grêmio ---
+Site: boainformacao.com.br
+URL: https://boainformacao.com.br/2026/10/gremio-x-cruzeiro-no-domingo-na-arena
+Data: 2026-10-16
+
+--- Fonte 10: Data e horário do último clássico entre Cruzeiro e Atlético de 2026 definidos; confira - Diário Celeste ---
+Site: diarioceleste.com.br
+URL: https://www.diarioceleste.com.br/noticias-do-cruzeiro/data-e-horario-ultimo-classico-cruzeiro-e-atletico-de-2026
+Data: 2026-09-27
+
+--- Fonte 11: Próximo jogo do Cruzeiro: Onde assistir ao vivo e Escalação ---
+Site: trivela.com.br
+URL: https://trivela.com.br/onde-assistir/jogo-do-cruzeiro-onde-assistir-ao-vivo
+Data: 2026-10-07
+
+--- Fonte 12: Grêmio x Cruzeiro: onde assistir ao vivo, horário e prováveis escalações pela 31ª rodada da Série A ---
+Site: jc.uol.com.br
+URL: https://jc.uol.com.br/blog-do-torcedor/onde-assistir/2026/10/16/gremio-x-cruzeiro-onde-assistir-ao-vivo-horario-e-provaveis-escalacoes-pela-31-rodada-da-serie-a.html
+Data: 2026-10-16
+
+--- Fonte 13: Cruzeiro vence LDU por 2 a 1 e completa rodada perfeita ---
+Site: boainformacao.com.br
+URL: https://boainformacao.com.br/2026/10/cruzeiro-vence-ldu-por-2-a-1-e-completa-rodada-perfeita
+Data: 2026-10-17
+
+--- Fonte 14: Estreia vitoriosa: Cruzeiro bate LDU no Equador e arranca na frente na Libertadores Feminina ---
+Site: noataque.com.br
+URL: https://noataque.com.br/futebol/libertadores-da-america/time/cruzeiro/noticia/2026/10/16/estreia-vitoriosa-cruzeiro-bate-ldu-no-equador-e-arranca-na-frente-na-libertadores-feminina
+Data: 2026-10-17
+
+--- Fonte 15: Red Bull Bragantino vence o Cruzeiro em jogo eletrizante pelo Brasileirão ---
+Site: esportenewsmundo.com.br
+URL: https://esportenewsmundo.com.br/red-bull-bragantino-x-cruzeiro-campeonato-brasileiro-2026-rodada-30
+
+--- Fonte 16: Cruzeiro x São Paulo: onde assistir o jogo pelo Brasileirão ---
+Site: lance.com.br
+URL: https://www.lance.com.br/futebol-nacional/cruzeiro-x-sao-paulo-onde-assistir-o-jogo-pelo-brasileirao.html
+
+--- Fonte 17: Grêmio x Cruzeiro: Onde assistir ao duelo da 31ª rodada do Brasileirão ---
+Site: mktesportivo.com
+URL: https://www.mktesportivo.com/2026/10/gremio-x-cruzeiro-onde-assistir-ao-duelo-da-31a-rodada-do-brasileirao
+Data: 2026-10-12

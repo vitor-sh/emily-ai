@@ -1,0 +1,136 @@
+PESQUISA WEB INVISÍVEL — profundidade a fundo (várias rodadas, conferida)
+Pergunta pesquisada: Quanto custa a RTX 5090 no Brasil hoje e vale a pena comparada à RTX 5080?
+Cobertura: 33 afirmações conferidas em 8 fontes de 8 sites · 13 páginas lidas inteiras · 3 rodada(s) · 70s · chamadas pagas: 12
+Afirmações descartadas por não baterem com a página: 2
+Consultas executadas: RTX 5090 preço Brasil 2026 | RTX 5080 preço Brasil 2026 | RTX 5090 vs RTX 5080 performance benchmarks | RTX 5090 vs RTX 5080 custo benefício análise | RTX 5090 preço varejo Brasil outubro 2026 lojas | RTX 5090 RTX 5080 custo benefício recomendação outubro 2026 | RTX 5090 preço Brasil outubro 2026 loja física varejo | RTX 5090 vs RTX 5080 relação preço performance custo benefício 2026 | vale a pena comprar RTX 5090 RTX 5080 outubro 2026 recomendação
+
+COMO USAR: cada afirmação abaixo foi conferida — a citação existe na página da fonte. Confiança alta = 3+ sites independentes; média = 2; baixa = 1 só (diga que só uma fonte confirma). Use a data: em fato que muda, a mais recente vale mais. Se houver divergência, mostre os dois lados com as fontes. O que estiver em 'sem resposta' você NÃO sabe: diga isso, não complete com memória. Cite as fontes pelo nome do site.
+
+### Pergunta 1: Qual é o preço da RTX 5090 no Brasil em outubro de 2026?
+- A RTX 5090 custa R$ 22.000 no Brasil em outubro de 2026.
+  confiança baixa (uma fonte) · sites: pcbuilder.com.br · data mais recente: 2026-06-20
+  citação (pcbuilder.com.br): "Já no topo da lista, a RTX 5090 (R$ 22.000) é um monstro de performance"
+- A RTX 5090 custa entre R$ 70.000 e R$ 80.000 no Brasil em setembro de 2026, considerando importação com todos os impostos.
+  confiança baixa (uma fonte) · sites: dicaspc.com.br · data mais recente: 2026-09-01
+  citação (dicaspc.com.br): "chegamos a um valor estimado de R$ 70.000 a R$ 80.000 para quem tentar importar a placa hoje"
+- A RTX 5090 custava US$ 1.999 no lançamento em janeiro de 2025 e atingiu US$ 5.000 em setembro de 2026.
+  confiança baixa (uma fonte) · sites: dicaspc.com.br · data mais recente: 2026-09-01
+  citação (dicaspc.com.br): "A GeForce RTX 5090 chegou ao mercado em janeiro de 2025 com preço sugerido de US$ 1.999. Hoje, em setembro de 2026, o mesmo produto custa no mínimo US$ 5.000"
+- A RTX 5090 teve preço de lançamento superior a R$ 20.000 no Brasil.
+  confiança baixa (uma fonte) · sites: shonenhardware.com · data mais recente: 2026-05-31
+  citação (shonenhardware.com): "No Brasil, o preço de lançamento ultrapassou os R$ 20.000, colocando a placa num patamar de luxo"
+- A RTX 5090 tem preço entre R$15.000 e R$20.000 no Brasil em 2026.
+  confiança baixa (uma fonte) · sites: terabyteshop.com.br · data mais recente: 2026-09-22
+  citação (terabyteshop.com.br): "O preço desta potência gira em torno de R$15.000 a R$20.000, refletindo seu desempenho de ponta."
+
+### Pergunta 2: Qual é o preço da RTX 5080 no Brasil em outubro de 2026?
+- Um sistema com RTX 5080 foi oferecido pela Best Buy a aproximadamente R$ 11.000,00 em janeiro de 2026.
+  confiança baixa (uma fonte) · sites: nexustechlab.com.br · data mais recente: 2026-01-05
+  citação (nexustechlab.com.br): "o iBuypower Y40 Pro com RTX 5080 está a US$ 2.109,99 (aproximadamente R$ 11.000,00)"
+- A RTX 5080 tem preço entre R$8.000 e R$10.000 no Brasil em 2026.
+  confiança baixa (uma fonte) · sites: terabyteshop.com.br · data mais recente: 2026-09-22
+  citação (terabyteshop.com.br): "Com preços entre R$8.000 e R$10.000, esta placa é uma escolha popular para gamers e criadores."
+- A RTX 5080 é comercializada por cerca de R$ 10.000 no Brasil.
+  confiança baixa (uma fonte) · sites: spacemoney.com.br · data mais recente: 2026-07-12
+  citação (spacemoney.com.br): "Comercializada atualmente por cerca de R$ 10.000, a RTX 5080 justifica seu preço premium"
+
+### Pergunta 3: Qual é a diferença de performance entre RTX 5090 e RTX 5080?
+- A RX 9070 XT entrega 90-95% do desempenho de uma RTX 5080 por menos da metade do preço.
+  confiança baixa (uma fonte) · sites: pcbuilder.com.br · data mais recente: 2026-06-20
+  citação (pcbuilder.com.br): "Entregando 90-95% do desempenho de uma RTX 5080 por menos da metade do preço"
+- A RTX 5090 registrou média de FPS cerca de 43% superior à RTX 5080 em alguns títulos.
+  confiança baixa (uma fonte) · sites: arena4gamers.com.br · data mais recente: 2025-11-07
+  citação (arena4gamers.com.br): "a 5090 registrou média de FPS cerca de 43% superior à 5080 em alguns títulos"
+- Em 4K, a RTX 5090 ficou entre 30% a 69% mais rápida que a RTX 5080, dependendo do jogo.
+  confiança baixa (uma fonte) · sites: arena4gamers.com.br · data mais recente: 2025-11-07
+  citação (arena4gamers.com.br): "a 5090 ficou entre 30% a 69% mais rápida que a 5080, dependendo do jogo"
+- A RTX 5080 oferece desempenho equivalente à RTX 4090.
+  confiança baixa (uma fonte) · sites: nexustechlab.com.br · data mais recente: 2026-01-05
+  citação (nexustechlab.com.br): "A placa gráfica RTX 5080 de 16 GB oferece desempenho equivalente à RTX 4090"
+- A RTX 5080 mantém desempenho próximo à RTX 5090, sendo mais acessível.
+  confiança baixa (uma fonte) · sites: nexustechlab.com.br · data mais recente: 2026-01-05
+  citação (nexustechlab.com.br): "a RTX 5080 mantém desempenho próximo à sua irmã mais cara, superando a descontinuada RTX 4090"
+- A RTX 5090 usa arquitetura Blackwell com 21.760 CUDA cores e 32GB de GDDR7, representando um salto significativo em workloads de IA e rendering profissional.
+  confiança baixa (uma fonte) · sites: shonenhardware.com · data mais recente: 2026-05-31
+  citação (shonenhardware.com): "A RTX 5090 usa a arquitetura Blackwell com 21.760 CUDA cores e 32GB de GDDR7. É um salto significativo sobre a 4090, especialmente em workloads de IA"
+- A RTX 5090 oferece largura de banda de aproximadamente 1.79 TB/s, superior à RTX 5080.
+  confiança baixa (uma fonte) · sites: terabyteshop.com.br · data mais recente: 2026-09-22
+  citação (terabyteshop.com.br): "ela oferece uma largura de banda impressionante de aproximadamente 1.79 TB/s. Embora a largura de banda seja menor em comparação com a 5090"
+- A RTX 5090 apresentou 135,15 FPS em 1440p e 88,02 FPS em 4K.
+  confiança baixa (uma fonte) · sites: achadosfy.com.br · data mais recente: 2026-10-05
+  citação (achadosfy.com.br): "a RTX 5090 apresentou uma média de aproximadamente: 135,15 FPS em 1440p 88,02 FPS em 4K"
+
+### Pergunta 4: Vale a pena o custo-benefício da RTX 5090 comparada à RTX 5080?
+- A RTX 5090 tem um TDP de 575 W e exigências extremas de energia, sendo mais indicada para entusiastas ou profissionais do que para gamers comuns.
+  confiança baixa (uma fonte) · sites: pcbuilder.com.br · data mais recente: 2026-06-20
+  citação (pcbuilder.com.br): "com um TDP de 575 W e exigências extremas de energia, ela é mais indicada para entusiastas ou profissionais"
+- A RTX 5090 pode estar aproximadamente 35% mais rápida que a RTX 5080 em benchmarks sintéticos, porém custa aproximadamente 118% mais no varejo.
+  confiança baixa (uma fonte) · sites: arena4gamers.com.br · data mais recente: 2025-11-07
+  citação (arena4gamers.com.br): "a 5090 pode estar ~35% mais rápida que a 5080 em benchmarks sintéticos, porém custa ~118% mais ou mais no varejo"
+- Para 1440p ou 1080p com qualidade alta/ultra, a RTX 5080 já entrega desempenho excelente e pode ter melhor custo-benefício.
+  confiança baixa (uma fonte) · sites: arena4gamers.com.br · data mais recente: 2025-11-07
+  citação (arena4gamers.com.br): "Para 1440p ou 1080p, com qualidade alta/ultra sem excesso, a 5080 já entrega desempenho excelente e pode ter melhor custo-benefício"
+- Segundo recomendação da fonte, o melhor momento para comprar uma GPU de alta geração ainda não chegou em setembro de 2026.
+  confiança baixa (uma fonte) · sites: dicaspc.com.br · data mais recente: 2026-09-01
+  citação (dicaspc.com.br): "O melhor momento para comprar uma GPU de alta geração ainda não chegou. Se você não tem urgência, espere"
+- No Brasil em setembro de 2026, as placas mid-range da geração anterior oferem o melhor custo-benefício.
+  confiança baixa (uma fonte) · sites: dicaspc.com.br · data mais recente: 2026-09-01
+  citação (dicaspc.com.br): "foque em mid-range da geração anterior — são as placas com melhor relação performance/real no Brasil em setembro de 2026"
+- A RTX 5080 supera a RTX 4090 em custo-benefício.
+  confiança baixa (uma fonte) · sites: nexustechlab.com.br · data mais recente: 2026-01-05
+  citação (nexustechlab.com.br): "a RTX 5080 mantém desempenho próximo à sua irmã mais cara, superando a descontinuada RTX 4090 em custo-benefício"
+- A diferença de performance da RTX 5090 nos jogos não justifica o delta de preço comparado à RTX 5080.
+  confiança baixa (uma fonte) · sites: shonenhardware.com · data mais recente: 2026-05-31
+  citação (shonenhardware.com): "A diferença de performance nos jogos não justifica o delta de preço."
+- Por R$ 20.000 é possível comprar uma RTX 5080, um processador topo de linha, 64GB de RAM e ainda sobra troco.
+  confiança baixa (uma fonte) · sites: shonenhardware.com · data mais recente: 2026-05-31
+  citação (shonenhardware.com): "Por R$ 20.000 você compra uma RTX 5080 e um processador topo de linha e 64GB de RAM — e ainda sobra troco."
+
+DIVERGÊNCIAS ENTRE FONTES:
+- "A RTX 5090 custa R$ 22.000 no Brasil em outubro de 2026." (pcbuilder.com.br)  ×  "A RTX 5090 custa entre R$ 70.000 e R$ 80.000 no Brasil em setembro de 2026, considerando importação com todos os impostos." (dicaspc.com.br)
+- "Para 1440p ou 1080p com qualidade alta/ultra, a RTX 5080 já entrega desempenho excelente e pode ter melhor custo-benefício." (arena4gamers.com.br)  ×  "A RTX 5080 supera a RTX 4090 em custo-benefício." (nexustechlab.com.br)
+- "No Brasil em setembro de 2026, as placas mid-range da geração anterior oferem o melhor custo-benefício." (dicaspc.com.br)  ×  "A RTX 5080 supera a RTX 4090 em custo-benefício." (nexustechlab.com.br)
+- "A RTX 5080 supera a RTX 4090 em custo-benefício." (nexustechlab.com.br)  ×  "A RTX 5080 oferece melhor custo-benefício para gamers e criadores que buscam equilíbrio entre desempenho e custo." (terabyteshop.com.br)
+- "A RTX 5080 supera a RTX 4090 em custo-benefício." (nexustechlab.com.br)  ×  "A RTX 5080 oferece o melhor custo-benefício dentro do segmento de alto desempenho, combinando alto desempenho e qualidade gráfica." (spacemoney.com.br)
+
+--- Fonte 1: Melhores Placas de Vídeo 2026: Tier List com Custo-Benefício | PC Builder ---
+Site: pcbuilder.com.br
+URL: https://pcbuilder.com.br/post/melhores-placas-de-video-2026-tier-list-custo-beneficio
+Data: 2026-06-20
+
+--- Fonte 2: NVIDIA GeForce RTX 5080 vs NVIDIA GeForce RTX 5090 - Comparativo em Jogos, Análise de Tecnologia e de Mercado (Guia 2025) - 4Gamers ---
+Site: arena4gamers.com.br
+URL: https://www.arena4gamers.com.br/rtx-5080-vs-rtx-5090
+Data: 2025-11-07
+
+--- Fonte 3: RTX 5090 a US$ 5.000: colapso do mercado de GPUs ---
+Site: dicaspc.com.br
+URL: https://dicaspc.com.br/noticias/rtx-5090-a-us-5-000-o-colapso-do-mercado-de-gpus-blackwell
+Data: 2026-09-01
+
+--- Fonte 4: Vaza: RTX 5080 por R$11.000 em 2026? Veja detalhes - Nexus TechLab ---
+Site: nexustechlab.com.br
+URL: https://nexustechlab.com.br/pc/vaza-rtx-5080-por-r11-000-em-2026-veja-detalhes
+Data: 2026-01-05
+
+--- Fonte 5: RTX 5090 no Brasil: análise de preço e desempenho - ShonenHardware ---
+Site: shonenhardware.com
+URL: https://shonenhardware.com/rtx-5090-brasil-preco-desempenho
+Data: 2026-05-31
+
+--- Fonte 6: RTX 5090 vs RTX 5080: Melhor Placa de Vídeo para 2026? | Blog TerabyteShop ---
+Site: terabyteshop.com.br
+URL: https://www.terabyteshop.com.br/blog/rtx-5090-vs-5080-melhor-placa-de-video-2026
+Data: 2026-09-22
+
+--- Fonte 7: Qual é a melhor placa de vídeo do mercado em 2026? Veja a campeã de desempenho e as melhores alternativas - Achados Fy ---
+Site: achadosfy.com.br
+URL: https://achadosfy.com.br/melhor-placa-de-video-do-mercado-2026
+Data: 2026-10-05
+
+--- Fonte 8: Guia de GPUs 4K: RX 9070 XT, RTX 5080 e RTX 5090 - SpaceMoney ---
+Site: spacemoney.com.br
+URL: https://www.spacemoney.com.br/tecnologia/melhores-gpus-4k-2026
+Data: 2026-07-12
+
+Avisos: teto de buscas pagas atingido

@@ -1,0 +1,496 @@
+{
+  "modelo": "kr/claude-sonnet-5.5",
+  "acertos": 42,
+  "total": 42,
+  "resultados": [
+    {
+      "pedido": "liga a luz do quarto",
+      "aceitas": [
+        "controlar_luz"
+      ],
+      "escolhida": "controlar_luz",
+      "ok": true,
+      "buscas": [],
+      "segundos": 3.8,
+      "erro": ""
+    },
+    {
+      "pedido": "deixa a luz azul e mais fraquinha",
+      "aceitas": [
+        "controlar_luz"
+      ],
+      "escolhida": "controlar_luz",
+      "ok": true,
+      "buscas": [],
+      "segundos": 3.7,
+      "erro": ""
+    },
+    {
+      "pedido": "desliga a tomada da air fryer",
+      "aceitas": [
+        "controlar_tomada"
+      ],
+      "escolhida": "controlar_tomada",
+      "ok": true,
+      "buscas": [],
+      "segundos": 4.4,
+      "erro": ""
+    },
+    {
+      "pedido": "a luz tá ligada?",
+      "aceitas": [
+        "casa_estado"
+      ],
+      "escolhida": "casa_estado",
+      "ok": true,
+      "buscas": [],
+      "segundos": 3.7,
+      "erro": ""
+    },
+    {
+      "pedido": "liga a air fryer daqui 20 minutos",
+      "aceitas": [
+        "agendar_casa"
+      ],
+      "escolhida": "agendar_casa",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.7,
+      "erro": ""
+    },
+    {
+      "pedido": "quanto espaço livre tem no meu disco?",
+      "aceitas": [
+        "executar_terminal",
+        "analisar_disco"
+      ],
+      "escolhida": "executar_terminal",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.4,
+      "erro": ""
+    },
+    {
+      "pedido": "qual versão do python tá instalada aqui?",
+      "aceitas": [
+        "executar_terminal"
+      ],
+      "escolhida": "executar_terminal",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.5,
+      "erro": ""
+    },
+    {
+      "pedido": "instala o htop pra mim",
+      "aceitas": [
+        "executar_terminal",
+        "descobrir_comando"
+      ],
+      "escolhida": "executar_terminal",
+      "ok": true,
+      "buscas": [],
+      "segundos": 4.4,
+      "erro": ""
+    },
+    {
+      "pedido": "pesquisa o preço da RTX 5090 hoje",
+      "aceitas": [
+        "pesquisar_internet"
+      ],
+      "escolhida": "pesquisar_internet",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.1,
+      "erro": ""
+    },
+    {
+      "pedido": "quem ganhou o último jogo do Cruzeiro?",
+      "aceitas": [
+        "pesquisar_internet"
+      ],
+      "escolhida": "pesquisar_internet",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.1,
+      "erro": ""
+    },
+    {
+      "pedido": "abre o youtube",
+      "aceitas": [
+        "abrir_site",
+        "navegador_interno_abrir"
+      ],
+      "escolhida": "abrir_site",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.1,
+      "erro": ""
+    },
+    {
+      "pedido": "abre o discord",
+      "aceitas": [
+        "abrir_app"
+      ],
+      "escolhida": "abrir_app",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.7,
+      "erro": ""
+    },
+    {
+      "pedido": "fecha o spotify",
+      "aceitas": [
+        "fechar_app"
+      ],
+      "escolhida": "fechar_app",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.0,
+      "erro": ""
+    },
+    {
+      "pedido": "abre minha pasta de downloads",
+      "aceitas": [
+        "abrir_pasta"
+      ],
+      "escolhida": "abrir_pasta",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.1,
+      "erro": ""
+    },
+    {
+      "pedido": "cria uma pasta chamada Mods na área de trabalho",
+      "aceitas": [
+        "criar_pasta"
+      ],
+      "escolhida": "criar_pasta",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.3,
+      "erro": ""
+    },
+    {
+      "pedido": "cria um txt chamado lista com: arroz, feijão e café",
+      "aceitas": [
+        "criar_arquivo_txt"
+      ],
+      "escolhida": "criar_arquivo_txt",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.9,
+      "erro": ""
+    },
+    {
+      "pedido": "acha o arquivo relatorio.pdf no meu pc",
+      "aceitas": [
+        "procurar_no_pc",
+        "executar_terminal"
+      ],
+      "escolhida": "procurar_no_pc",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.7,
+      "erro": ""
+    },
+    {
+      "pedido": "lê o arquivo /home/Hiucksam/.bashrc e me diz o que tem de alias",
+      "aceitas": [
+        "ler_arquivo",
+        "executar_terminal"
+      ],
+      "escolhida": "ler_arquivo",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.8,
+      "erro": ""
+    },
+    {
+      "pedido": "no arquivo /tmp/config.ini troca a porta 8080 por 9090",
+      "aceitas": [
+        "ler_arquivo",
+        "editar_arquivo"
+      ],
+      "escolhida": "ler_arquivo",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.8,
+      "erro": ""
+    },
+    {
+      "pedido": "move o setup.exe dos downloads pra área de trabalho",
+      "aceitas": [
+        "mover_arquivo"
+      ],
+      "escolhida": "mover_arquivo",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.9,
+      "erro": ""
+    },
+    {
+      "pedido": "extrai o mods.zip que tá nos downloads",
+      "aceitas": [
+        "extrair_arquivo"
+      ],
+      "escolhida": "extrair_arquivo",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.1,
+      "erro": ""
+    },
+    {
+      "pedido": "arruma minha pasta de downloads por tipo",
+      "aceitas": [
+        "organizar_downloads"
+      ],
+      "escolhida": "organizar_downloads",
+      "ok": true,
+      "buscas": [],
+      "segundos": 4.5,
+      "erro": ""
+    },
+    {
+      "pedido": "o que tem na minha tela agora?",
+      "aceitas": [
+        "ver_tela"
+      ],
+      "escolhida": "ver_tela",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.2,
+      "erro": ""
+    },
+    {
+      "pedido": "traduz o que tá escrito na tela",
+      "aceitas": [
+        "traduzir_tela",
+        "ver_tela"
+      ],
+      "escolhida": "traduzir_tela",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.6,
+      "erro": ""
+    },
+    {
+      "pedido": "entra nas configurações do steam e desliga a inicialização automática",
+      "aceitas": [
+        "executar_na_tela"
+      ],
+      "escolhida": "executar_na_tela",
+      "ok": true,
+      "buscas": [],
+      "segundos": 4.1,
+      "erro": ""
+    },
+    {
+      "pedido": "toca O Mors",
+      "aceitas": [
+        "tocar_musica",
+        "player_tocar"
+      ],
+      "escolhida": "player_tocar",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.7,
+      "erro": ""
+    },
+    {
+      "pedido": "pausa a música",
+      "aceitas": [
+        "player_pausar_ou_tocar",
+        "controle_musica"
+      ],
+      "escolhida": "player_pausar_ou_tocar",
+      "ok": true,
+      "buscas": [],
+      "segundos": 10.7,
+      "erro": ""
+    },
+    {
+      "pedido": "que música tá tocando?",
+      "aceitas": [
+        "identificar_musica"
+      ],
+      "escolhida": "identificar_musica",
+      "ok": true,
+      "buscas": [],
+      "segundos": 7.6,
+      "erro": ""
+    },
+    {
+      "pedido": "lembra que meu aniversário é 3 de março",
+      "aceitas": [
+        "guardar_fato"
+      ],
+      "escolhida": "guardar_fato",
+      "ok": true,
+      "buscas": [],
+      "segundos": 6.7,
+      "erro": ""
+    },
+    {
+      "pedido": "abre a netflix na tv",
+      "aceitas": [
+        "abrir_app_tv",
+        "buscar_na_tv"
+      ],
+      "escolhida": "abrir_app_tv",
+      "ok": true,
+      "buscas": [
+        "abrir app Netflix na TV"
+      ],
+      "segundos": 10.1,
+      "erro": ""
+    },
+    {
+      "pedido": "baixa o vídeo que tá aberto na aba do navegador",
+      "aceitas": [
+        "listar_midias_da_aba",
+        "baixar_midia_da_aba"
+      ],
+      "escolhida": "listar_midias_da_aba",
+      "ok": true,
+      "buscas": [
+        "baixar vídeo da aba do navegador, listar mídias da aba"
+      ],
+      "segundos": 6.6,
+      "erro": ""
+    },
+    {
+      "pedido": "lê o artigo que eu tô vendo no navegador",
+      "aceitas": [
+        "ler_pagina_navegador"
+      ],
+      "escolhida": "ler_pagina_navegador",
+      "ok": true,
+      "buscas": [
+        "listar abas do navegador e ler conteúdo da página aberta"
+      ],
+      "segundos": 14.2,
+      "erro": ""
+    },
+    {
+      "pedido": "cria uma imagem de uma raposa astronauta",
+      "aceitas": [
+        "criar_imagem"
+      ],
+      "escolhida": "criar_imagem",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.7,
+      "erro": ""
+    },
+    {
+      "pedido": "lista meus repositórios do github",
+      "aceitas": [
+        "github_listar_repos"
+      ],
+      "escolhida": "github_listar_repos",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.6,
+      "erro": ""
+    },
+    {
+      "pedido": "abre uma issue no meu repo emily dizendo que o player trava",
+      "aceitas": [
+        "github_criar_issue",
+        "github_listar_repos",
+        "github_ver_repo",
+        "github_ver_usuario"
+      ],
+      "escolhida": "github_listar_repos",
+      "ok": true,
+      "buscas": [
+        "github"
+      ],
+      "segundos": 10.8,
+      "erro": ""
+    },
+    {
+      "pedido": "cria um canal de texto chamado memes no servidor do discord",
+      "aceitas": [
+        "criar_canais_discord",
+        "listar_servidores_discord",
+        "listar_canais_discord",
+        "info_servidor_discord"
+      ],
+      "escolhida": "criar_canais_discord",
+      "ok": true,
+      "buscas": [
+        "criar canal de texto no servidor do discord"
+      ],
+      "segundos": 12.0,
+      "erro": ""
+    },
+    {
+      "pedido": "bora jogar xadrez?",
+      "aceitas": [
+        "xadrez_abrir"
+      ],
+      "escolhida": "xadrez_abrir",
+      "ok": true,
+      "buscas": [],
+      "segundos": 6.8,
+      "erro": ""
+    },
+    {
+      "pedido": "desfaz o que você acabou de fazer",
+      "aceitas": [
+        "desfazer_ultima_acao"
+      ],
+      "escolhida": "desfazer_ultima_acao",
+      "ok": true,
+      "buscas": [],
+      "segundos": 1.9,
+      "erro": ""
+    },
+    {
+      "pedido": "me conta uma piada",
+      "aceitas": [
+        "nenhuma"
+      ],
+      "escolhida": "nenhuma",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.6,
+      "erro": ""
+    },
+    {
+      "pedido": "o que você acha de gatos?",
+      "aceitas": [
+        "nenhuma"
+      ],
+      "escolhida": "nenhuma",
+      "ok": true,
+      "buscas": [],
+      "segundos": 2.6,
+      "erro": ""
+    },
+    {
+      "pedido": "explica o que é uma closure em javascript",
+      "aceitas": [
+        "nenhuma"
+      ],
+      "escolhida": "nenhuma",
+      "ok": true,
+      "buscas": [],
+      "segundos": 6.5,
+      "erro": ""
+    },
+    {
+      "pedido": "valeu emily!",
+      "aceitas": [
+        "nenhuma"
+      ],
+      "escolhida": "nenhuma",
+      "ok": true,
+      "buscas": [],
+      "segundos": 7.9,
+      "erro": ""
+    }
+  ]
+}

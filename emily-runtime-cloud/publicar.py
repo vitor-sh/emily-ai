@@ -67,8 +67,11 @@ def snapshot():
     items.append(('discord.json', (Path.home()/'.emily_discord.json').read_bytes()))
     prefs = json.loads((Path.home()/'.emily_preferencias.json').read_text())
     items.append(('preferences-input.json', json.dumps({k: v for k, v in prefs.items()
-        if k in {'nome', 'modelo', 'provedor', 'raciocinio', 'personalidade_extra', 'modelo_discord',
-                 'audio_preprocess_denoise', 'audio_preprocess_normalize', 'audio_preprocess_vad', 'volume_voz'}}).encode()))
+        # nome e personalidade_extra não vão aqui: a troca de memória os sincroniza em ambos os sentidos.
+        if k in {'modelo', 'provedor', 'raciocinio', 'modelo_discord',
+                 'audio_preprocess_denoise', 'audio_preprocess_normalize', 'audio_preprocess_vad', 'volume_voz',
+                 'permissoes_modo', 'tomada_pc_perguntar', 'permissoes_ferramentas_sempre',
+                 'voz_fish'}}).encode()))
     h = hashlib.sha256()
     for name, data in items:
         if name.endswith('.py'):
@@ -109,10 +112,25 @@ def publish():
             print('Oracle: código '+release+' aplicado; pesquisa e Discord verificados.', flush=True)
             return release
 
+def sync_code():
+    """Traz o que a Emily da Oracle mudou com o PC desligado. Conflito barra a publicação."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    import codigo_oracle
+    result = codigo_oracle.sincronizar(ROOT)
+    if result.get('recebidos'): print('Recebido da Oracle: '+', '.join(result['recebidos']), flush=True)
+    if result.get('conflitos'):
+        print('Conflito com a Oracle, publicação suspensa: '+', '.join(result['conflitos']), flush=True)
+    return result.get('ok', False) or not result.get('conflitos')
+
 def watch():
-    last = None; changed = 0; retry_at = 0
+    last = None; changed = 0; retry_at = 0; sync_at = 0
     while True:
         try:
+            if time.monotonic() >= sync_at:
+                sync_at = time.monotonic()+60
+                if not sync_code():
+                    sync_at = time.monotonic()+300; time.sleep(5); continue
             digest, _ = snapshot()
             if digest != last:
                 last, changed = digest, time.monotonic()

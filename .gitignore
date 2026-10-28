@@ -264,3 +264,7 @@ android-editor-draft.json
 !assets/desktop_pet_v2/**/*.png
 !installer/emily-welcome.png
 !installer/emily-app-icon.png
+
+# Contadores locais de uso (pesquisa.py, permissoes.py)
+uso_brave.json
+regras_terminal.json

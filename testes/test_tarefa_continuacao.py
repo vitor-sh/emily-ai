@@ -60,7 +60,10 @@ def test_muitas_correcoes_com_progresso_nao_encerram_tarefa(agent):
 def test_repetir_resposta_sem_avanco_interrompe_com_estado_pendente(agent):
     run,m,t,requests=agent
     result=run([0]+['Vou continuar.']*4,[{'continuar':True}]*4)
-    assert 'continua pendente' in result
+    # A pendência fica guardada, mas nenhum aviso do sistema é colado no fim
+    # da fala: no chat ele parecia erro e cobria o final da resposta.
+    assert 'interrompida' not in result and 'continua pendente' not in result
+    assert result.strip().endswith('Vou continuar.')
     assert t.restore(':conversa-teste',m.historico) is not None
     assert len(requests)==5
     # Um turno novo recebe a evidência de ferramentas mesmo antes de usar outra.

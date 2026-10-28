@@ -15,6 +15,29 @@ from dotenv import dotenv_values
 
 ROOT = Path('/home/ubuntu/emily-runtime-cloud')
 CONFIG = Path('/home/ubuntu/.config/emily-runtime-cloud')
+KEEP_RELEASES = 10
+
+def prune(current, previous=None):
+    """Mantém as releases mais novas (mais a anterior, para rollback) e apaga venvs órfãos."""
+    releases = ROOT/'releases'
+    keep = {current}
+    if previous is not None: keep.add(Path(previous).name)
+    folders = sorted((p for p in releases.iterdir()
+                      if p.is_dir() and not p.is_symlink() and re.fullmatch('[0-9a-f]{20}', p.name)),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    keep.update(p.name for p in folders[:KEEP_RELEASES])
+    for path in folders:
+        if path.name not in keep: shutil.rmtree(path, ignore_errors=True)
+    used = {(p/'.runtime-venv').read_text().strip() for p in releases.iterdir() if (p/'.runtime-venv').is_file()}
+    venvs = ROOT/'venvs'
+    if venvs.is_dir():
+        for venv in venvs.iterdir():
+            if venv.is_dir() and not venv.is_symlink() and str(venv) not in used:
+                shutil.rmtree(venv, ignore_errors=True)
+    # Pacotes de deploys que falharam ficam para trás; some com eles depois de um dia.
+    cutoff = time.time() - 86400
+    for archive in ROOT.glob('incoming-*.tar.gz'):
+        if archive.stat().st_mtime < cutoff: archive.unlink(missing_ok=True)
 
 def activate(release):
     if not re.fullmatch('[0-9a-f]{20}', release): raise ValueError('Release inválida')
@@ -74,6 +97,9 @@ def activate(release):
         else: raise RuntimeError('Discord não conectou após atualizar')
         (ROOT/f'incoming-{release}.tar.gz').unlink(missing_ok=True)
         print('Release aplicada e bot conectado.')
+        # Limpeza não pode desfazer um deploy que já deu certo.
+        try: prune(release, previous)
+        except Exception as error: print(f'Limpeza de releases antigas falhou: {error}')
     except Exception:
         if previous:
             switch(previous)

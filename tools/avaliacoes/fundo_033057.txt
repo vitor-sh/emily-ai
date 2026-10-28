@@ -1,0 +1,69 @@
+PESQUISA WEB INVISÍVEL — profundidade a fundo (várias rodadas, conferida)
+Pergunta pesquisada: o Genshin Impact 'Where Mercy Endures' e quando saiu?
+Cobertura: 8 afirmações conferidas em 7 fontes de 7 sites · 12 páginas lidas inteiras · 2 rodada(s) · 43s · chamadas pagas: 7
+Afirmações descartadas por não baterem com a página: 9
+Consultas executadas: Genshin Impact 'Where Mercy Endures' | Genshin Impact Where Mercy Endures release date | Genshin Impact Where Mercy Endures version | Genshin Impact 'Where Mercy Endures' release date 2024 | Genshin Impact version 7.0 release date Snezhnaya
+
+COMO USAR: cada afirmação abaixo foi conferida — a citação existe na página da fonte. Confiança alta = 3+ sites independentes; média = 2; baixa = 1 só (diga que só uma fonte confirma). Use a data: em fato que muda, a mais recente vale mais. Se houver divergência, mostre os dois lados com as fontes. O que estiver em 'sem resposta' você NÃO sabe: diga isso, não complete com memória. Cite as fontes pelo nome do site.
+
+### Pergunta 1: O que é 'Where Mercy Endures' no Genshin Impact?
+- 'Where Mercy Endures' é uma trilha sonora original e vocal do Genshin Impact.
+  confiança alta · sites: genshin-impact.fandom.com, sittingonclouds.net, vgmdb.net
+  citação (vgmdb.net): "Commercial (4 Digital) published by miHoYo on Sep 14, 2026 containing original soundtrack, vocal from Genshin Impact"
+- Where Mercy Endures é o álbum da trilha sonora original focado em Snezhnaya para Genshin Impact, contendo 102 composições originais criadas pela HOYO-MiX.
+  confiança média · sites: animonlifeofficial.com, genshin-impact.fandom.com
+  citação (animonlifeofficial.com): "Where Mercy Endures is the Snezhnaya-focused original soundtrack album for Genshin Impact. The album brings together 102 original compositions the HOYO-MiX team created for the region."
+- O álbum está dividido em quatro discos: Swept in Frost, The Endless Road, Untroubled Bliss e Shifting Shadows, Wavering Minds.
+  confiança baixa (uma fonte) · sites: animonlifeofficial.com
+  citação (animonlifeofficial.com): "The album contains four separate discs named "Swept in Frost," "The Endless Road," "Untroubled Bliss," and "Shifting Shadows, Wavering Minds.""
+- O álbum pode ser acessado através do Spotify, Apple Music e quatro vídeos no YouTube.
+  confiança baixa (uma fonte) · sites: animonlifeofficial.com
+  citação (animonlifeofficial.com): "Players and soundtrack listeners can access the album through Spotify and Apple Music. The official release also provides four YouTube videos covering the album's four discs."
+- 'Where Mercy Endures' é um álbum OST (trilha sonora) que contém faixas da versão 7.0 do Genshin Impact.
+  confiança baixa (uma fonte) · sites: reddit.com · ATENÇÃO: só rede social/fórum
+  citação (reddit.com): "Seems to contain all tracks featured in version 7.0, AFAIK"
+
+### Pergunta 2: Quando foi lançado 'Where Mercy Endures' no Genshin Impact?
+- A versão 7.0 foi lançada em 12 de agosto de 2026.
+  confiança baixa (uma fonte) · sites: mmos.com
+  citação (mmos.com): "Genshin Impact version 7.0, titled Everwinter Without Mercy, launches August 12, 2026 at 11:00 AM UTC+8"
+
+### Pergunta 3: Em qual versão do jogo saiu esse conteúdo?
+- 'Where Mercy Endures' contém conteúdo da versão 7.0 do Genshin Impact.
+  confiança média · sites: mmos.com, reddit.com
+  citação (reddit.com): "Seems to contain all tracks featured in version 7.0, AFAIK"
+- Where Mercy Endures saiu na versão 4.10 do Genshin Impact.
+  confiança baixa (uma fonte) · sites: sonixgvn.net
+  citação (sonixgvn.net): "4.10 Composer: Caroline Luo (HOYO-MiX)"
+
+DIVERGÊNCIAS ENTRE FONTES:
+- "Where Mercy Endures é o álbum da trilha sonora original focado em Snezhnaya para Genshin Impact, contendo 102 composições originais criadas pela HOYO-MiX." (animonlifeofficial.com, genshin-impact.fandom.com)  ×  "'Where Mercy Endures' é um álbum OST (trilha sonora) que contém faixas da versão 7.0 do Genshin Impact." (reddit.com)
+- "Where Mercy Endures saiu na versão 4.10 do Genshin Impact." (sonixgvn.net)  ×  "'Where Mercy Endures' contém conteúdo da versão 7.0 do Genshin Impact." (mmos.com, reddit.com)
+
+--- Fonte 1: Genshin Impact Where Mercy Endures OST: 102 Snezhnaya Tracks Released — Animon Official ---
+Site: animonlifeofficial.com
+URL: https://www.animonlifeofficial.com/genshin-impact-info/z3t10g6jjf9sn6ilk3lfww1ppoepbd
+
+--- Fonte 2: Soundtrack ---
+Site: genshin-impact.fandom.com
+URL: https://genshin-impact.fandom.com/wiki/Soundtrack
+
+--- Fonte 3: Genshin Impact - Where Mercy Endures - VGMdb ---
+Site: vgmdb.net
+URL: https://vgmdb.net/album/163741
+
+--- Fonte 4: Genshin Impact - Where Mercy Endures ---
+Site: sittingonclouds.net
+URL: https://www.sittingonclouds.net/album/7679
+
+--- Fonte 5: Genshin Impact - Where Mercy Endures ---
+Site: sonixgvn.net
+URL: https://sonixgvn.net/genshin-impact-where-mercy-endures
+
+--- Fonte 6: r/Genshin_Impact_Leaks on Reddit: New OST Album - Where Mercy Endures (Snezhnaya Album) ---
+Site: reddit.com
+URL: https://www.reddit.com/r/Genshin_Impact_Leaks/comments/1wg1m2k/new_ost_album_where_mercy_endures_snezhnaya_album
+
+--- Fonte 7: Genshin Impact 7.0: Snezhnaya Release Date & Features ---
+Site: mmos.com
+URL: https://mmos.com/news/genshin-impact-7-0-snezhnaya-release-date
