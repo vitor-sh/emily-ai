@@ -202,7 +202,8 @@ def preparar_fonte(fonte):
         nomes = filter(None, _git(ESPELHO, 'ls-files', '-z').stdout.decode().split('\0'))
         for nome in nomes:
             dest = _caminho(fonte, nome)
-            _gravar(dest, (ESPELHO/nome).read_bytes(), _executavel('HEAD', nome))
+            # Lê do git, não da pasta: o Git do Windows pode ter trocado o fim de linha no checkout.
+            _gravar(dest, _blob('HEAD', nome), _executavel('HEAD', nome))
     return True
 
 if __name__ == '__main__':
