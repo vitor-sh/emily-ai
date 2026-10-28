@@ -20,9 +20,14 @@ ESPELHO = Path(os.getenv('EMILY_CODIGO_ESPELHO', str(Path.home()/'.local/share/e
 REMOTO = os.getenv('EMILY_CODIGO_REMOTO', 'ubuntu@163.176.97.174:emily-src/repo.git')
 ESTADO = Path(os.getenv('EMILY_CODIGO_ESTADO', str(Path.home()/'.local/share/emily/codigo-oracle-sincronia.json')))
 BASE_REF = 'refs/sincronia/base'
+# A sincronia leva também o instalador e os arquivos protegidos, pra Oracle ter
+# o código completo. A edição pelo chat continua barrada por programacao.safe.
+EXTRA_PASTAS = ('installer',)
+EXTRA_EXT = {'.iss', '.ico', '.png', '.bmp', '.txt', '.md'}
 # Sem IPQoS=none a conexão com a Oracle dá timeout nesta rede.
-SSH = ('ssh -F /dev/null -4 -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=15 '
-       '-o ServerAliveInterval=10 -i ' + str(Path.home()/'.ssh/emily-oracle-ed25519'))
+SSH = ('ssh -F /dev/null -4 -o IPQoS=none -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 '
+       # as_posix: no Windows o git passa isso por um shell que come a barra invertida.
+       '-o ServerAliveInterval=10 -i "' + (Path.home()/'.ssh/emily-oracle-ed25519').as_posix() + '"')
 AUTOR = ['-c', 'user.name=Emily', '-c', 'user.email=emily@oracle.local']
 
 def _git(pasta, *args, check=True):
@@ -34,6 +39,42 @@ def _git(pasta, *args, check=True):
     return r
 
 def _texto(pasta, *args): return _git(pasta, *args).stdout.decode().strip()
+
+def _extra_valido(nome):
+    import programacao
+    if not isinstance(nome, str) or not nome or '\\' in nome or len(nome) > 500: return False
+    rel = Path(nome)
+    if rel.is_absolute() or any(p.startswith('.') or p in ('..',) for p in rel.parts): return False
+    if len(rel.parts) == 1: return rel.name in programacao.PROTECTED
+    return rel.parts[0] in EXTRA_PASTAS and rel.suffix.lower() in EXTRA_EXT
+
+def _caminho(root, nome):
+    """Destino de um arquivo sincronizado: o filtro normal ou os extras."""
+    import programacao
+    try: return programacao.safe(root, nome)
+    except ValueError:
+        if not _extra_valido(nome): raise
+    root = Path(root).resolve()
+    dest = root/nome
+    if not dest.resolve().is_relative_to(root) or any(p.is_symlink() for p in [dest, *dest.parents] if p != root.parent):
+        raise ValueError('Links externos não podem ser sincronizados.')
+    return dest
+
+def _lista(root):
+    """Arquivos que a sincronia leva: os editáveis, o instalador e os protegidos."""
+    import programacao
+    root = Path(root)
+    nomes = list(programacao.files(root))
+    for nome in sorted(programacao.PROTECTED):
+        if (root/nome).is_file() and not (root/nome).is_symlink(): nomes.append(nome)
+    for pasta in EXTRA_PASTAS:
+        base = root/pasta
+        if not base.is_dir() or base.is_symlink(): continue
+        for p in sorted(base.rglob('*')):
+            nome = p.relative_to(root).as_posix()
+            if p.is_file() and not p.is_symlink() and _extra_valido(nome) and p.stat().st_size <= 8*1024*1024:
+                nomes.append(nome)
+    return list(dict.fromkeys(nomes))
 
 @contextmanager
 def _trava(pasta):
@@ -51,7 +92,7 @@ def registrar(mensagem):
     import programacao
     with _trava(PASTA):
         _git(PASTA, 'add', '-u')
-        novos = programacao.files(PASTA)
+        novos = _lista(PASTA)
         for i in range(0, len(novos), 200): _git(PASTA, 'add', '--', *novos[i:i+200])
         if _git(PASTA, 'diff', '--cached', '--quiet', check=False).returncode:
             _git(PASTA, *AUTOR, 'commit', '-q', '-m', mensagem)
@@ -90,6 +131,9 @@ def sincronizar(root):
     """Junta o que mudou na Oracle com a pasta do projeto e envia o estado do PC."""
     import programacao
     root = Path(root).resolve()
+    if not (root/'main.py').is_file():
+        # Pasta vazia ou errada apagaria tudo na Oracle no envio.
+        return dict(ok=False, recebidos=[], mensagem='Pasta do projeto sem main.py; nada sincronizado.')
     if not (ESPELHO/'.git').is_dir():
         ESPELHO.parent.mkdir(parents=True, exist_ok=True)
         _git(ESPELHO.parent, 'clone', '-q', REMOTO, str(ESPELHO))
@@ -102,7 +146,7 @@ def sincronizar(root):
         if base != topo:
             saida = _git(ESPELHO, 'diff', '--no-renames', '--name-only', '-z', base, topo).stdout.decode()
             for nome in filter(None, saida.split('\0')):
-                try: dest = programacao.safe(root, nome)
+                try: dest = _caminho(root, nome)
                 except ValueError: conflitos.append(nome); continue
                 novo, antigo = _blob(topo, nome), _blob(base, nome)
                 atual = dest.read_bytes() if dest.is_file() else None
@@ -122,7 +166,7 @@ def sincronizar(root):
                 recebidos.append(nome)
         # Espelha o estado do PC por cima do que a Oracle tem.
         _git(ESPELHO, 'checkout', '-q', '-f', '--detach', topo)
-        lista = set(programacao.files(root))
+        lista = set(_lista(root))
         rastreados = set(filter(None, _git(ESPELHO, 'ls-files', '-z').stdout.decode().split('\0')))
         for nome in rastreados - lista: (ESPELHO/nome).unlink(missing_ok=True)
         for nome in lista:
@@ -143,6 +187,23 @@ def sincronizar(root):
         _git(ESPELHO, 'update-ref', BASE_REF, 'HEAD')
         _salvar_estado(ok=True, recebidos=recebidos, enviado=enviado, base=_texto(ESPELHO, 'rev-parse', 'HEAD'))
         return dict(ok=True, recebidos=recebidos, enviado=enviado)
+
+def preparar_fonte(fonte):
+    """Primeira vez num PC sem código (Windows): baixa a cópia completa da Oracle."""
+    fonte = Path(fonte)
+    if (fonte/'main.py').is_file(): return False
+    if not (ESPELHO/'.git').is_dir():
+        ESPELHO.parent.mkdir(parents=True, exist_ok=True)
+        _git(ESPELHO.parent, 'clone', '-q', REMOTO, str(ESPELHO))
+    with _trava(ESPELHO):
+        _git(ESPELHO, 'fetch', '-q', 'origin')
+        _git(ESPELHO, 'reset', '-q', '--hard', 'origin/main')
+        _git(ESPELHO, 'update-ref', BASE_REF, 'origin/main')
+        nomes = filter(None, _git(ESPELHO, 'ls-files', '-z').stdout.decode().split('\0'))
+        for nome in nomes:
+            dest = _caminho(fonte, nome)
+            _gravar(dest, (ESPELHO/nome).read_bytes(), _executavel('HEAD', nome))
+    return True
 
 if __name__ == '__main__':
     print(json.dumps(sincronizar(Path(__file__).resolve().parent), ensure_ascii=False))

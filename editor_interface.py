@@ -175,6 +175,12 @@ def destinos():
     for pai in [base, *list(base.parents)[:4]]:
         if (pai / 'interface_web.py').is_file() and (pai / 'web/index.html').is_file() and (pai / 'main.py').is_file():
             fontes.append(pai)
+    if os.name == 'nt' and not fontes:
+        # Instalado no Windows: o código completo fica na cópia sincronizada com a Oracle.
+        import codigo_windows
+        f = codigo_windows.fonte()
+        if (f / 'interface_web.py').is_file() and (f / 'web/index.html').is_file() and (f / 'main.py').is_file():
+            fontes.append(f.resolve())
     runtime = base / 'web/editor-layout.json'
     dados = (Path(os.getenv('LOCALAPPDATA', str(Path.home() / 'AppData/Local'))) / 'Emily' if os.name == 'nt' else Path.home() / '.local/share/emily') / 'editor-layout.json'
     alvos = [dados, runtime]

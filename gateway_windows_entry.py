@@ -103,6 +103,12 @@ def supervisionar(*, popen=None, dormir=None, voltas: int | None = None) -> int:
     if voltas is None and _pegar_mutex() is None:
         print("[GATEWAY] supervisor já está rodando nesta sessão")
         return 0
+    if voltas is None:
+        try:
+            import codigo_windows
+            codigo_windows.iniciar_em_segundo_plano()
+        except Exception as erro:
+            print(f"[CODIGO] sincronia do código não iniciou: {type(erro).__name__}")
     feitas = 0
     while voltas is None or feitas < voltas:
         feitas += 1

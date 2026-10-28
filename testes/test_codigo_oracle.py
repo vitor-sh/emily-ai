@@ -13,10 +13,10 @@ def git(pasta, *args):
 @pytest.fixture
 def ambiente(tmp_path, monkeypatch):
     pc = tmp_path/'pc'; pc.mkdir()
-    (pc/'a.py').write_text('a = 1\n', newline='\n'); (pc/'b.py').write_text('b = 1\n', newline='\n')
+    (pc/'main.py').write_text('m = 1\n', newline='\n'); (pc/'a.py').write_text('a = 1\n', newline='\n'); (pc/'b.py').write_text('b = 1\n', newline='\n')
     (pc/'EmilyAPP2').mkdir(); (pc/'EmilyAPP2/version.properties').write_text('100\n', newline='\n')
     semente = tmp_path/'semente'; semente.mkdir()
-    for nome in ('a.py', 'b.py', 'EmilyAPP2/version.properties'):
+    for nome in ('main.py', 'a.py', 'b.py', 'EmilyAPP2/version.properties'):
         (semente/nome).parent.mkdir(parents=True, exist_ok=True); (semente/nome).write_bytes((pc/nome).read_bytes())
     git(semente, 'init', '-q', '-b', 'main'); git(semente, 'add', '-A'); git(semente, 'commit', '-q', '-m', 'base')
     bare = tmp_path/'repo.git'
@@ -66,3 +66,69 @@ def test_remocao_na_oracle_remove_no_pc(ambiente):
     pc, oracle = ambiente
     (oracle/'b.py').unlink(); co.registrar('Emily')
     assert co.sincronizar(pc)['ok'] and not (pc/'b.py').exists()
+
+
+def test_instalador_e_protegidos_vao_e_voltam(ambiente):
+    pc, oracle = ambiente
+    (pc/'installer').mkdir(); (pc/'installer/emily.iss').write_text('[Setup]\n', newline='\n')
+    (pc/'programacao.py').write_text('X = 1\n', newline='\n')
+    (pc/'installer/segredo.env').write_text('nao\n', newline='\n')
+    (pc/'memoria.json').write_text('{}\n', newline='\n')
+    assert co.sincronizar(pc)['enviado']
+    co.atualizar()
+    assert (oracle/'installer/emily.iss').read_text() == '[Setup]\n'
+    assert (oracle/'programacao.py').read_text() == 'X = 1\n'
+    assert not (oracle/'installer/segredo.env').exists() and not (oracle/'memoria.json').exists()
+    (oracle/'installer/emily.iss').write_text('[Setup]\nA=1\n', newline='\n')
+    (oracle/'programacao.py').write_text('X = 2\n', newline='\n')
+    co.registrar('Emily: teste extras')
+    r = co.sincronizar(pc)
+    assert r['ok'] and sorted(r['recebidos']) == ['installer/emily.iss', 'programacao.py']
+    assert (pc/'programacao.py').read_text() == 'X = 2\n'
+
+
+def test_edicao_pelo_chat_continua_barrando_protegido(tmp_path):
+    import programacao
+    for nome in ('programacao.py', 'installer/emily.iss'):
+        with pytest.raises(ValueError): programacao.safe(tmp_path, nome)
+    assert not co._extra_valido('installer/../.env') and not co._extra_valido('../programacao.py')
+
+
+def test_pasta_sem_main_nao_apaga_a_oracle(ambiente, tmp_path):
+    pc, oracle = ambiente
+    vazia = tmp_path/'vazia'; vazia.mkdir()
+    r = co.sincronizar(vazia)
+    assert not r['ok'] and not r.get('enviado')
+    co.atualizar()
+    assert (oracle/'a.py').is_file()
+
+
+def test_windows_baixa_copia_completa_e_depois_sincroniza(ambiente, tmp_path, monkeypatch):
+    pc, oracle = ambiente
+    (pc/'installer').mkdir(); (pc/'installer/emily.iss').write_text('[Setup]\n', newline='\n')
+    (pc/'programacao.py').write_text('X = 1\n', newline='\n')
+    assert co.sincronizar(pc)['enviado']
+    # Windows tem espelho próprio.
+    monkeypatch.setattr(co, 'ESPELHO', tmp_path/'espelho-win')
+    win = tmp_path/'win'
+    assert co.preparar_fonte(win) is True
+    for nome in ('main.py', 'a.py', 'installer/emily.iss', 'programacao.py', 'EmilyAPP2/version.properties'):
+        assert (win/nome).read_bytes() == (pc/nome).read_bytes()
+    assert co.preparar_fonte(win) is False
+    (win/'b.py').write_text('b = 7\n', newline='\n')
+    assert co.sincronizar(win)['enviado']
+    monkeypatch.setattr(co, 'ESPELHO', tmp_path/'espelho')
+    r = co.sincronizar(pc)
+    assert r['ok'] and r['recebidos'] == ['b.py'] and (pc/'b.py').read_text() == 'b = 7\n'
+
+
+def test_codigo_windows_explica_o_que_falta(monkeypatch, tmp_path):
+    import codigo_windows
+    monkeypatch.setattr(codigo_windows.shutil, 'which', lambda _n: None)
+    assert codigo_windows.rodada() == {'ok': False, 'mensagem': 'git não instalado'}
+    monkeypatch.setattr(codigo_windows.shutil, 'which', lambda _n: 'git')
+    monkeypatch.setattr(codigo_windows.Path, 'home', lambda: tmp_path)
+    assert codigo_windows.rodada()['mensagem'] == 'chave da Oracle ausente'
+    voltas = []
+    codigo_windows.laco(dormir=voltas.append, voltas=2)
+    assert voltas == [codigo_windows.INTERVALO]*2
