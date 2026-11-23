@@ -72,18 +72,14 @@ jobs:
           }
           Get-Content pytest.log -Tail 80
           exit 0
-      - uses: actions/upload-artifact@v4
+      - name: Resumo dos testes
         if: always()
-        with:
-          name: resultado-windows
-          path: |
-            checagem.json
-            checagem.log
-            pytest.log
-            pytest.err
-            pytest.xml
-            pip.log
-          if-no-files-found: ignore
+        shell: pwsh
+        run: |
+          # Releases preservam o instalador; logs ficam no próprio job. Não
+          # usar artifacts: a cota de armazenamento não pode reprovar testes.
+          Get-Content pytest.log -Tail 120 -ErrorAction SilentlyContinue
+          Get-Content pytest.err -Tail 120 -ErrorAction SilentlyContinue
 
   instalador:
     runs-on: windows-latest
@@ -147,12 +143,13 @@ jobs:
           gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Instalador Windows com espaco privado protegido por senha e espaco independente sem senha. O download nao contem a senha nem credenciais em texto aberto."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
+      - name: Resumo do build
         if: always()
-        with:
-          name: instalador-windows
-          path: |
-            dist/installer/*.exe
-            build.log
-          if-no-files-found: ignore
-          retention-days: 7
+        shell: pwsh
+        run: |
+          # O .exe é publicado como release, não como artefato temporário.
+          Get-Content build.log -Tail 120 -ErrorAction SilentlyContinue
+      - name: Limpar credencial do workspace
+        if: always()
+        shell: pwsh
+        run: Remove-Item .env -Force -ErrorAction SilentlyContinue

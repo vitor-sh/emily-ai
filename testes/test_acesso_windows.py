@@ -136,6 +136,35 @@ def test_bootstrap_escolhe_antes_de_carregar_credenciais():
     assert texto.index("acesso_windows.garantir_acesso()", inicio) < texto.index("_carregar_ambiente()", inicio)
 
 
+def test_preflight_do_build_sem_argumentos_nao_abre_tela_nem_env(monkeypatch):
+    """O exe é ensaiado sem flags: deve desbloquear, validar e encerrar sozinho."""
+    import types
+    import emily_acesso_windows as entrada
+    cfg = acesso_windows.empacotar_privado(
+        "senha-mestra-de-teste", b"EMILY_PONTE_TOKEN=credencial-falsa\n")
+    monkeypatch.setenv("EMILY_MASTER_PASSWORD", "senha-mestra-de-teste")
+    monkeypatch.setenv("EMILY_PREFLIGHT", "1")
+    monkeypatch.delenv("EMILY_PUBLIC_MODE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["Emily.exe"])
+    monkeypatch.setattr(acesso_windows, "_verificador", lambda: cfg)
+    monkeypatch.setattr(acesso_windows, "_escolher", lambda *_: pytest.fail("abriu a tela no build"))
+
+    bootstrap = types.ModuleType("emily_bootstrap")
+    bootstrap._carregar_ambiente = lambda: pytest.fail("leu o .env aberto")
+    bootstrap._preparar_compatibilidade_linux = lambda: None
+    bootstrap._preparar_runtime = lambda: None
+    bootstrap._validar_configuracao_privada = lambda: None
+    atualizador = types.ModuleType("atualizador_emily")
+    atualizador.rodar_preflight = lambda: 0
+    monkeypatch.setitem(sys.modules, "emily_bootstrap", bootstrap)
+    monkeypatch.setitem(sys.modules, "atualizador_emily", atualizador)
+    with pytest.raises(SystemExit) as saida:
+        entrada.iniciar()
+    assert saida.value.code == 0
+    assert os.environ["EMILY_ACESSO_PRIVADO"] == "1"
+    assert "EMILY_MASTER_PASSWORD" not in os.environ
+
+
 def test_preflight_desbloqueia_sem_abrir_a_tela(monkeypatch):
     import emily_acesso_windows as entrada
     segredo = b"EMILY_PONTE_TOKEN=credencial-falsa\n"

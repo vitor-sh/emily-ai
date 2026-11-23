@@ -13,7 +13,8 @@ import sys
 
 def _preflight_privado() -> None:
     """Permite ao build provar a abertura real, sem tela nem .env aberto."""
-    if not ({"--config-preflight", "--gateway-preflight"} & set(sys.argv)):
+    if (not ({"--config-preflight", "--gateway-preflight"} & set(sys.argv))
+            and not os.getenv("EMILY_PREFLIGHT")):
         return
     senha = os.environ.pop("EMILY_MASTER_PASSWORD", "")
     if not senha or os.getenv("EMILY_PUBLIC_MODE") == "1":
@@ -31,8 +32,11 @@ def _preflight_privado() -> None:
 
 def iniciar() -> None:
     import acesso_windows
-    acesso_windows.garantir_acesso()
+    # O ensaio do empacotador desbloqueia o perfil privado em memória antes
+    # da escolha interativa. Sem isso, uma invocação sem argumentos abriria a
+    # WebView no runner e aguardaria uma senha que ninguém pode digitar.
     _preflight_privado()
+    acesso_windows.garantir_acesso()
     from emily_bootstrap import (
         _carregar_ambiente,
         _preparar_compatibilidade_linux,
