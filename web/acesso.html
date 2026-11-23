@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Emily · Escolha como entrar</title><link rel="stylesheet" href="primeiro-inicio.css"><link rel="stylesheet" href="acesso.css"></head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol><symbol id="spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></symbol><symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol><symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol></svg>
+<div class="ambient" aria-hidden="true"></div>
+<div class="shell">
+  <aside class="story"><a class="brand" aria-label="Emily"><span class="brand-mark">e<span>·</span></span><span>Emily</span></a><div class="story-content"><span class="eyebrow">SEU ESPAÇO. SUAS CONVERSAS.</span><h2>Um oi.<br>Do seu<br><em>jeitinho.</em></h2><p>Entre no espaço sincronizado ou comece um perfil só seu, sem misturar nenhuma informação.</p><div class="orbit" aria-hidden="true"><div class="orbit-ring ring-two"></div><div class="orbit-ring"></div><div class="core"><svg><use href="#spark"/></svg></div><span class="satellite a"></span><span class="satellite b"></span><span class="satellite c"></span><div class="orbit-caption">cada espaço no seu lugar</div></div></div><div class="story-foot"><span class="tiny-dot"></span> Dois perfis. Nenhuma mistura.</div></aside>
+  <main class="workspace">
+    <header class="topline"><span>Escolha como entrar</span><span class="counter">EMILY</span></header>
+    <div class="pages access-pages">
+      <section class="page access-page" aria-labelledby="access-title">
+        <span class="section-kicker">ANTES DA NOSSA CONVERSA</span><h1 id="access-title" tabindex="-1">Qual espaço<br>vamos abrir?</h1><p class="lead">O espaço privado reúne os dados sincronizados do dono. Sem senha, você começa com um espaço novo e independente.</p>
+        <div id="access-message" class="notice" role="status" hidden></div>
+        <div class="access-options">
+          <form id="private-form" class="access-card">
+            <div class="access-card-title"><span class="note-icon"><svg><use href="#lock"/></svg></span><div><h2>Espaço privado</h2><p>Chats, memórias e preferências sincronizadas.</p></div></div>
+            <label for="master-password">Senha mestra</label><input id="master-password" type="password" maxlength="256" autocomplete="current-password" placeholder="Digite a senha mestra" required>
+            <button class="primary" id="private-submit" type="submit"><span>Desbloquear e entrar</span><svg><use href="#arrow"/></svg></button>
+          </form>
+          <div class="access-divider"><span>ou</span></div>
+          <div class="access-card guest-card">
+            <div class="access-card-title"><span class="note-icon"><svg><use href="#user"/></svg></span><div><h2>Meu próprio espaço</h2><p>Sem senha e sem os dados privados do dono.</p></div></div>
+            <ul><li>Comece sem conversas antigas e crie as suas.</li><li>Tenha suas próprias memórias e preferências.</li><li>Seus dados não entram na sincronização do dono.</li></ul>
+            <button class="test-button guest-button" id="guest-submit" type="button" disabled><span>Continuar sem senha</span><svg><use href="#arrow"/></svg></button>
+          </div>
+        </div>
+        <p class="field-help access-footnote">A personalidade e as funcionalidades continuam disponíveis. A primeira configuração sem senha pede seu nome e a conexão de IA que você quer usar.</p>
+      </section>
+    </div>
+    <footer class="footer"><span class="footer-note">A senha não é armazenada nesta tela.</span><span class="footer-note">Perfis separados de verdade.</span></footer>
+  </main>
+</div><script src="acesso.js"></script>
+</body></html>

@@ -71,6 +71,9 @@ _ANEXO_MAX_QTDE = 12
 # Nunca deixar duas validações/aplicações disputarem esses arquivos.
 _trava_atualizacao = threading.Lock()
 
+# Fila de eventos da tela agrupados por quadro (ver _enfileirar_lote_js).
+_LOTE_JS_LOCK = threading.Lock()
+
 
 class ErroUI(Exception):
     """Falha de infraestrutura da interface."""
@@ -1099,13 +1102,25 @@ class Api:
             return self.editor_ai_reiniciar()
         except Exception as exc: return {"ok":False,"error":str(exc)}
 
-    def editor_ai_reiniciar(self) -> dict:
+    def reiniciar_emily(self) -> dict:
+        """Botão fixo abaixo da última resposta: o Vitor clicou pra reiniciar.
+
+        Não depende de uma sessão de programação específica (correções feitas
+        à mão também pedem reinício). A fala da resposta ainda tocando não
+        bloqueia: o clique é a decisão dele.
+        """
+        if self._demo_ativo(): return {"ok":False,"error":"Reinício não disponível no modo demo."}
+        self._editor_ai_restart_pending=True
+        return self.editor_ai_reiniciar(_clique_direto=True)
+
+    def editor_ai_reiniciar(self, _clique_direto: bool = False) -> dict:
         try:
             import subprocess, sys, shutil
             assistant=self._editor_assistente()
             if not self._editor_ai_restart_pending: return {"ok":False,"error":"Não há alteração Python aguardando reinício."}
             if (assistant.state().get('job') or {}).get('running'): return {"ok":False,"error":"Espere a tarefa do editor terminar."}
-            if getattr(self._j, '_ultimo_status', ('aguardando',))[0] in {'ocupada','pensando','falando','ouvindo','gravando'}:
+            ocupado = {'ocupada','pensando','ouvindo','gravando'} if _clique_direto else {'ocupada','pensando','falando','ouvindo','gravando'}
+            if getattr(self._j, '_ultimo_status', ('aguardando',))[0] in ocupado:
                 return {"ok":False,"error":"Espere a Emily concluir o atendimento atual."}
             import agente_ui
             if agente_ui.estado_agente_ui().get('ativo'): return {"ok":False,"error":"Encerre a tarefa visual antes de reiniciar."}
@@ -1283,8 +1298,14 @@ class Api:
         """Medidor de contexto do modelo ATUAL. Local e instantâneo: o uso da
         assinatura Codex saiu daqui (levava até 15 s e travava o medidor)."""
         import contexto_chat, llm, modelo
-        key=getattr(self._j, '_cid', None) or "normal"
+        cid=getattr(self._j, '_cid', None)
         cfg=llm.rota('conversa')
+        if not cid:
+            # A conversa só está consumindo contexto depois da primeira
+            # requisição. Não mostrar o prompt-base como uso do chat vazio nem
+            # reaproveitar o estado global de outro chat.
+            return {"context":contexto_chat.display_empty("",cfg.modelo)}
+        key=cid
         state=contexto_chat.state(key)
         if not modelo.web_turno_ativo(key) or not state:
             state=contexto_chat.display(key,cfg.modelo,modelo._mensagens_para_turno()+list(modelo.historico))
@@ -5123,10 +5144,63 @@ class JanelaEmily:
             # Uma variável em vez de interpolar o payload DUAS vezes: com o
             # retrato dela (103KB de base64) a versão anterior mandava 206KB
             # por evento, porque o JSON aparecia nos dois argumentos.
-            self._avaliar_js(
-                f"(m => window.Emily.on(m.e, m.d))({payload})")
+            if self._lote_js_ativo():
+                self._enfileirar_lote_js(payload)
+            else:
+                self._avaliar_js(
+                    f"(m => window.Emily.on(m.e, m.d))({payload})")
         except Exception as e:  # noqa: BLE001
             _log(f"push {evento}: {type(e).__name__}: {e}")
+
+    # ── Lote de eventos (Windows/WebView2) ───────────────────────
+    # Na WebView2 cada evaluate_js é uma ida e volta síncrona até a thread da
+    # janela (dezenas de ms). No streaming, um evento por pedaço de texto
+    # enfileirava atrás do _lock_js: a resposta andava em câmera lenta e depois
+    # pulava pro fim. Aqui os eventos que chegam juntos viram UM evaluate_js por
+    # quadro, na mesma ordem. No Linux (WebKitGTK) segue um por um, como antes.
+    # EMILY_UI_LOTE_JS=0/1 força desligar/ligar.
+
+    def _lote_js_ativo(self) -> bool:
+        forcado = os.getenv("EMILY_UI_LOTE_JS", "").strip()
+        if forcado in ("0", "1"):
+            return forcado == "1"
+        try:
+            import platform_compat as _pc
+            return bool(_pc.is_windows())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _enfileirar_lote_js(self, payload: str) -> None:
+        with _LOTE_JS_LOCK:
+            fila = self.__dict__.get("_lote_js_fila")
+            if fila is None:
+                fila = self._lote_js_fila = []
+                self._lote_js_evento = threading.Event()
+                threading.Thread(target=self._laco_lote_js, name="ui-lote-js",
+                                 daemon=True).start()
+            fila.append(payload)
+            self._lote_js_evento.set()
+
+    def _montar_script_lote(self, pendentes: List[str]) -> str:
+        # try por evento: um evento que quebra não pode levar os outros junto,
+        # igual quando cada um tinha o próprio evaluate_js.
+        return ("(l => { for (const m of l) { try { window.Emily.on(m.e, m.d) } "
+                "catch (err) { console.error(err) } } })([" + ",".join(pendentes) + "])")
+
+    def _laco_lote_js(self) -> None:
+        while True:
+            self._lote_js_evento.wait()
+            time.sleep(0.016)  # junta o que chegar no mesmo quadro
+            with _LOTE_JS_LOCK:
+                self._lote_js_evento.clear()
+                pendentes = list(self._lote_js_fila)
+                self._lote_js_fila.clear()
+            if not pendentes:
+                continue
+            try:
+                self._avaliar_js(self._montar_script_lote(pendentes))
+            except Exception as e:  # noqa: BLE001
+                _log(f"push lote ({len(pendentes)}): {type(e).__name__}: {e}")
 
     def _drenar_fila(self) -> None:
         with self._lock:
@@ -5471,11 +5545,14 @@ class JanelaEmily:
             if icone is None:
                 _log("bandeja sem ícone (emilyimage.png não achado); desligada")
                 return
-            menu = pystray.Menu(
-                pystray.MenuItem("Abrir a Emily", self._tray_mostrar,
-                                 default=True),
-                pystray.MenuItem("Sair de verdade", self._tray_sair),
-            )
+            itens = [pystray.MenuItem("Abrir a Emily", self._tray_mostrar, default=True)]
+            if os.name == "nt" and getattr(sys, "frozen", False):
+                if os.getenv("EMILY_PUBLIC_MODE") == "1":
+                    itens.append(pystray.MenuItem("Entrar no espaço privado", self._tray_trocar_perfil))
+                elif os.getenv("EMILY_ACESSO_PRIVADO") == "1":
+                    itens.append(pystray.MenuItem("Continuar sem senha", self._tray_trocar_perfil))
+            itens.append(pystray.MenuItem("Sair de verdade", self._tray_sair))
+            menu = pystray.Menu(*itens)
             self._tray = pystray.Icon("Emily", icone, "Emily", menu)
             threading.Thread(target=self._tray.run_detached, daemon=True,
                              name="emily-tray").start()
@@ -5484,6 +5561,13 @@ class JanelaEmily:
         except Exception as e:  # noqa: BLE001
             _log(f"bandeja não subiu ({e}); fechar vai encerrar de verdade")
             self._tray = None
+
+    def _tray_trocar_perfil(self, icon=None, item=None) -> None:
+        """Troca num processo novo: nenhum banco/serviço atravessa o perfil."""
+        if os.name != "nt" or not getattr(sys, "frozen", False):
+            return
+        import acesso_windows
+        acesso_windows.trocar_perfil()
 
     def _tray_mostrar(self, icon=None, item=None) -> None:
         if self._janela is None:

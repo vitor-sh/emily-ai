@@ -48,8 +48,18 @@ def modulos_raiz() -> list[str]:
 
 
 def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[str]:
+    from acesso_windows import empacotar_privado
     from windows_update import _versao
     _versao(versao)
+    senha = os.environ.get("EMILY_MASTER_PASSWORD", "")
+    if not senha:
+        raise ValueError("configure o segredo EMILY_MASTER_PASSWORD no GitHub Actions (mínimo 8 caracteres)")
+    segredo = RAIZ / ".env"
+    if not segredo.is_file():
+        raise FileNotFoundError("o build com senha exige o .env privado apenas na etapa de empacotamento")
+    acesso = RAIZ / "windows-build" / "acesso-privado.json"
+    acesso.parent.mkdir(exist_ok=True)
+    acesso.write_text(json.dumps(empacotar_privado(senha, segredo.read_bytes())), encoding="utf-8")
     gateway_url = gateway_url.rstrip("/")
     if not gateway_url.startswith("https://"):
         raise ValueError("gateway público precisa de HTTPS")
@@ -59,7 +69,7 @@ def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[st
                                      "sync_url": gateway_url,
                                      "update_url": gateway_url + "/windows/update"}),
                          encoding="utf-8")
-    args = ["emily_bootstrap.py", "--name=Emily", "--onedir", "--noconsole",
+    args = ["emily_acesso_windows.py", "--name=Emily", "--onedir", "--noconsole",
             "--noconfirm", "--clean", f"--paths={RAIZ}",
             f"--icon={RAIZ / 'installer' / 'emily.ico'}",
             f"--runtime-hook={RAIZ / 'pyi_rhook_emily.py'}",
@@ -87,11 +97,9 @@ def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[st
             destino = str(Path(nome).parent)
             args.append(f"--add-data={caminho}{os.pathsep}{destino}")
     args.append(f"--add-data={metadados}{os.pathsep}.")
-    if privado:
-        segredo = RAIZ / ".env"
-        if not segredo.is_file():
-            raise FileNotFoundError("--include-private-env exige .env")
-        args.append(f"--add-data={segredo}{os.pathsep}.")
+    args.append(f"--add-data={acesso}{os.pathsep}.")
+    # Todo instalador oferece as duas entradas. Nem a senha nem o .env aberto
+    # entram no pacote, mesmo quando o build é feito para uso pessoal.
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise FileNotFoundError("ffmpeg.exe não encontrado no PATH do Windows de build")
@@ -106,7 +114,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--gateway-url", required=True)
-    parser.add_argument("--include-private-env", action="store_true")
+    parser.add_argument("--include-private-env", action="store_true",
+                        help="obsoleto: as credenciais sempre entram somente cifradas")
     op = parser.parse_args()
     if os.name != "nt":
         parser.error("o executável Windows precisa ser gerado no Windows")
@@ -140,19 +149,19 @@ def main() -> int:
     exe = RAIZ / "dist" / "Emily" / "Emily.exe"
     if not exe.is_file():
         raise RuntimeError("PyInstaller não gerou Emily.exe")
-    for obrigatorio in ("emilyimage.png", "web/index.html", "installer/emily.ico"):
+    for obrigatorio in ("emilyimage.png", "web/index.html", "web/acesso.html",
+                        "web/acesso.js", "web/acesso.css", "installer/emily.ico",
+                        "acesso-privado.json"):
         if not (exe.parent / "_internal" / obrigatorio).is_file():
-            raise RuntimeError(f"arquivo da interface não entrou no pacote: {obrigatorio}")
-    if op.include_private_env:
-        env_empacotado = exe.parent / "_internal" / ".env"
-        if not env_empacotado.is_file():
-            raise RuntimeError("PyInstaller não incluiu o .env privado em _internal")
-        # O teste precisa provar que o executável lê o arquivo empacotado,
-        # mesmo quando o PC do build já tem essas chaves no ambiente.
-        chaves = ("GROQ_API_KEY", "FISH_AUDIO_KEY", "EMILY_PONTE_TOKEN")
-        ambiente_limpo = {k: v for k, v in ambiente.items() if k not in chaves}
-        subprocess.run([str(exe), "--config-preflight"], cwd=RAIZ,
-                       env=ambiente_limpo, timeout=30, check=True)
+            raise RuntimeError(f"arquivo da interface/acesso não entrou no pacote: {obrigatorio}")
+    if (exe.parent / "_internal" / ".env").exists():
+        raise RuntimeError("o .env aberto nunca pode entrar no instalador")
+    acesso_empacotado = (exe.parent / "_internal" / "acesso-privado.json").read_bytes()
+    if senha_bytes := os.environ.get("EMILY_MASTER_PASSWORD", "").encode("utf-8"):
+        if senha_bytes in acesso_empacotado:
+            raise RuntimeError("a senha mestra apareceu no pacote")
+    if (RAIZ / ".env").read_bytes() in acesso_empacotado:
+        raise RuntimeError("as credenciais abertas apareceram no pacote")
     subprocess.run([str(exe)], cwd=RAIZ, env={**ambiente, "EMILY_PREFLIGHT": "1"},
                    timeout=180, check=True)
     subprocess.run([str(exe), "--gateway-preflight"], cwd=RAIZ,

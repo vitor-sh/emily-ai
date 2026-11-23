@@ -129,9 +129,23 @@ def aplicar_preferencias(persona: str, nome: str = "", extra: str = "") -> str:
     base = persona
     nome = (nome or "").strip()
     extra = (extra or "").strip()
-    if nome and nome != "Vitor":
+    import os
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        # Personalidade, humor e jeito de falar permanecem. Só a identidade do
+        # dono e as intimidades específicas dele não atravessam para o visitante.
+        import re
+        base = re.sub(
+            r"<identidade>.*?</identidade>",
+            "<identidade>\nVocê é Emily, uma assistente pessoal de IA. SEMPRE responda em português brasileiro coloquial.\n</identidade>",
+            base, flags=re.DOTALL)
+        base = base.replace("Vitor", nome or "você")
+        base += ("\n\n<perfil_independente>\nVocê acabou de conhecer esta pessoa. Não a trate como seu criador nem "
+                 "afirme conhecer a vida, os dispositivos ou as contas dele. Use o nome informado naturalmente. "
+                 "Não invente memórias de conversas anteriores: somente os dados deste perfil podem ser usados."
+                 "\n</perfil_independente>")
+    elif nome and nome != "Vitor":
         base = base.replace("Vitor", nome)
-    if extra:
+    if extra and os.getenv("EMILY_PUBLIC_MODE") != "1":
         base += ("\n\n<instrucoes_do_usuario>\n"
                  "O dono ajustou como você deve agir. Siga isto, mantendo sua "
                  f"personalidade:\n{extra}\n</instrucoes_do_usuario>")

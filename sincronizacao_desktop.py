@@ -77,6 +77,10 @@ def _atualizar_conversa_aberta() -> None:
 
 def _config() -> tuple[str, str]:
     """Acervo da Oracle (sempre ligada) primeiro; o gateway Fedora é o reserva."""
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        # Defesa em profundidade: nunca procurar token no .env empacotado nem
+        # usar o endereço do manifesto para o perfil local sem senha.
+        return "", ""
     if os.getenv("EMILY_SYNC_URL", "").strip():
         return _config_fedora()
     try:
@@ -233,6 +237,8 @@ def sincronizar_uma_vez(sessao: requests.Session | None = None) -> bool:
 
 def iniciar(intervalo: int = 30, habilitado: Callable[[], bool] | None = None) -> None:
     global _thread
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        return
     if _thread and _thread.is_alive():
         return
     if os.name != "nt" and not _config()[0]:

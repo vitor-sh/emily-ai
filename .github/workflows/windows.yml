@@ -5,6 +5,9 @@ on:
     branches: [port-windows]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   checagem:
     runs-on: windows-latest
@@ -44,7 +47,6 @@ jobs:
       - name: Fuso de Belo Horizonte
         shell: pwsh
         run: tzutil /s "E. South America Standard Time"
-
       - name: Testes
         shell: pwsh
         continue-on-error: true
@@ -52,7 +54,6 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
         run: |
-          # Saida direto em arquivo (sem pipe): processo neto que herda o handle nao prende o passo.
           $inicio = Get-Date
           $args_pytest = @('-m','pytest','testes','-v','-p','no:cacheprovider','-rfE','--timeout=120','--timeout-method=thread','--continue-on-collection-errors','--junitxml=pytest.xml','-o','faulthandler_timeout=180')
           $p = Start-Process python -ArgumentList $args_pytest -RedirectStandardOutput pytest.log -RedirectStandardError pytest.err -WindowStyle Hidden -PassThru
@@ -61,7 +62,6 @@ jobs:
             "pytest passou de 20 min; matando a arvore do PID $($p.Id)" | Out-File -Append -Encoding utf8 pytest.log
             taskkill /PID $p.Id /T /F
           }
-          # Netos orfaos (fora da arvore depois que o pai morre) prendem o passo: mata tudo criado depois do inicio.
           $proprios = @($PID)
           Get-CimInstance Win32_Process | Where-Object {
             $_.CreationDate -gt $inicio -and $proprios -notcontains $_.ProcessId -and
@@ -91,6 +91,8 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
+      EMILY_MASTER_PASSWORD: ${{ secrets.EMILY_MASTER_PASSWORD }}
+      EMILY_PRIVATE_ENV: ${{ secrets.EMILY_PRIVATE_ENV }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -106,6 +108,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-windows.txt
+      - name: Credenciais somente na etapa de build
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:EMILY_MASTER_PASSWORD)) { throw "Configure o segredo EMILY_MASTER_PASSWORD no repositorio." }
+          if ([string]::IsNullOrWhiteSpace($env:EMILY_PRIVATE_ENV)) { throw "Configure o segredo EMILY_PRIVATE_ENV no repositorio." }
+          $bytes = [System.Convert]::FromBase64String($env:EMILY_PRIVATE_ENV)
+          [System.IO.File]::WriteAllBytes((Join-Path $PWD ".env"), $bytes)
+          # Nao imprimir conteudo nem repassar este arquivo a artefatos/releases.
       - name: Ferramentas do build (Inno Setup, ffmpeg, WebView2)
         shell: pwsh
         run: |
@@ -116,10 +126,27 @@ jobs:
           Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2124701" -OutFile windows-build\MicrosoftEdgeWebView2RuntimeInstallerX64.exe
           $tam = (Get-Item windows-build\MicrosoftEdgeWebView2RuntimeInstallerX64.exe).Length
           "WebView2 offline: $tam bytes"
-          if ($tam -lt 50MB) { throw "WebView2 baixado não parece o instalador offline" }
-      - name: Build do instalador (sem .env)
+          if ($tam -lt 50MB) { throw "WebView2 baixado nao parece o instalador offline" }
+      - name: Build do instalador com acesso protegido
         shell: pwsh
-        run: python build_emily_windows.py --version "1.1.${{ github.run_number }}" --gateway-url "https://gateway.exemplo.invalid" *>&1 | Tee-Object build.log
+        run: |
+          python build_emily_windows.py --version "1.1.${{ github.run_number }}" --gateway-url "${{ vars.EMILY_SYNC_URL }}" *>&1 | Tee-Object build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publicar instalador para download
+        if: success()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 1.1.${{ github.run_number }}
+        run: |
+          $arquivo = Get-ChildItem dist/installer/Emily-Setup-*.exe | Select-Object -First 1
+          if (-not $arquivo) { throw "O build nao gerou o instalador para publicar." }
+          $tag = "windows-v$env:VERSION"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
+          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Instalador Windows com espaco privado protegido por senha e espaco independente sem senha. O download nao contem a senha nem credenciais em texto aberto."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item .env -Force -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:

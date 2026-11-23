@@ -21,6 +21,7 @@ def test_so_omniroute_local_no_windows_usa_ponte():
 
 
 def test_ngrok_proprio_apenas_no_fedora(monkeypatch):
+    monkeypatch.delenv("EMILY_PUBLIC_MODE", raising=False)
     monkeypatch.setattr(emily_remote.sys, "platform", "linux")
     monkeypatch.setattr(emily_remote.platform, "freedesktop_os_release",
                         lambda: {"ID": "fedora"})
@@ -36,6 +37,7 @@ def test_gateway_do_release_e_lido_do_pacote(monkeypatch, tmp_path):
     (tmp_path / "windows-release.json").write_text(json.dumps({
         "sync_url": "https://fedora.exemplo/"}), encoding="utf-8")
     monkeypatch.delenv("EMILY_SYNC_URL", raising=False)
+    monkeypatch.delenv("EMILY_PUBLIC_MODE", raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     # No Windows, endpoint salvo e Firebase vêm antes do release: sem eles.
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "sem-endpoint"))
