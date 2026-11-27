@@ -25,10 +25,11 @@
       <section class="page" id="page-1" aria-labelledby="title-1" hidden>
         <span class="section-kicker">ESCOLHA A CONEXÃO</span><h1 id="title-1">O que vai dar<br>vida à conversa?</h1><p class="lead">A Emily usa um modelo de IA. Conecte sua conta de um serviço ou um modelo instalado no computador.</p>
         <div class="providers" role="group" aria-label="Como conectar a IA">
+          <button type="button" class="provider provider-omniroute" data-provider="omniroute" aria-pressed="false"><img class="provider-logo" src="assets/omniroute.svg" alt="" width="32" height="32"><strong>OmniRoute</strong><small>Seus modelos, um só acesso</small><span class="selection-dot"></span></button>
           <button type="button" class="provider" data-provider="openrouter" aria-pressed="false"><svg><use href="#spark"/></svg><strong>OpenRouter</strong><small>Vários modelos</small><span class="selection-dot"></span></button>
           <button type="button" class="provider" data-provider="openai" aria-pressed="false"><svg><use href="#cloud"/></svg><strong>OpenAI</strong><small>Sua conta de API</small><span class="selection-dot"></span></button>
           <button type="button" class="provider" data-provider="ollama" aria-pressed="false"><svg><use href="#monitor"/></svg><strong>No computador</strong><small>Ollama instalado</small><span class="selection-dot"></span></button>
-          <button type="button" class="provider" data-provider="custom" aria-pressed="false"><svg><use href="#link"/></svg><strong>Outro servidor</strong><small>OmniRoute ou similar</small><span class="selection-dot"></span></button>
+          <button type="button" class="provider" data-provider="custom" aria-pressed="false"><svg><use href="#link"/></svg><strong>Outro servidor</strong><small>API compatível com OpenAI</small><span class="selection-dot"></span></button>
         </div>
         <div id="connection-fields" hidden>
           <div class="provider-note"><p id="provider-description"></p><button type="button" class="text-button" id="help">Como conseguir o acesso <span>↗</span></button></div>

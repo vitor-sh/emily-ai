@@ -106,6 +106,7 @@ def test_todo_instalador_oferece_senha_e_visitante_sem_ler_env_privado(monkeypat
     publico = tmp_path / "visitante"
     monkeypatch.setenv("EMILY_PUBLIC_HOME", str(publico))
     monkeypatch.delenv("EMILY_PUBLIC_MODE", raising=False)
+    monkeypatch.delenv("EMILY_ACESSO_PRIVADO", raising=False)  # Simula boot antes de qualquer perfil.
     inicio._gravar(publico, "configuracao.json", json.dumps({**configuracao("Rafa"), "concluido": True}))
     chamadas = []
     monkeypatch.setattr(acesso_windows, "_reabrir", lambda: chamadas.append("reabrir"))

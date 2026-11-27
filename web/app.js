@@ -92,6 +92,11 @@ function oficina() {
     ]),
     abrir_app: () => true,
     uso_contexto: () => ({context:{percent:37.5, used:375000, limit:1000000, effective_limit:950000, model:'kr/claude-sonnet-5.5', source:'Catálogo do provedor omniroute'}}),
+    provedor_publico_estado: () => ({ disponivel: false }),
+    provedor_publico_modelos: () => ({ ok: false, mensagem: 'Prévia sem conexão com a API.' }),
+    provedor_publico_testar: () => ({ ok: false, mensagem: 'Prévia sem conexão com a API.' }),
+    provedor_publico_salvar: () => ({ ok: false, mensagem: 'Prévia sem conexão com a API.' }),
+    provedor_publico_ajuda: () => false,
     estado_automacao: () => ({ monitor_downloads: true, monitor_discord: false,
       mudo: false, autonomia_experimental: false, discord_seguir_call: false,
       audio_preprocess_denoise: true, audio_preprocess_normalize: true,
@@ -675,12 +680,14 @@ const svg = (d, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24">${d}</svg>
 const IMAGENS_MARCA_MODELO = {
   anthropic: 'editor-assets/claude-estrela.webp',
   openai: 'editor-assets/openai-favicon.webp',
+  omniroute: 'assets/omniroute.svg',
 };
 const marcaDoModelo = id => /^(?:[^/]+\/)?claude-/i.test(id || '') ? 'anthropic'
   : /^(?:[^/]+\/)?gpt-/i.test(id || '') ? 'openai' : '';
 const MARCAS_MODELO = {
   anthropic: `<img class="pi-ico pi-marca pi-marca-anthropic" src="${IMAGENS_MARCA_MODELO.anthropic}" alt="" aria-hidden="true">`,
   openai: `<img class="pi-ico pi-marca pi-marca-openai" src="editor-assets/openai-preto.svg?v=20261008-icone" alt="" aria-hidden="true">`,
+  omniroute: `<img class="pi-ico pi-marca" src="assets/omniroute.svg" alt="" aria-hidden="true">`,
 };
 
 /* ════════════════════════════════════════════════════════════════
@@ -4696,6 +4703,9 @@ const CONFIG_GRUPOS = [
     { id: 'visual', titulo: 'Agente visual', ico: 'cursor', tom: 'areia', sobre: 'Modelo que vê e controla a tela', busca: 'modelo thinking raciocínio tela teclado' },
     { id: 'discord', titulo: 'Modelo do Discord', ico: 'robo', tom: 'rosa', sobre: 'Quem responde no servidor', busca: 'respostas cérebro modelo' },
   ] },
+  { nome: 'Conexão', paginas: [
+    { id: 'provedor', titulo: 'Conexão de IA', ico: 'cerebro', tom: 'coral', sobre: 'OmniRoute e seus modelos', busca: 'omniroute api endpoint provedor modelos chave openai kiro' },
+  ] },
   { nome: 'Dados', paginas: [
     { id: 'memoria', titulo: 'Memória', ico: 'cerebro', tom: 'coral', sobre: 'O que ela lembra de você e dos outros', busca: 'você pessoas discord unificada fatos' },
   ] },
@@ -5024,6 +5034,65 @@ function ligarPermissoes() {
   }
 }
 
+function ligarProvedorPublico(estado) {
+  const box = $('#cfg-provedor');
+  if (!box) return;
+  if (!estado.disponivel) { box.closest('.secao').hidden = true; return; }
+  let modelos = [...new Set([...(estado.modelos || []), estado.modelo].filter(Boolean))];
+  let recibo = '', ocupado = false;
+  const base = $('#cfg-provedor-base'), chave = $('#cfg-provedor-chave'), modelo = $('#cfg-provedor-modelo');
+  const consentimento = $('#cfg-provedor-consentimento'), testar = $('#cfg-provedor-testar');
+  base.value = estado.base || '';
+  chave.placeholder = estado.tem_chave ? 'Deixe vazio para manter a chave salva' : 'Cole a chave do OmniRoute';
+  const aviso = (texto, erro = false) => {
+    const el = $('#cfg-provedor-status'); el.textContent = texto;
+    el.style.color = erro ? 'var(--erro)' : 'var(--ok)';
+  };
+  const payload = () => ({ nome: estado.nome, provedor: 'omniroute', base: base.value,
+    modelo: modelo.value, chave: chave.value, manter_chave: !!estado.tem_chave,
+    modelos, voz: estado.voz || { ativa: false }, microfone: estado.microfone || { ativo: false },
+    discord: { ...(estado.discord || { ativo: false }), manter_token: true },
+    voz: { ...estado.voz, manter_chave: true }, microfone: { ...estado.microfone, manter_chave: true } });
+  const atualizar = () => {
+    testar.disabled = ocupado || !consentimento.checked || !base.value.trim() || !modelo.value;
+    $$('input, select, button', box).forEach(el => { el.disabled = ocupado || (el === testar && testar.disabled); });
+  };
+  const desenharModelos = () => {
+    const escolhido = modelo.value || estado.modelo || modelos[0] || '';
+    modelo.replaceChildren();
+    for (const id of modelos) { const option = document.createElement('option'); option.value = id; option.textContent = id; modelo.append(option); }
+    modelo.value = modelos.includes(escolhido) ? escolhido : (modelos[0] || '');
+    $('#cfg-provedor-contagem').textContent = `${modelos.length} modelos disponíveis para o chat.`;
+  };
+  const invalidar = () => { recibo = ''; aviso(''); atualizar(); };
+  [base, chave].forEach(el => el.addEventListener('input', invalidar));
+  modelo.addEventListener('change', invalidar);
+  consentimento.addEventListener('change', atualizar);
+  $('#cfg-provedor-ajuda').onclick = () => tenta('provedor_publico_ajuda');
+  $('#cfg-provedor-modelos').onclick = async () => {
+    ocupado = true; aviso('Buscando os modelos disponíveis…'); atualizar();
+    const r = await tenta('provedor_publico_modelos', payload());
+    if (r?.ok) {
+      const atual = modelo.value || estado.modelo;
+      modelos = [...new Set([...r.modelos, atual].filter(Boolean))];
+      desenharModelos(); modelo.value = modelos.includes(atual) ? atual : modelos[0];
+      aviso('Lista carregada. Escolha o modelo e teste para salvar.');
+    } else aviso(r?.mensagem || 'Não consegui carregar os modelos.', true);
+    ocupado = false; atualizar();
+  };
+  testar.onclick = async () => {
+    ocupado = true; aviso('Conferindo uma resposta curta do modelo…'); atualizar();
+    const dados = payload();
+    const teste = await tenta('provedor_publico_testar', dados);
+    recibo = teste?.recibo || '';
+    const r = recibo ? await tenta('provedor_publico_salvar', dados, recibo) : teste;
+    aviso(r?.mensagem || 'Não consegui salvar a conexão.', !r?.ok);
+    if (r?.ok) { chave.value = ''; estado.tem_chave = true; }
+    ocupado = false; atualizar();
+  };
+  desenharModelos(); atualizar();
+}
+
 async function montarConfig() {
   const corpo = $('#cfg-corpo');
   if (!corpo) return;
@@ -5034,13 +5103,13 @@ async function montarConfig() {
      controle de Discord agora é "Acompanhar o Discord", na Automação.
      "Abrir rápido" e as opções de downloads saíram a pedido do Vitor —
      desatualizadas; as ferramentas de download continuam no chat. */
-  const [autom, fatos, sis, pessoas, vol, discordMod, pttTecla, gateway, visualMod, perms] = await Promise.all([
+  const [autom, fatos, sis, pessoas, vol, discordMod, pttTecla, gateway, visualMod, perms, provedor] = await Promise.all([
     tenta('estado_automacao'),
     tenta('listar_memoria'), tenta('sistema'),
     tenta('listar_pessoas_discord'),
     tenta('volume_voz'), tenta('discord_modelo'), tenta('ptt_tecla_estado'),
     tenta('gateway_endpoint_estado'), tenta('visual_modelo_estado'),
-    tenta('permissoes_estado'),
+    tenta('permissoes_estado'), tenta('provedor_publico_estado'),
   ]);
   /* As TVs são leitura de arquivo local (tvs_salvas.json): barata e não
      depende de rede. Vai em chamada separada pra a tela não esperar nada. */
@@ -5062,6 +5131,18 @@ async function montarConfig() {
   ESTADO.visualMod = visualMod || {};
   ESTADO.discordMod = dm;   // ligarConfig() lê daqui (fora do escopo desta fn)
   corpo.innerHTML =
+    secao('Conexão de IA', `<div id="cfg-provedor" class="cfg-provedor">
+      <div class="cfg-provedor-marca"><img src="assets/omniroute.svg" alt="" width="48" height="48"><div><strong>OmniRoute</strong><small>Um endereço para os modelos que você conectou</small></div></div>
+      <p class="secao-nota">A conexão usa a API compatível com OpenAI. O endpoint é o endereço do seu OmniRoute, não o do Kiro ou da Anthropic.</p>
+      <label class="campo"><span>Endereço da API</span><input id="cfg-provedor-base" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:20128/v1"></label>
+      <label class="campo"><span>Chave de acesso</span><input id="cfg-provedor-chave" type="password" autocomplete="off" spellcheck="false" placeholder="Cole a chave do OmniRoute"><small>A chave salva não é exibida. Deixe vazio para mantê-la.</small></label>
+      <div class="cfg-provedor-acoes"><button class="btn-linha" id="cfg-provedor-modelos" type="button">Buscar modelos</button><button class="btn-linha" id="cfg-provedor-ajuda" type="button">Guia do OmniRoute</button></div>
+      <label class="campo"><span>Modelo para conversar</span><select id="cfg-provedor-modelo"></select></label>
+      <p class="secao-nota" id="cfg-provedor-contagem"></p>
+      <label class="cfg-provedor-consentimento"><input id="cfg-provedor-consentimento" type="checkbox"><span>Entendo que as mensagens são enviadas ao serviço escolhido e que o uso pode ter custos.</span></label>
+      <button class="btn-linha destaque" id="cfg-provedor-testar" type="button" disabled>Testar e salvar conexão</button>
+      <p class="secao-nota" id="cfg-provedor-status" role="status" aria-live="polite"></p>
+    </div>`, 'Os modelos disponíveis aparecem no seletor do chat depois que você salvar e reabrir a Emily. Chats e memórias deste espaço não mudam.', '', 'provedor') +
     secao('Automação',
       `<div class="lista">
          ${linhaChave('monitor_discord', ICO.chat, (a.discord_cloud ? 'Acompanhar o Discord na nuvem' : 'Acompanhar o Discord neste PC'),
@@ -5196,7 +5277,10 @@ async function montarConfig() {
       `<div id="cfg-atualizacao"><p class="secao-nota">Verificando…</p></div>`,
       'O código e os recursos da Emily são atualizados direto da pasta do projeto. Bibliotecas nativas novas ainda podem exigir recompilação.', '', 'atualizacao');
 
+  $('[data-cfg-abrir="provedor"]').hidden = !provedor?.disponivel;
+  if (ESTADO.cfgPagina === 'provedor' && !provedor?.disponivel) ESTADO.cfgPagina = 'aparencia';
   selecionarConfig(ESTADO.cfgPagina, { rolar: false });
+  ligarProvedorPublico(provedor || {});
   window.EmilyUsage?.render();
   ligarConfig();
   atualizarGatewayEndpoint(gateway);
@@ -6542,7 +6626,7 @@ async function carregarSeletores() {
 }
 // Agrupa apenas na apresentação: a escolha continua enviando o provedor real.
 const marcaProvedorChat = p => p && (p.id === 'omniroute' || p.id === 'anthropic' || p.id === 'claude') ? 'anthropic'
-  : p && p.id === 'openai' ? 'openai' : '';
+  : p && p.id === 'publico' ? 'omniroute' : p && p.id === 'openai' ? 'openai' : '';
 const ehClaudeChat = m => /(?:^|\/)claude-/i.test(m.id || '');
 // Versão mais nova primeiro (5.5 > 5 > 4.8...). O sort é estável, então
 // empates de versão mantêm a ordem do .env (EMILY_PROVEDOR_*_MODELOS).

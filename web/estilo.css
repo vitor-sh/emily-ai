@@ -3758,6 +3758,19 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 #btn-uso-contexto circle { fill:none; stroke-width:4; }
 #btn-uso-contexto .contexto-trilha { stroke:rgba(255,255,255,.28); }
 #btn-uso-contexto .contexto-progresso { stroke:var(--t-f4a66b, #f4a66b); stroke-linecap:round; stroke-dasharray:100.53; stroke-dashoffset:calc(100.53 - 1.0053 * var(--contexto-progresso, 0)); transition:stroke-dashoffset .4s ease; }
+.cfg-provedor { max-width: 620px; }
+.cfg-provedor-marca { display:flex; align-items:center; gap:14px; margin-bottom:22px; }
+.cfg-provedor-marca img { border-radius:12px; box-shadow:0 5px 20px #e54d5e24; }
+.cfg-provedor-marca strong { display:block; font-size:21px; }
+.cfg-provedor-marca small { display:block; color:var(--txt-3); margin-top:4px; }
+.cfg-provedor .campo { display:block; margin-top:20px; }
+.cfg-provedor .campo > span { display:block; margin-bottom:8px; }
+.cfg-provedor .campo small { display:block; color:var(--txt-3); margin-top:7px; }
+.cfg-provedor select { width:100%; min-height:44px; }
+.cfg-provedor-acoes { display:flex; flex-wrap:wrap; gap:9px; margin-top:18px; }
+.cfg-provedor-consentimento { display:flex; gap:9px; align-items:flex-start; color:var(--txt-2); font-size:12px; line-height:1.6; margin:22px 0 16px; }
+.cfg-provedor-consentimento input { flex:0 0 auto; margin-top:3px; }
+#cfg-provedor-status { min-height:20px; margin-top:15px; }
 .cfg-modelos-intro { color:var(--txt-2); font-size:13px; line-height:1.6; margin:0 0 24px; }
 .passo-contexto.trabalhando .passo-fala-marca { animation:pulsar-contexto 1.4s ease-in-out infinite; }
 @keyframes pulsar-contexto { 50% { opacity:.35; } }

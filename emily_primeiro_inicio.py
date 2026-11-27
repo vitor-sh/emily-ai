@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 PROVEDORES = {
+    "omniroute": {"nome": "OmniRoute", "base": "", "ajuda": "https://github.com/cheaper-inference/OmniRoute"},
     "openrouter": {"nome": "OpenRouter", "base": "https://openrouter.ai/api/v1",
                    "ajuda": "https://openrouter.ai/settings/keys"},
     "openai": {"nome": "OpenAI", "base": "https://api.openai.com/v1",
@@ -146,6 +147,18 @@ def _url(valor: str) -> str:
     return urlunsplit((p.scheme, p.netloc, caminho, "", ""))
 
 
+def _modelos_disponiveis(valor) -> list[str]:
+    if not isinstance(valor, list) or len(valor) > 2000:
+        raise ErroConfiguracao("A lista de modelos é inválida.")
+    modelos = []
+    for modelo in valor:
+        if (not isinstance(modelo, str) or not modelo.strip() or len(modelo) > 180
+                or any(c in modelo for c in "\r\n\x00")):
+            raise ErroConfiguracao("Confira os nomes dos modelos.")
+        modelos.append(modelo.strip())
+    return list(dict.fromkeys(modelos))
+
+
 def normalizar(dados: dict) -> dict:
     if not isinstance(dados, dict):
         raise ErroConfiguracao("Confira os campos da configuração.")
@@ -164,7 +177,7 @@ def normalizar(dados: dict) -> dict:
         raise ErroConfiguracao("A chave parece incompleta ou contém uma quebra de linha. Cole novamente.")
     if len(modelo) > 180 or any(c in modelo for c in "\r\n\x00"):
         raise ErroConfiguracao("Confira o nome do modelo.")
-    base = _url(PROVEDORES[provedor]["base"] if provedor != "custom" else str(dados.get("base", "")))
+    base = _url(str(dados.get("base", "")) if provedor in {"custom", "omniroute"} else PROVEDORES[provedor]["base"])
     if provedor == "ollama":
         chave = ""
     elif not chave:
@@ -177,6 +190,10 @@ def normalizar(dados: dict) -> dict:
         cfg["microfone"] = normalizar_microfone(dados["microfone"])
     if "discord" in dados:
         cfg["discord"] = normalizar_discord(dados["discord"])
+    if "modelos" in dados:
+        cfg["modelos"] = _modelos_disponiveis(dados["modelos"])
+        if modelo and modelo not in cfg["modelos"]:
+            cfg["modelos"].insert(0, modelo)
     return cfg
 
 
@@ -274,6 +291,7 @@ class ApiPrimeiroInicio:
         return {"provedores": PROVEDORES, "nome": cfg.get("nome", ""),
                 "provedor": cfg.get("provedor", ""), "base": cfg.get("base", ""),
                 "modelo": cfg.get("modelo", ""), "tem_chave": bool(cfg.get("chave")),
+                "modelos": cfg.get("modelos", []),
                 "discord": {"ativo": cfg.get("discord", {}).get("ativo", False), "tem_token": bool(cfg.get("discord", {}).get("token")), "canais": cfg.get("discord", {}).get("canais", [])},
                 "microfone": {"ativo": cfg.get("microfone", {}).get("ativo", False), "tem_chave": bool(cfg.get("microfone", {}).get("chave"))},
                 "voz": {"ativa": cfg.get("voz", {}).get("ativa", False), "id": cfg.get("voz", {}).get("id", VOZ_EMILY), "tem_chave": bool(cfg.get("voz", {}).get("chave"))},
@@ -440,11 +458,14 @@ def aplicar(perfil: Path, cfg: dict) -> None:
     cfg = normalizar(cfg)
     if not cfg["modelo"]:
         raise ErroConfiguracao("Escolha um modelo antes de abrir a Emily.")
+    nome_provedor = PROVEDORES[cfg["provedor"]]["nome"]
+    modelos = ",".join(cfg.get("modelos") or [cfg["modelo"]])
     env = ("# >>> provedor: publico\n"
+           f"EMILY_PROVEDOR_PUBLICO_NOME={nome_provedor}\n"
            f"EMILY_PROVEDOR_PUBLICO_BASE={cfg['base']}\n"
            "EMILY_PROVEDOR_PUBLICO_CHAVE=EMILY_PUBLIC_LLM_KEY\n"
            f"EMILY_PROVEDOR_PUBLICO_MODELO={cfg['modelo']}\n"
-           f"EMILY_PROVEDOR_PUBLICO_MODELOS={cfg['modelo']}\n"
+           f"EMILY_PROVEDOR_PUBLICO_MODELOS={modelos}\n"
            f"EMILY_PROVEDOR_PUBLICO_TIPO={'ollama' if cfg['provedor'] == 'ollama' else 'openai'}\n"
            f"EMILY_PROVEDOR_PUBLICO_SEM_CHAVE={int(cfg['provedor'] == 'ollama')}\n"
            "# <<< provedor: publico\n")

@@ -2,9 +2,9 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  let etapa = 0, provedor = '', recibo = '', ocupado = false, api = null, anterior = {}, salvo = false;
+  let etapa = 0, provedor = '', recibo = '', ocupado = false, api = null, anterior = {}, salvo = false, modelos = [], validados = {};
   const payload = () => ({nome: $('name').value, provedor, base: $('base').value,
-    modelo: $('model').value, chave: $('key').value, manter_chave: !!anterior.tem_chave, voz: {ativa: $('voice-enabled').checked, chave: $('voice-key').value, id: $('voice-id').value, manter_chave: !!anterior.voz?.tem_chave}, microfone: {ativo: $('mic-enabled').checked, chave: $('mic-key').value, manter_chave: !!anterior.microfone?.tem_chave}, discord: {ativo: $('discord-enabled').checked, token: $('discord-token').value, canais: $('discord-channels').value, manter_token: !!anterior.discord?.tem_token}});
+    modelo: $('model').value, chave: $('key').value, manter_chave: !!anterior.tem_chave, modelos, voz: {ativa: $('voice-enabled').checked, chave: $('voice-key').value, id: $('voice-id').value, manter_chave: !!anterior.voz?.tem_chave}, microfone: {ativo: $('mic-enabled').checked, chave: $('mic-key').value, manter_chave: !!anterior.microfone?.tem_chave}, discord: {ativo: $('discord-enabled').checked, token: $('discord-token').value, canais: $('discord-channels').value, manter_token: !!anterior.discord?.tem_token}});
   function mensagem(id, texto, tipo = '') {
     const el = $(id); el.textContent = texto; el.className = `notice ${tipo}`; el.hidden = !texto;
   }
@@ -16,7 +16,7 @@
     $('test').setAttribute('aria-busy', String(ocupado));
     $('test').querySelector('.spinner').hidden = !ocupado;
   }
-  function invalidar() { recibo = ''; mensagem('connection-message', ''); atualizar(); }
+  function invalidar() { recibo = ''; validados = {}; mensagem('connection-message', ''); atualizar(); }
   function mostrar(n) {
     etapa = n;
     document.querySelectorAll('.page').forEach(el => { el.hidden = true; });
@@ -38,19 +38,21 @@
     if (ocupado) return;
     provedor = id; invalidar();
     document.querySelectorAll('.provider').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.provider === id)));
-    $('connection-fields').hidden = false; $('base-field').hidden = id !== 'custom';
+    $('connection-fields').hidden = false; $('base-field').hidden = !['custom', 'omniroute'].includes(id);
     $('key-field').hidden = id === 'ollama'; $('help').hidden = id === 'custom';
     $('key').value = ''; $('key').type = 'password'; $('show-key').setAttribute('aria-pressed', 'false');
     $('show-key').setAttribute('aria-label', 'Mostrar chave');
-    if (!restaurar) { $('model').value = ''; $('model-options').replaceChildren(); }
+    if (!restaurar) { $('model').value = ''; $('model-options').replaceChildren(); modelos = []; }
     const descricoes = {
+      omniroute: 'Conecte seu OmniRoute pelo endereço da API compatível com OpenAI. Os modelos liberados na sua instalação aparecem aqui automaticamente.',
       openrouter: 'Crie uma chave na sua conta OpenRouter e cole abaixo. Cada modelo tem suas próprias condições e custos.',
       openai: 'Use uma chave da plataforma de API da OpenAI. A assinatura do ChatGPT é separada do uso da API.',
       ollama: 'O Ollama precisa estar aberto com um modelo já instalado. Modelos locais usam a memória e o processamento do seu computador.',
-      custom: 'Conecte um servidor compatível com OpenAI, como seu OmniRoute. Use o endereço e a chave fornecidos por ele.'
+      custom: 'Conecte outro servidor compatível com OpenAI. Use o endereço e a chave fornecidos por ele.'
     };
     $('provider-description').textContent = descricoes[id];
-    $('help').innerHTML = id === 'ollama' ? 'Onde instalar o Ollama <span>↗</span>' : 'Como conseguir minha chave <span>↗</span>';
+    $('help').innerHTML = id === 'ollama' ? 'Onde instalar o Ollama <span>↗</span>' : (id === 'omniroute' ? 'Abrir o guia do OmniRoute <span>↗</span>' : 'Como conseguir minha chave <span>↗</span>');
+    $('base').placeholder = id === 'omniroute' ? 'http://localhost:20128/v1' : 'https://seu-servidor.com/v1';
     $('test-cost').textContent = id === 'ollama' ? 'O teste usa o modelo do seu servidor local. A primeira resposta pode demorar enquanto ele carrega.' : 'O teste envia uma mensagem curta à IA e pode consumir saldo do serviço.';
     const podeManter = anterior.tem_chave && anterior.provedor === id;
     $('key').placeholder = podeManter ? 'Deixe vazio para manter a chave salva' : 'Cole sua chave aqui';
@@ -65,6 +67,7 @@
   }
   $('next').addEventListener('click', async () => {
     if (ocupado || !api) return;
+    if (etapa === 0 && !recibo && validados.nome === $('name').value && validados.provedor === provedor) recibo = validados.recibo;
     if (etapa === 0) {
       const nome = $('name').value.trim();
       if (!nome) { mensagem('global-message', 'Antes de começar, me conta como posso te chamar.', 'error'); $('name').focus(); return; }
@@ -76,7 +79,9 @@
       $('review-model').textContent = $('model').value.trim();
       mostrar(2);
     } else if (etapa === 2 && $('consent').checked) {
-      const resultado = await chamar('concluir', payload(), recibo, true);
+      const dados = payload();
+      dados.modelos = [...new Set([...modelos, dados.modelo].filter(Boolean))];
+      const resultado = await chamar('concluir', dados, recibo, true);
       if (resultado?.ok) { salvo = true; $('key').value = ''; $('voice-key').value = ''; $('mic-key').value = ''; $('discord-token').value = ''; $('voice-audio').pause(); $('voice-audio').removeAttribute('src'); mostrar(3); }
       else mensagem('global-message', resultado?.mensagem || 'Não consegui salvar. Tente novamente.', 'error');
     } else if (etapa === 3 && salvo) {
@@ -100,7 +105,9 @@
     const resultado = await chamar('modelos', payload());
     if (resultado?.ok) {
       $('model-options').replaceChildren();
-      for (const modelo of resultado.modelos) { const option = document.createElement('option'); option.value = modelo; $('model-options').append(option); }
+      modelos = resultado.modelos;
+      for (const modelo of modelos) { const option = document.createElement('option'); option.value = modelo; $('model-options').append(option); }
+      if (!$('model').value && modelos.length) $('model').value = modelos[0];
       $('model-help').textContent = `${resultado.modelos.length} modelos encontrados. Digite para filtrar ou escolher.`;
       mensagem('connection-message', 'Lista carregada. Escolha um modelo e teste a conexão.'); $('model').focus();
     } else mensagem('connection-message', resultado?.mensagem || 'Não consegui carregar a lista.', 'error');
@@ -108,7 +115,7 @@
   $('test').addEventListener('click', async () => {
     recibo = ''; mensagem('connection-message', 'Conectando e esperando uma resposta curta da IA…');
     const resultado = await chamar('testar', payload());
-    if (resultado?.ok) { recibo = resultado.recibo; mensagem('connection-message', resultado.mensagem, 'ok'); }
+    if (resultado?.ok) { recibo = resultado.recibo; validados = {nome: $('name').value, provedor, recibo}; mensagem('connection-message', resultado.mensagem, 'ok'); }
     else mensagem('connection-message', resultado?.mensagem || 'Não consegui conectar.', 'error');
     atualizar();
   });
@@ -158,6 +165,10 @@
       $('name').value = anterior.nome || '';
       $('base').value = anterior.base || '';
       $('model').value = anterior.modelo || '';
+      modelos = anterior.modelos || [];
+      $('model-options').replaceChildren();
+      for (const modelo of modelos) { const option = document.createElement('option'); option.value = modelo; $('model-options').append(option); }
+      if (modelos.length) $('model-help').textContent = `${modelos.length} modelos salvos. Busque novamente para atualizar a lista.`;
       if (anterior.provedor) selecionar(anterior.provedor, true);
       mensagem('global-message', anterior.refazer ? 'Sua configuração precisa ser refeita. Seus outros dados foram preservados.' : '');
     } catch (_) { mensagem('global-message', 'Não consegui carregar o perfil. Feche e abra esta janela novamente.', 'error'); api = null; }
