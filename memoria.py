@@ -44,6 +44,8 @@ def _memoria_vazia() -> Dict[str, Any]:
 
 
 def carregar_memoria() -> Dict[str, Any]:
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        _ESTRUTURA_PADRAO["nome_usuario"] = os.getenv("EMILY_USUARIO", "Usuário")
     if not os.path.exists(ARQUIVO):
         return _memoria_vazia()
     try:
@@ -59,6 +61,9 @@ def carregar_memoria() -> Dict[str, Any]:
 
 
 def salvar_memoria(memoria: Dict[str, Any]) -> None:
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return
     try:
         import modo_demo
         if modo_demo.ativo():
@@ -131,6 +136,9 @@ def adicionar_fato(fato: str, usar_llm: bool = True) -> bool:
     """
     Adiciona um fato à memória somente se ele trouxer informação NOVA.
     """
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return False
     fato = fato.strip()
     if not fato:
         return False
@@ -189,7 +197,8 @@ def remover_fato_por_indice(idx: int) -> bool:
 
 
 def listar_fatos() -> List[str]:
-    return carregar_memoria().get("fatos", [])
+    from perfil_local import memoria_ativa
+    return carregar_memoria().get("fatos", []) if memoria_ativa() else []
 
 
 # ─────────────────────────────────────────────────────────────
@@ -291,6 +300,9 @@ def registrar_pedido(pedido: str) -> None:
             return
     except Exception:
         pass
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return
     if not pedido:
         return
     mem = carregar_memoria()
@@ -309,6 +321,9 @@ def registrar_pedido(pedido: str) -> None:
 # ──────────────────────────────────────────────────────────────
 
 def formatar_para_prompt(memoria: Optional[Dict[str, Any]] = None) -> str:
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return ""
     if memoria is None:
         memoria = carregar_memoria()
     if not memoria:
@@ -448,7 +463,8 @@ def processar_conversa_async(usuario: str, emily: str) -> None:
     Chamado após cada resposta completa da Emily, mas só tenta a cada N
     mensagens (não em toda). O prompt já é rígido — por padrão devolve [].
     """
-    if not _deve_extrair_agora():
+    from perfil_local import memoria_ativa
+    if not memoria_ativa() or not _deve_extrair_agora():
         return
 
     def _worker():

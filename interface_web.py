@@ -4494,8 +4494,8 @@ class Api:
     def add_fato(self, texto: str) -> bool:
         try:
             import ferramentas
-            ferramentas.executar("guardar_fato", {"fato": texto})
-            return True
+            resultado = ferramentas.executar_estruturado("guardar_fato", {"fato": texto})
+            return bool(resultado.ok)
         except Exception as e:  # noqa: BLE001
             _log(f"add_fato: {e}")
             return False
@@ -4700,6 +4700,25 @@ class Api:
             return False
         from emily_primeiro_inicio import ApiPrimeiroInicio, pasta_perfil
         return ApiPrimeiroInicio(pasta_perfil()).ajuda("omniroute")
+
+    def personalizacao_publica_salvar(self, escolhas: dict) -> dict:
+        if os.getenv("EMILY_PUBLIC_MODE") != "1":
+            return {"ok": False, "mensagem": "Essa personalização pertence ao espaço independente."}
+        try:
+            from perfil_local import salvar_runtime
+            return {"ok": True, "experiencia": salvar_runtime(escolhas),
+                    "mensagem": "Personalização salva. Suas conversas e memórias continuam neste espaço."}
+        except (ValueError, OSError) as erro:
+            return {"ok": False, "mensagem": str(erro)}
+
+    def sair_para_perfis(self, confirmar: bool = False) -> dict:
+        if os.name != "nt" or not getattr(sys, "frozen", False):
+            return {"ok": False, "mensagem": "A troca de perfil está disponível no aplicativo Windows instalado."}
+        if confirmar is not True:
+            return {"ok": False, "mensagem": "Confirme que deseja sair para a seleção de perfil."}
+        import acesso_windows
+        acesso_windows.trocar_perfil()
+        return {"ok": True}
 
     # ── Sistema e janela ──────────────────────────────────────────
 

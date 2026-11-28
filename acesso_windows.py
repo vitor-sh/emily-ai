@@ -117,6 +117,14 @@ class ApiAcesso:
         segredo = abrir_privado(senha, self._verificador)
         if segredo is None:
             return {"ok": False, "mensagem": "Senha incorreta ou perfil privado indisponível. Tente novamente ou entre sem senha."}
+        try:
+            # Só escondemos a tela depois de conseguir preservar o desbloqueio.
+            # Assim a próxima abertura entra direto, sem pedir a senha de novo.
+            from acesso_memoria_windows import guardar as guardar_protegido
+            guardar_protegido(segredo)
+            lembrar_escolha("privado")
+        except OSError:
+            return {"ok": False, "mensagem": "Não consegui salvar a entrada automática nesta conta do Windows. Verifique o acesso à pasta local da Emily e tente novamente."}
         self._segredo = segredo
         self.escolha = "privado"
         if self._window:
@@ -126,6 +134,7 @@ class ApiAcesso:
     def entrar_visitante(self) -> dict:
         from emily_primeiro_inicio import carregar
         self.escolha = "visitante" if carregar(self._perfil) else "configurar_visitante"
+        lembrar_escolha("visitante")
         if self._window:
             self._window.destroy()
         return {"ok": True}
@@ -148,12 +157,43 @@ def _reabrir() -> None:
     os.execv(sys.executable, argumentos)
 
 
+def _arquivo_ultimo_perfil() -> Path:
+    return Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "Emily" / "ultimo-perfil.txt"
+
+
+def lembrar_escolha(perfil: str) -> None:
+    """Só o nome do perfil; nunca senha, chave ou conteúdo privado."""
+    if perfil not in {"privado", "visitante"}:
+        raise ErroAcesso("Perfil de entrada inválido.")
+    caminho = _arquivo_ultimo_perfil()
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    temporario = caminho.with_suffix(".tmp")
+    temporario.write_text(perfil, encoding="ascii")
+    os.replace(temporario, caminho)
+
+
+def ultima_escolha() -> str:
+    try:
+        escolha = _arquivo_ultimo_perfil().read_text(encoding="ascii").strip()
+        return escolha if escolha in {"privado", "visitante"} else ""
+    except OSError:
+        return ""
+
+
+def esquecer_escolha() -> None:
+    """Sair só esquece a entrada automática; os dados continuam intactos."""
+    from acesso_memoria_windows import apagar as apagar_protegido
+    apagar_protegido()
+    for caminho in (_arquivo_ultimo_perfil(), _arquivo_ultimo_perfil().with_name("trocar-perfil.txt")):
+        try:
+            caminho.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def trocar_perfil() -> None:
-    """Fecha o processo atual e volta à escolha, sem reutilizar seus dados."""
-    privado = os.getenv("EMILY_PUBLIC_MODE") == "1"
-    marcador = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "Emily" / "trocar-perfil.txt"
-    marcador.parent.mkdir(parents=True, exist_ok=True)
-    marcador.write_text("privado" if privado else "visitante", encoding="ascii")
+    """Volta à seleção sem reutilizar dados nem escolher outro perfil sozinho."""
+    esquecer_escolha()
     _reabrir()
 
 
@@ -179,6 +219,23 @@ def garantir_acesso() -> None:
     if os.getenv("EMILY_ACESSO_PRIVADO") == "1":
         return
     destino = _destino_troca()
+    if not destino:
+        destino = ultima_escolha()
+        if destino == "privado":
+            from acesso_memoria_windows import carregar as carregar_protegido
+            segredo_automatico = carregar_protegido()
+            if segredo_automatico is not None and _verificador() is not None:
+                from dotenv import dotenv_values
+                import io
+                for chave, valor in dotenv_values(stream=io.StringIO(segredo_automatico.decode("utf-8"))).items():
+                    if chave and valor is not None:
+                        os.environ[chave] = valor
+                os.environ["EMILY_ACESSO_PRIVADO"] = "1"
+                os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+                return
+            # Cópia inválida/ausente: volta à tela sem marcar desbloqueio.
+            esquecer_escolha()
+            destino = ""
     if destino == "visitante":
         os.environ["EMILY_PUBLIC_MODE"] = "1"
     elif destino == "privado":
@@ -203,6 +260,9 @@ def garantir_acesso() -> None:
                     os.environ[chave] = valor
             os.environ["EMILY_ACESSO_PRIVADO"] = "1"
             os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+            from acesso_memoria_windows import guardar as guardar_protegido
+            guardar_protegido(segredo)
+            lembrar_escolha("privado")
             return
         if escolha == "configurar_visitante":
             if not configurar(perfil):

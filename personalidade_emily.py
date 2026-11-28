@@ -149,4 +149,7 @@ def aplicar_preferencias(persona: str, nome: str = "", extra: str = "") -> str:
         base += ("\n\n<instrucoes_do_usuario>\n"
                  "O dono ajustou como você deve agir. Siga isto, mantendo sua "
                  f"personalidade:\n{extra}\n</instrucoes_do_usuario>")
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        from perfil_local import bloco_personalidade
+        base += bloco_personalidade()
     return base

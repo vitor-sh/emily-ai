@@ -13,8 +13,8 @@
     <div class="story-foot"><span class="tiny-dot"></span> Seu espaço. Suas escolhas.</div>
   </aside>
   <main class="workspace">
-    <header class="topline"><span>Vamos começar</span><span class="counter" id="counter">01 <span>/ 03</span></span></header>
-    <ol class="steps" aria-label="Etapas da configuração"><li class="active" data-step="0"><span>1</span>Olá</li><li data-step="1"><span>2</span>Conexão</li><li data-step="2"><span>3</span>Tudo pronto</li></ol>
+    <header class="topline"><span>Vamos começar</span><span class="counter" id="counter">01 <span>/ 05</span></span></header>
+    <ol class="steps" aria-label="Etapas da configuração"><li class="active" data-step="0"><span>1</span>Olá</li><li data-step="1"><span>2</span>Conexão</li><li data-step="2"><span>3</span>Seu jeito</li><li data-step="3"><span>4</span>Privacidade</li><li data-step="4"><span>5</span>Pronto</li></ol>
     <div id="global-message" class="notice" role="status" hidden></div>
     <div class="pages">
       <section class="page" id="page-0" aria-labelledby="title-0">
@@ -40,8 +40,32 @@
           <div id="connection-message" class="notice" role="status" hidden></div>
         </div>
       </section>
-      <section class="page" id="page-2" aria-labelledby="title-2" hidden>
-        <div class="ready-symbol" aria-hidden="true"><svg><use href="#check"/></svg></div><span class="section-kicker">CONEXÃO CONFERIDA</span><h1 id="title-2">Tudo pronto,<br><span id="review-name">vamos lá</span>.</h1><p class="lead">Esse é o começo da sua Emily. Se quiser, prepare a voz, o microfone e o Discord agora. Tudo é opcional.</p>
+      <section class="page experience-page" id="page-2" aria-labelledby="title-2" hidden>
+        <span class="section-kicker">DO SEU JEITO</span><h1 id="title-2">Como você quer<br>que eu seja?</h1><p class="lead">Escolha um ponto de partida. Sem personagem engessada: a conversa continua natural, e você pode mudar tudo depois.</p>
+        <div class="style-grid" role="radiogroup" aria-label="Estilo da Emily">
+          <button type="button" class="style-card selecionado" data-estilo="emily" role="radio" aria-checked="true"><span class="style-symbol">e·</span><strong>Eu, do meu jeito</strong><small>Brincalhona, espontânea e com uma implicância leve de amiga.</small><span class="style-check">escolhida</span></button>
+          <button type="button" class="style-card" data-estilo="direta" role="radio" aria-checked="false"><span class="style-symbol">→</span><strong>Direta</strong><small>Objetiva e prática, sem rodeios nem grosseria.</small><span class="style-check">escolher</span></button>
+          <button type="button" class="style-card" data-estilo="acolhedora" role="radio" aria-checked="false"><span class="style-symbol">○</span><strong>Acolhedora</strong><small>Calma, gentil e paciente, sem exagerar no mel.</small><span class="style-check">escolher</span></button>
+          <button type="button" class="style-card" data-estilo="animada" role="radio" aria-checked="false"><span class="style-symbol">✦</span><strong>Animada</strong><small>Curiosa e alto-astral, com humor sem forçar euforia.</small><span class="style-check">escolher</span></button>
+        </div>
+        <div class="style-preview" id="style-preview" aria-live="polite"><div class="preview-avatar">e<span>·</span></div><div><span class="preview-label">UM OI PRA COMEÇAR</span><p id="style-preview-text">Você de novo? Brincadeira… senta aí. O que vamos fazer hoje?</p><small id="style-preview-sub">Direto ao ponto ou vamos enrolar um pouquinho primeiro?</small></div></div>
+        <h2 class="experience-subtitle">No dia a dia</h2>
+        <div class="size-options" role="radiogroup" aria-label="Tamanho das respostas"><button type="button" data-tamanho="curtas" role="radio" aria-checked="false"><strong>Mais curtas</strong><small>Só o essencial primeiro</small></button><button type="button" class="selecionado" data-tamanho="natural" role="radio" aria-checked="true"><strong>Natural</strong><small>Depende do assunto</small></button><button type="button" data-tamanho="detalhadas" role="radio" aria-checked="false"><strong>Mais detalhadas</strong><small>Contexto e passos claros</small></button></div>
+        <label class="instructions-label" for="custom-instructions">Tem alguma regra só sua? <span>opcional</span></label><textarea id="custom-instructions" rows="3" maxlength="4000" placeholder="Ex.: me chama de Rafa, evita palavrão no trabalho e explica código sem complicar."></textarea><p class="field-help">Suas instruções ficam neste perfil e entram nas conversas. A segurança e os consentimentos continuam valendo.</p>
+      </section>
+      <section class="page experience-page" id="page-3" aria-labelledby="title-3" hidden>
+        <span class="section-kicker">VOCÊ NO CONTROLE</span><h1 id="title-3">O que eu posso<br>fazer por aqui?</h1><p class="lead">Tela, programas e arquivos começam bloqueados. Ative só o que fizer sentido pra você; cada recurso pode ser desligado depois.</p>
+        <div class="permission-grid">
+          <label class="permission-card"><span class="permission-icon"><svg><use href="#eye"/></svg></span><span class="permission-copy"><strong>Ver e controlar a tela</strong><small>Permite capturas e ações com mouse e teclado quando você pedir.</small></span><input type="checkbox" id="allow-screen"><span class="toggle-visual" aria-hidden="true"></span></label>
+          <label class="permission-card"><span class="permission-icon"><svg><use href="#monitor"/></svg></span><span class="permission-copy"><strong>Abrir e controlar programas</strong><small>Permite abrir, fechar e operar aplicativos e comandos autorizados.</small></span><input type="checkbox" id="allow-apps"><span class="toggle-visual" aria-hidden="true"></span></label>
+          <label class="permission-card"><span class="permission-icon"><svg><use href="#link"/></svg></span><span class="permission-copy"><strong>Acessar arquivos</strong><small>Permite ler e organizar arquivos dentro dos limites de segurança.</small></span><input type="checkbox" id="allow-files"><span class="toggle-visual" aria-hidden="true"></span></label>
+        </div>
+        <div class="memory-card"><div><span class="section-kicker">LEMBRAR DE VOCÊ</span><h2>Memória deste espaço</h2><p>Guarda fatos, preferências e contexto para aproxima conversa. A memória comum e a unificada ficam somente neste perfil local.</p></div><label class="memory-switch"><input type="checkbox" id="memory-enabled" checked><span class="toggle-visual" aria-hidden="true"></span><span>Lembrar</span></label></div>
+        <div class="initiative-card"><label class="consent"><input type="checkbox" id="initiative-enabled"><span><strong>Iniciativa experimental</strong><br>Permite pequenas ações úteis por conta própria, dentro dos consentimentos acima. Ações sérias continuam exigindo um pedido explícito.</span></label></div>
+        <div class="local-proof"><svg><use href="#lock"/></svg><div><strong>Seu espaço não herda o perfil de ninguém.</strong><p>Conversas, memória comum, memória unificada, preferências e consentimentos ficam separados neste PC. Sem sincronização com a nuvem do criador.</p></div></div>
+      </section>
+      <section class="page" id="page-4" aria-labelledby="title-4" hidden>
+        <div class="ready-symbol" aria-hidden="true"><svg><use href="#check"/></svg></div><span class="section-kicker">CONEXÃO CONFERIDA</span><h1 id="title-4">Tudo pronto,<br><span id="review-name">vamos lá</span>.</h1><p class="lead">Esse é o começo da sua Emily. Se quiser, prepare a voz, o microfone e o Discord agora. Tudo é opcional.</p>
         <dl class="review"><div><dt>Como vou te chamar</dt><dd id="review-user"></dd></div><div><dt>Conectada com</dt><dd id="review-provider"></dd></div><div><dt>Modelo</dt><dd id="review-model"></dd></div><div><dt>Primeiro passo</dt><dd>Texto e opções escolhidas abaixo</dd></div></dl>
         <div class="privacy-note"><svg><use href="#lock"/></svg><p>Você decide o que ativar. Somente as opções que você ativar serão iniciadas. Sincronização e conexão remota continuam desligadas.</p></div>
         <div class="voice-setup welcome-note"><div><span class="section-kicker">UM OI COM A MINHA VOZ</span><h2>Quer me ouvir também?</h2><p>Opcional. Você pode continuar só com texto e configurar depois.</p>
@@ -54,7 +78,7 @@
       </section>
       <section class="page" id="page-done" hidden><div class="ready-symbol success" aria-hidden="true"><svg><use href="#check"/></svg></div><span class="section-kicker">SEU ESPAÇO ESTÁ PRONTO</span><h1>Agora é com<br>a gente.</h1><p class="lead">Configuração salva. Sua primeira conversa está logo ali.</p><div class="welcome-note"><div class="note-icon"><svg><use href="#spark"/></svg></div><div><strong>Um bom começo?</strong><p>“Oi, Emily. Me conta o que você consegue fazer.”</p></div></div></section>
     </div>
-    <footer class="footer"><button type="button" class="back" id="back" hidden>← Voltar</button><span class="footer-note" id="footer-note">Sem pressa. Você está no controle.</span><button type="button" class="primary" id="next"><span>Vamos começar</span><svg><use href="#arrow"/></svg></button></footer>
+    <footer class="footer"><button type="button" class="back" id="back" hidden>← Voltar</button><span class="footer-note" id="footer-note">Sem pressa. Você está no controle.</span><button type="button" class="primary" id="next" disabled><span>Vamos começar</span><svg><use href="#arrow"/></svg></button></footer>
   </main>
 </div><script src="primeiro-inicio.js"></script>
 </body></html>

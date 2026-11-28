@@ -5034,6 +5034,40 @@ function ligarPermissoes() {
   }
 }
 
+function ligarPersonalizacaoPublica(estado) {
+  const box = $('#cfg-personalizacao');
+  if (!box) return;
+  if (!estado.disponivel) { box.closest('.secao').hidden = true; return; }
+  const escolhas = { ...(estado.experiencia || {}) };
+  const estilos = { emily: 'Eu, do meu jeito', direta: 'Direta', acolhedora: 'Acolhedora', animada: 'Animada' };
+  const estilo = $('#cfg-exp-estilo'), tamanho = $('#cfg-exp-tamanho');
+  estilo.replaceChildren();
+  for (const [id, nome] of Object.entries(estilos)) {
+    const opcao = document.createElement('option'); opcao.value = id; opcao.textContent = nome; estilo.append(opcao);
+  }
+  estilo.value = escolhas.estilo || 'emily';
+  tamanho.value = escolhas.tamanho_respostas || 'natural';
+  $('#cfg-exp-instrucoes').value = escolhas.instrucoes || '';
+  for (const [id, chave] of [['memoria', 'memoria_ativa'], ['iniciativa', 'autonomia_experimental'], ['tela', 'permitir_tela'], ['programas', 'permitir_programas'], ['arquivos', 'permitir_arquivos']]) {
+    const botao = $(`#cfg-exp-${id}`);
+    botao.setAttribute('aria-checked', String(escolhas[chave] ?? (id === 'memoria')));
+    botao.onclick = () => botao.setAttribute('aria-checked', String(botao.getAttribute('aria-checked') !== 'true'));
+  }
+  $('#cfg-exp-salvar').onclick = async () => {
+    const botao = $('#cfg-exp-salvar'); botao.disabled = true;
+    const dados = { estilo: estilo.value, tamanho_respostas: tamanho.value,
+      instrucoes: $('#cfg-exp-instrucoes').value };
+    for (const [id, chave] of [['memoria', 'memoria_ativa'], ['iniciativa', 'autonomia_experimental'], ['tela', 'permitir_tela'], ['programas', 'permitir_programas'], ['arquivos', 'permitir_arquivos']]) {
+      dados[chave] = $(`#cfg-exp-${id}`).getAttribute('aria-checked') === 'true';
+    }
+    const r = await tenta('personalizacao_publica_salvar', dados);
+    const aviso = $('#cfg-exp-status'); aviso.textContent = r?.mensagem || 'Não consegui salvar.';
+    aviso.style.color = r?.ok ? 'var(--ok)' : 'var(--erro)';
+    if (r?.ok) { Object.assign(escolhas, r.experiencia); estado.experiencia = r.experiencia; }
+    botao.disabled = false;
+  };
+}
+
 function ligarProvedorPublico(estado) {
   const box = $('#cfg-provedor');
   if (!box) return;
@@ -5050,7 +5084,7 @@ function ligarProvedorPublico(estado) {
   };
   const payload = () => ({ nome: estado.nome, provedor: 'omniroute', base: base.value,
     modelo: modelo.value, chave: chave.value, manter_chave: !!estado.tem_chave,
-    modelos, voz: estado.voz || { ativa: false }, microfone: estado.microfone || { ativo: false },
+    modelos, experiencia: estado.experiencia || {}, voz: estado.voz || { ativa: false }, microfone: estado.microfone || { ativo: false },
     discord: { ...(estado.discord || { ativo: false }), manter_token: true },
     voz: { ...estado.voz, manter_chave: true }, microfone: { ...estado.microfone, manter_chave: true } });
   const atualizar = () => {
@@ -5143,6 +5177,19 @@ async function montarConfig() {
       <button class="btn-linha destaque" id="cfg-provedor-testar" type="button" disabled>Testar e salvar conexão</button>
       <p class="secao-nota" id="cfg-provedor-status" role="status" aria-live="polite"></p>
     </div>`, 'Os modelos disponíveis aparecem no seletor do chat depois que você salvar e reabrir a Emily. Chats e memórias deste espaço não mudam.', '', 'provedor') +
+    secao('Personalização e consentimentos', `<div id="cfg-personalizacao">
+      <p class="secao-nota">Estas escolhas valem somente para este espaço local. Desativar a memória impede o uso e a gravação de fatos, mas não apaga o que já existe.</p>
+      <div class="cfg-exp-linhas"><label class="campo"><span>Estilo da Emily</span><select id="cfg-exp-estilo"></select></label><label class="campo"><span>Tamanho das respostas</span><select id="cfg-exp-tamanho"><option value="curtas">Mais curtas</option><option value="natural">Natural</option><option value="detalhadas">Mais detalhadas</option></select></label></div>
+      <label class="campo"><span>Instruções personalizadas</span><textarea id="cfg-exp-instrucoes" rows="4" maxlength="4000" placeholder="Como a Emily deve conversar com você"></textarea></label>
+      <div class="lista">
+        <div class="item">${svg(ICO.chat, 'item-ico')}<div class="item-txt"><strong>Memória comum e unificada</strong><small>Lembrar fatos e preferências somente deste perfil local</small></div><button class="chave" id="cfg-exp-memoria" role="switch" aria-label="Memória comum e unificada" aria-checked="true"></button></div>
+        <div class="item">${svg(ICO.raio, 'item-ico')}<div class="item-txt"><strong>Iniciativa experimental</strong><small>Pequenas ações úteis por conta própria, dentro dos consentimentos</small></div><button class="chave" id="cfg-exp-iniciativa" role="switch" aria-label="Iniciativa experimental" aria-checked="false"></button></div>
+        <div class="item">${svg(ICO.olho, 'item-ico')}<div class="item-txt"><strong>Ver e controlar a tela</strong><small>Capturas, mouse e teclado</small></div><button class="chave" id="cfg-exp-tela" role="switch" aria-label="Ver e controlar a tela" aria-checked="false"></button></div>
+        <div class="item">${svg(ICO.terminal, 'item-ico')}<div class="item-txt"><strong>Abrir e controlar programas</strong><small>Aplicativos e comandos autorizados</small></div><button class="chave" id="cfg-exp-programas" role="switch" aria-label="Abrir e controlar programas" aria-checked="false"></button></div>
+        <div class="item">${svg(ICO.pasta, 'item-ico')}<div class="item-txt"><strong>Acessar arquivos</strong><small>Dentro dos limites de segurança do programa</small></div><button class="chave" id="cfg-exp-arquivos" role="switch" aria-label="Acessar arquivos" aria-checked="false"></button></div>
+      </div>
+      <button class="btn-linha destaque" id="cfg-exp-salvar" type="button">Salvar personalização</button><p class="secao-nota" id="cfg-exp-status" role="status" aria-live="polite"></p>
+    </div>`, 'Sem reiniciar para personalidade, memória e permissões. Suas conversas e dados permanecem neste espaço.', '', 'personalizacao') +
     secao('Automação',
       `<div class="lista">
          ${linhaChave('monitor_discord', ICO.chat, (a.discord_cloud ? 'Acompanhar o Discord na nuvem' : 'Acompanhar o Discord neste PC'),
@@ -5273,6 +5320,7 @@ async function montarConfig() {
         </div>
       </div>`) : `<p class="secao-nota">Essa conexão é administrada no computador Fedora que hospeda o gateway.</p>`,
       gateway?.modo === 'oracle' ? 'A conexão do PC é automática. Gere um código e informe no celular; ele vale por 10 minutos e pode ser usado uma vez.' : 'Troque o endereço quando mudar a conta ou o domínio no ngrok. O Cloud Endpoint precisa encaminhar para https://default.internal.', '', 'gateway') +
+    secao('Perfil e entrada', `<div class="lista"><div class="item">${svg(ICO.pessoa, 'item-ico')}<div class="item-txt"><strong>Trocar de perfil</strong><small>Volta à escolha entre perfil privado e espaço sem senha. Conversas, memórias e configurações não são apagadas.</small></div><button class="btn-linha" id="cfg-sair-perfil" type="button">Sair</button></div><p class="secao-nota" id="cfg-sair-status" role="status" hidden></p></div>`, 'Na próxima abertura, a Emily entra direto no último perfil escolhido. Sair limpa somente essa entrada automática.', '', 'entrada') +
     secao('Atualização',
       `<div id="cfg-atualizacao"><p class="secao-nota">Verificando…</p></div>`,
       'O código e os recursos da Emily são atualizados direto da pasta do projeto. Bibliotecas nativas novas ainda podem exigir recompilação.', '', 'atualizacao');
@@ -5281,6 +5329,7 @@ async function montarConfig() {
   if (ESTADO.cfgPagina === 'provedor' && !provedor?.disponivel) ESTADO.cfgPagina = 'aparencia';
   selecionarConfig(ESTADO.cfgPagina, { rolar: false });
   ligarProvedorPublico(provedor || {});
+  ligarPersonalizacaoPublica(provedor || {});
   window.EmilyUsage?.render();
   ligarConfig();
   atualizarGatewayEndpoint(gateway);
@@ -6278,6 +6327,17 @@ function atualizarGatewayEndpoint(dados) {
 function ligarConfig() {
   ligarTemas();
   ligarPermissoes();
+  const sairPerfil = $('#cfg-sair-perfil');
+  if (sairPerfil) sairPerfil.onclick = async () => {
+    if (!confirm('Sair para escolher outro perfil? Suas conversas e memórias serão preservadas.')) return;
+    sairPerfil.disabled = true;
+    const r = await tenta('sair_para_perfis', true);
+    if (!r?.ok) {
+      const aviso = $('#cfg-sair-status'); aviso.hidden = false;
+      aviso.textContent = r?.mensagem || 'Não consegui trocar de perfil.';
+      sairPerfil.disabled = false;
+    }
+  };
   const visual = ESTADO.visualMod || {};
   const vm = $('#cfg-visual-modelo'), vr = $('#cfg-visual-raciocinio');
   if (vm && vr) {

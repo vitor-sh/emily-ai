@@ -27,6 +27,8 @@ PROVEDORES = {
 SCHEMA = 1
 VOZ_EMILY = "1d5c6866f45a44a3aa8df65061908ab2"
 MODELO_VOZ = "s2.1-pro-free"
+from perfil_local import PADROES as EXPERIENCIA_PADRAO, normalizar as normalizar_experiencia
+from perfil_local import preparar_dados, aplicar_ambiente
 
 def normalizar_voz(valor):
     if not isinstance(valor, dict) or type(valor.get("ativa", False)) is not bool:
@@ -183,7 +185,8 @@ def normalizar(dados: dict) -> dict:
     elif not chave:
         raise ErroConfiguracao("Cole a chave de acesso da sua conta para continuar.")
     cfg = {"schema": SCHEMA, "nome": nome, "provedor": provedor, "base": base,
-            "modelo": modelo, "chave": chave}
+            "modelo": modelo, "chave": chave,
+            "experiencia": normalizar_experiencia(dados.get("experiencia", {}))}
     if "voz" in dados:
         cfg["voz"] = normalizar_voz(dados["voz"])
     if "microfone" in dados:
@@ -291,7 +294,7 @@ class ApiPrimeiroInicio:
         return {"provedores": PROVEDORES, "nome": cfg.get("nome", ""),
                 "provedor": cfg.get("provedor", ""), "base": cfg.get("base", ""),
                 "modelo": cfg.get("modelo", ""), "tem_chave": bool(cfg.get("chave")),
-                "modelos": cfg.get("modelos", []),
+                "modelos": cfg.get("modelos", []), "experiencia": cfg.get("experiencia", EXPERIENCIA_PADRAO),
                 "discord": {"ativo": cfg.get("discord", {}).get("ativo", False), "tem_token": bool(cfg.get("discord", {}).get("token")), "canais": cfg.get("discord", {}).get("canais", [])},
                 "microfone": {"ativo": cfg.get("microfone", {}).get("ativo", False), "tem_chave": bool(cfg.get("microfone", {}).get("chave"))},
                 "voz": {"ativa": cfg.get("voz", {}).get("ativa", False), "id": cfg.get("voz", {}).get("id", VOZ_EMILY), "tem_chave": bool(cfg.get("voz", {}).get("chave"))},
@@ -301,6 +304,8 @@ class ApiPrimeiroInicio:
         if not isinstance(dados, dict):
             raise ErroConfiguracao("Confira os campos da configuração.")
         dados = dict(dados)
+        if "experiencia" not in dados and self._anterior:
+            dados["experiencia"] = self._anterior.get("experiencia", EXPERIENCIA_PADRAO)
         # Uma chave salva pode ser mantida sem devolvê-la ao JavaScript. Nunca
         # reaproveitar a credencial para outro provedor/endereço.
         if not dados.get("chave") and dados.get("manter_chave") and self._anterior:
@@ -419,6 +424,7 @@ class ApiPrimeiroInicio:
                     raise ErroConfiguracao("Ouça a amostra da voz novamente antes de salvar.")
                 if consentimento is not True:
                     raise ErroConfiguracao("Confirme que entendeu como a conexão funciona.")
+                preparar_dados(self._perfil, cfg["nome"], cfg["experiencia"])
                 _gravar(self._perfil, "configuracao.json", json.dumps({**cfg, "concluido": True}, ensure_ascii=False, indent=2))
                 self._anterior = cfg
                 self._concluido = True
@@ -477,8 +483,7 @@ def aplicar(perfil: Path, cfg: dict) -> None:
         "EMILY_CONFIG_FILE": str(perfil / "provedor.env"),
         "EMILY_DATA_DIR": str(pasta_dados), "EMILY_USUARIO": cfg["nome"],
         "EMILY_PUBLIC_LLM_KEY": cfg["chave"] or "ollama",
-        "EMILY_PROVEDOR_LLM": "publico", "EMILY_MEMORIA_UNIFICADA": "0",
-        "EMILY_MEMORIA_PASTA": str(pasta_dados / "memoria_unificada"),
+        "EMILY_PROVEDOR_LLM": "publico",
         "EMILY_OLLAMA_URL": "http://127.0.0.1:11434",
         "EMILY_ARQUIVO_PREFERENCIAS": str(pasta_dados / "preferencias.json"),
         "EMILY_ARQUIVO_CONVERSAS": str(pasta_dados / "conversas.json"),
@@ -492,3 +497,4 @@ def aplicar(perfil: Path, cfg: dict) -> None:
         "EMILY_FISH_BACKEND": MODELO_VOZ,
         "EMILY_FISH_BASE_URL": "https://api.fish.audio",
     })
+    aplicar_ambiente(perfil, cfg)

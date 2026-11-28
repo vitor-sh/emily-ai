@@ -2,14 +2,41 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  let etapa = 0, provedor = '', recibo = '', ocupado = false, api = null, anterior = {}, salvo = false, modelos = [], validados = {};
+  let etapa = 0, provedor = '', recibo = '', ocupado = false, api = null, anterior = {}, salvo = false, modelos = [], validados = {}, estilo = 'emily';
+  const experiencia = () => ({
+    estilo,
+    tamanho_respostas: document.querySelector('[data-tamanho].selecionado')?.dataset.tamanho || 'natural',
+    memoria_ativa: $('memory-enabled').checked,
+    instrucoes: $('custom-instructions').value,
+    autonomia_experimental: $('initiative-enabled').checked,
+    permitir_tela: $('allow-screen').checked,
+    permitir_programas: $('allow-apps').checked,
+    permitir_arquivos: $('allow-files').checked,
+  });
+  function escolherEstilo(id, restaurar = false) {
+    estilo = id;
+    document.querySelectorAll('[data-estilo]').forEach(el => {
+      const ativo = el.dataset.estilo === id;
+      el.classList.toggle('selecionado', ativo); el.setAttribute('aria-checked', String(ativo));
+    });
+    const exemplos = {
+      emily: ['Você de novo? Brincadeira… senta aí. O que vamos fazer hoje?', 'Direto ao ponto ou vamos enrolar um pouquinho primeiro?'],
+      direta: ['Certo. Me diga o objetivo e eu cuido do próximo passo.', 'Sem enrolação: o que precisa ser resolvido?'],
+      acolhedora: ['Que bom ter você aqui. Vamos no seu ritmo, sem pressa.', 'Me conta o que você precisa. A gente resolve junto.'],
+      animada: ['E aí! Bora tirar uma ideia do papel hoje?', 'Tem coisa boa pra fazer? Me conta, quero ver isso.']
+    };
+    $('style-preview-text').textContent = exemplos[id][0];
+    $('style-preview-sub').textContent = exemplos[id][1];
+    if (!restaurar) $('style-preview').classList.remove('pulso');
+    requestAnimationFrame(() => $('style-preview').classList.add('pulso'));
+  }
   const payload = () => ({nome: $('name').value, provedor, base: $('base').value,
-    modelo: $('model').value, chave: $('key').value, manter_chave: !!anterior.tem_chave, modelos, voz: {ativa: $('voice-enabled').checked, chave: $('voice-key').value, id: $('voice-id').value, manter_chave: !!anterior.voz?.tem_chave}, microfone: {ativo: $('mic-enabled').checked, chave: $('mic-key').value, manter_chave: !!anterior.microfone?.tem_chave}, discord: {ativo: $('discord-enabled').checked, token: $('discord-token').value, canais: $('discord-channels').value, manter_token: !!anterior.discord?.tem_token}});
+    modelo: $('model').value, chave: $('key').value, manter_chave: !!anterior.tem_chave, modelos, experiencia: experiencia(), voz: {ativa: $('voice-enabled').checked, chave: $('voice-key').value, id: $('voice-id').value, manter_chave: !!anterior.voz?.tem_chave}, microfone: {ativo: $('mic-enabled').checked, chave: $('mic-key').value, manter_chave: !!anterior.microfone?.tem_chave}, discord: {ativo: $('discord-enabled').checked, token: $('discord-token').value, canais: $('discord-channels').value, manter_token: !!anterior.discord?.tem_token}});
   function mensagem(id, texto, tipo = '') {
     const el = $(id); el.textContent = texto; el.className = `notice ${tipo}`; el.hidden = !texto;
   }
   function atualizar() {
-    $('next').disabled = ocupado || !api || (etapa === 1 && !recibo) || (etapa === 2 && !$('consent').checked);
+    $('next').disabled = ocupado || !api || (etapa === 0 && !$('name').value.trim()) || (etapa === 1 && !recibo) || (etapa === 4 && !$('consent').checked);
     $('back').disabled = ocupado; $('test').disabled = ocupado || !api;
     $('load-models').disabled = ocupado || !api;
     document.querySelectorAll('.provider, #name, #base, #key, #model, #voice-key, #voice-id, #voice-enabled, #voice-test, #mic-key, #mic-enabled, #mic-test, #discord-enabled, #discord-token, #discord-channels, #discord-test').forEach(el => { el.disabled = ocupado; });
@@ -20,19 +47,19 @@
   function mostrar(n) {
     etapa = n;
     document.querySelectorAll('.page').forEach(el => { el.hidden = true; });
-    $(n === 3 ? 'page-done' : `page-${n}`).hidden = false;
-    $('back').hidden = n === 0 || n === 3;
-    $('footer-note').hidden = n !== 0 && n !== 3;
-    $('counter').innerHTML = `${String(Math.min(n + 1, 3)).padStart(2, '0')} <span>/ 03</span>`;
+    $(n === 5 ? 'page-done' : `page-${n}`).hidden = false;
+    $('back').hidden = n === 0 || n === 5;
+    $('footer-note').hidden = n !== 0 && n !== 5;
+    $('counter').innerHTML = `${String(Math.min(n + 1, 5)).padStart(2, '0')} <span>/ 05</span>`;
     document.querySelectorAll('.steps li').forEach((el, i) => {
       el.classList.toggle('active', i === n); el.classList.toggle('passed', i < n);
       if (i === n) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current');
     });
-    $('next').querySelector('span').textContent = ['Vamos começar', 'Revisar configuração', 'Salvar e continuar', 'Abrir minha Emily'][n];
+    $('next').querySelector('span').textContent = ['Vamos começar', 'Personalizar minha Emily', 'Escolher minha privacidade', 'Salvar e continuar', 'Abrir minha Emily', 'Abrir minha Emily'][n];
     mensagem('global-message', ''); atualizar();
     window.scrollTo({top: 0, behavior: 'auto'});
     document.querySelector('.pages').scrollTop = 0;
-    requestAnimationFrame(() => $(n === 3 ? 'page-done' : `page-${n}`).querySelector('h1').focus({preventScroll: true}));
+    requestAnimationFrame(() => $(n === 5 ? 'page-done' : `page-${n}`).querySelector('h1').focus({preventScroll: true}));
   }
   function selecionar(id, restaurar = false) {
     if (ocupado) return;
@@ -78,13 +105,17 @@
       $('review-provider').textContent = anterior.provedores[provedor].nome;
       $('review-model').textContent = $('model').value.trim();
       mostrar(2);
-    } else if (etapa === 2 && $('consent').checked) {
+    } else if (etapa === 2) {
+      mostrar(3);
+    } else if (etapa === 3) {
+      mostrar(4);
+    } else if (etapa === 4 && $('consent').checked) {
       const dados = payload();
       dados.modelos = [...new Set([...modelos, dados.modelo].filter(Boolean))];
       const resultado = await chamar('concluir', dados, recibo, true);
-      if (resultado?.ok) { salvo = true; $('key').value = ''; $('voice-key').value = ''; $('mic-key').value = ''; $('discord-token').value = ''; $('voice-audio').pause(); $('voice-audio').removeAttribute('src'); mostrar(3); }
+      if (resultado?.ok) { salvo = true; $('key').value = ''; $('voice-key').value = ''; $('mic-key').value = ''; $('discord-token').value = ''; $('voice-audio').pause(); $('voice-audio').removeAttribute('src'); mostrar(5); }
       else mensagem('global-message', resultado?.mensagem || 'Não consegui salvar. Tente novamente.', 'error');
-    } else if (etapa === 3 && salvo) {
+    } else if (etapa === 5 && salvo) {
       const abriu = await chamar('abrir');
       if (!abriu) mensagem('global-message', 'Configuração salva. Feche esta janela e abra a Emily novamente.', 'ok');
     }
@@ -92,6 +123,14 @@
   $('back').addEventListener('click', () => { if (!ocupado) mostrar(etapa - 1); });
   document.querySelectorAll('.provider').forEach(el => el.addEventListener('click', () => selecionar(el.dataset.provider)));
   for (const id of ['name', 'base', 'key', 'model']) $(id).addEventListener('input', invalidar);
+  document.querySelectorAll('[data-estilo]').forEach(el => el.addEventListener('click', () => escolherEstilo(el.dataset.estilo)));
+  document.querySelectorAll('[data-tamanho]').forEach(el => el.addEventListener('click', () => {
+    document.querySelectorAll('[data-tamanho]').forEach(opcao => {
+      const ativo = opcao === el;
+      opcao.classList.toggle('selecionado', ativo);
+      opcao.setAttribute('aria-checked', String(ativo));
+    });
+  }));
   $('consent').addEventListener('change', atualizar);
   $('name').addEventListener('keydown', event => { if (event.key === 'Enter' && !ocupado) $('next').click(); });
   $('show-key').addEventListener('click', () => {
@@ -151,6 +190,16 @@
     api = window.pywebview.api;
     try {
       anterior = await api.estado();
+      const escolhas = anterior.experiencia || {};
+      escolherEstilo(escolhas.estilo || 'emily', true);
+      document.querySelectorAll('[data-tamanho]').forEach(el => {
+        const ativo = el.dataset.tamanho === (escolhas.tamanho_respostas || 'natural');
+        el.classList.toggle('selecionado', ativo); el.setAttribute('aria-checked', String(ativo));
+      });
+      for (const [id, chave] of [['memory-enabled', 'memoria_ativa'], ['initiative-enabled', 'autonomia_experimental'], ['allow-screen', 'permitir_tela'], ['allow-apps', 'permitir_programas'], ['allow-files', 'permitir_arquivos']]) {
+        $(id).checked = escolhas[chave] ?? $(id).checked;
+      }
+      $('custom-instructions').value = escolhas.instrucoes || '';
       $('discord-enabled').checked = !!anterior.discord?.ativo;
       $('discord-fields').hidden = !$('discord-enabled').checked;
       $('discord-channels').value = (anterior.discord?.canais || []).join(', ');

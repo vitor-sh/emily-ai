@@ -361,7 +361,8 @@ def mesa_geral(abertas: Iterable[str] = (), extras_base: Sequence[str] = (),
     'geral' + busca no resto do 'geral' e nos domínios sob demanda.
     """
     import ferramentas
-    excluir = set(excluir) | ESCALONADORES
+    from perfil_local import ferramentas_bloqueadas
+    excluir = set(excluir) | ESCALONADORES | ferramentas_bloqueadas()
     if ferramentas.CATALOGO_COMPLETO:
         # Saída de emergência antiga: tudo na mesa, sem busca.
         ferramentas._carregar_cloud_se_preciso(grupos=["nuvem"])

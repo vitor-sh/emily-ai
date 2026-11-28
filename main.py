@@ -1103,6 +1103,13 @@ def processar_texto_digitado(texto):
 
             # ─── EXECUTAR NA TELA (agente_ui multi-passo) ───
             if acao_fb == "executar_na_tela":
+                from perfil_local import recurso_bloqueado
+                bloqueio = recurso_bloqueado(acao_fb)
+                if bloqueio:
+                    janela.atualizar_status("falando", bloqueio)
+                    restaurar_status()
+                    emily_ocupada.clear()
+                    return
                 objetivo_ui = param_fb if param_fb else texto
                 janela.atualizar_status("falando", f"Executando na tela: {objetivo_ui[:60]}")
                 frase_ui = modelo.gerar_frase_acao("agente_ui_iniciando", objetivo_ui) or "Vou fazer isso na tela!"

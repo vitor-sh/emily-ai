@@ -156,6 +156,8 @@ import os
 from pathlib import Path
 from emily_primeiro_inicio import aplicar
 cfg = {"nome":"Ana", "provedor":"custom", "modelo":"modelo-teste", "base":os.environ["TEST_API_BASE"], "chave":"chave-de-teste"}
+from perfil_local import preparar_dados
+preparar_dados(Path(os.environ["TEST_PROFILE"]), cfg["nome"], {})
 aplicar(Path(os.environ["TEST_PROFILE"]), cfg)
 import emily_bootstrap
 emily_bootstrap._carregar_ambiente()
@@ -170,7 +172,7 @@ assert memoria.carregar_memoria()["nome_usuario"] == "Ana"
 assert not emily_remote._token_gateway() and not emily_remote.gateway_fedora()
 assert Path(os.environ["EMILY_DATA_DIR"]).parent == Path(os.environ["TEST_PROFILE"])
 assert os.environ["GROQ_API_KEY"] == ""
-assert not carregar_config().habilitada
+assert carregar_config().habilitada
 assert carregar_config().pasta_dados == Path(os.environ["EMILY_DATA_DIR"]) / "memoria_unificada"
 print("Perfil público e roteamento conferidos")
 '''
@@ -211,7 +213,7 @@ def test_interface_fluxo_real_rolagem_e_responsividade(tmp_path, provedor, taman
             page.expose_function("ponteTeste", lambda metodo, argumentos: getattr(api, metodo)(*argumentos))
             page.add_init_script('''window.pywebview = {api: Object.fromEntries(['estado','modelos','testar','concluir','ajuda','abrir','testar_voz','testar_microfone','testar_discord'].map(nome => [nome, (...args) => window.ponteTeste(nome, args)]))};''')
             page.goto(f"http://127.0.0.1:{http.server_port}/primeiro-inicio.html")
-            page.wait_for_function("!document.getElementById('next').disabled")
+            assert page.locator('#next').is_disabled()
             page.locator("#name").fill("Marina de Souza")
             assert page.locator("#name").input_value() == "Marina de Souza"
             page.screenshot(path=str(capturas / f"boas-vindas-{tamanho[0]}.png"), full_page=True, animations="disabled")
@@ -237,8 +239,30 @@ def test_interface_fluxo_real_rolagem_e_responsividade(tmp_path, provedor, taman
             page.screenshot(path=str(capturas / f"conexao-{tamanho[0]}.png"), full_page=True, animations="disabled")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.locator("#next").click()
+            assert page.locator("#page-2").is_visible()
+            assert page.locator("#consent").is_hidden()
+            page.locator('[data-estilo="direta"]').click()
+            assert "Certo." in page.locator("#style-preview-text").inner_text()
+            page.locator('[data-tamanho="curtas"]').click()
+            page.locator('#custom-instructions').fill('Me chama de Mari e evita palavrão.')
+            page.evaluate("document.querySelector('.pages').scrollTop = 0")
+            page.screenshot(path=str(capturas / f"personalizacao-{tamanho[0]}.png"), full_page=True, animations="disabled")
+            page.locator('#next').click()
+            assert page.locator('#page-3').is_visible()
+            page.locator('.memory-switch').click()
+            for permissao in ('screen', 'apps', 'files'):
+                page.locator(f'#{f"allow-{permissao}"}').evaluate('el => el.closest("label").scrollIntoView({block:"center"})')
+                page.locator(f'label:has(#allow-{permissao})').click()
+            page.locator('#initiative-enabled').check()
+            assert not (tmp_path / 'perfil' / 'configuracao.json').exists()
+            page.evaluate("document.querySelector('.pages').scrollTop = 0")
+            page.screenshot(path=str(capturas / f"privacidade-{tamanho[0]}.png"), full_page=True, animations="disabled")
+            assert page.locator('#next').is_enabled()
+            page.locator('#next').click()
+            page.locator('#page-4').wait_for(state='visible')
             assert page.locator("#review-user").inner_text() == "Marina de Souza"
-            assert page.locator("#next").is_disabled()
+            assert page.locator('#next').is_disabled()
+            page.evaluate("document.querySelector('.pages').scrollTop = 0")
             page.screenshot(path=str(capturas / f"revisao-{tamanho[0]}.png"), full_page=True, animations="disabled")
             for prefixo, campo, valor in [('voice', 'key', 'fish-teste'), ('mic', 'key', 'groq-teste'), ('discord', 'token', 'bot-teste')]:
                 page.locator(f"#{prefixo}-enabled").check()
@@ -251,9 +275,21 @@ def test_interface_fluxo_real_rolagem_e_responsividade(tmp_path, provedor, taman
             page.locator('#voice-enabled').scroll_into_view_if_needed()
             page.screenshot(path=str(capturas / f"voz-{tamanho[0]}.png"), full_page=True, animations="disabled")
             page.locator("#consent").check()
+            page.wait_for_function("!document.getElementById('next').disabled")
             page.locator("#next").click()
             page.locator("#page-done").wait_for(state="visible")
-            assert inicio.carregar(tmp_path / "perfil")["nome"] == "Marina de Souza"
+            salvo = inicio.carregar(tmp_path / "perfil")
+            assert salvo["nome"] == "Marina de Souza"
+            assert salvo["experiencia"]["estilo"] == "direta"
+            assert salvo["experiencia"]["tamanho_respostas"] == "curtas"
+            assert salvo["experiencia"]["instrucoes"] == "Me chama de Mari e evita palavrão."
+            assert salvo["experiencia"]["memoria_ativa"] is False
+            assert salvo["experiencia"]["permitir_tela"] is True
+            assert salvo["experiencia"]["permitir_programas"] is True
+            assert salvo["experiencia"]["permitir_arquivos"] is True
+            assert salvo["experiencia"]["autonomia_experimental"] is True
+            memoria = json.loads((tmp_path / 'perfil' / 'dados' / 'memoria.json').read_text(encoding='utf-8'))
+            assert memoria['nome_usuario'] == 'Marina de Souza' and memoria['fatos'] == []
             assert page.evaluate("localStorage.length") == 0
             assert not erros
             browser.close()

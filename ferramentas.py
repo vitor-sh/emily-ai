@@ -601,6 +601,11 @@ def _executar_estruturado(nome: str, argumentos: dict,
     _GRUPOS_DE_CHAT = ("discord",)
     interlocutor = "quem pediu" if f.grupo in _GRUPOS_DE_CHAT else "o Vitor"
 
+    from perfil_local import recurso_bloqueado
+    bloqueio_consentimento = recurso_bloqueado(nome, argumentos)
+    if bloqueio_consentimento:
+        return ResultadoFerramenta(texto=bloqueio_consentimento, ok=False, mudou=False,
+                                   erro="consentimento_local_necessario")
     contexto = dict(contexto or {})
     if (nome in {"perguntar_usuario_tarefa", "code_perguntar"}
             and contexto.get("permitir_pergunta_interativa") is False):
@@ -4863,7 +4868,13 @@ registrar(Ferramenta(
 # CATÁLOGO — MEMÓRIA E CONTEXTO LOCAL
 # ═════════════════════════════════════════════════════════════════
 
-def _guardar_fato(fato: str) -> str:
+def _guardar_fato(fato: str):
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        from perfil_local import memoria_ativa
+        if not memoria_ativa():
+            return ResultadoFerramenta(
+                "A memória está desligada neste perfil; nada foi guardado. Você pode ativá-la em Configurações → Personalização e consentimentos.",
+                ok=False, mudou=False, erro="memoria_local_desligada")
     import memoria
     novo = memoria.adicionar_fato(fato)
     return "Fato guardado na memória." if novo else "Já sabia disso, não guardei de novo."

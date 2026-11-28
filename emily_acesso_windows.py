@@ -32,6 +32,16 @@ def _preflight_privado() -> None:
 
 def iniciar() -> None:
     import acesso_windows
+    if (os.name == "nt" and getattr(sys, "frozen", False)
+            and not ({"--config-preflight", "--gateway-preflight"} & set(sys.argv))
+            and not os.getenv("EMILY_PREFLIGHT") and os.getenv("EMILY_PUBLIC_MODE") != "1"
+            and acesso_windows.ultima_escolha() == "visitante"):
+        os.environ["EMILY_PUBLIC_MODE"] = "1"
+        from emily_primeiro_inicio import aplicar, carregar, pasta_perfil
+        perfil = pasta_perfil()
+        cfg = carregar(perfil)
+        if cfg is not None:
+            aplicar(perfil, cfg)
     # O ensaio do empacotador desbloqueia o perfil privado em memória antes
     # da escolha interativa. Sem isso, uma invocação sem argumentos abriria a
     # WebView no runner e aguardaria uma senha que ninguém pode digitar.

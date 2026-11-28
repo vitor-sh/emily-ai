@@ -283,6 +283,10 @@ def ponte() -> PonteMemoria:
     with _ponte_lock:
         if _ponte is None:
             _ponte = PonteMemoria()
+        elif (os.getenv("EMILY_PUBLIC_MODE") == "1" and not _ponte._config_explicita
+              and _ponte.config.habilitada != carregar_config().habilitada):
+            _ponte.encerrar(aguardar=False, timeout=1.0)
+            _ponte = PonteMemoria()
         elif (not _ponte._config_explicita and _ponte._servico is None
               and not _ponte._desativada_por_erro):
             # A interface pode consultar o estado antes de outro módulo carregar

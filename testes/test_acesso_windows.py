@@ -49,7 +49,8 @@ def test_credenciais_so_abrem_com_senha_e_detectam_alteracao():
     assert acesso_windows.abrir_privado("senha-mestra-de-teste", cfg) is None
 
 
-def test_api_privada_nao_expoe_nome_e_so_desbloqueia_com_senha(tmp_path):
+def test_api_privada_nao_expoe_nome_e_so_desbloqueia_com_senha(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     perfil = tmp_path / "publico"
     cfg = configuracao()
     inicio._gravar(perfil, "configuracao.json", json.dumps({**cfg, "concluido": True}))
@@ -61,6 +62,20 @@ def test_api_privada_nao_expoe_nome_e_so_desbloqueia_com_senha(tmp_path):
     assert api.escolha == ""
     assert api.entrar_privado("senha-mestra-de-teste")["ok"] is True
     assert api.escolha == "privado"
+
+
+def test_falha_ao_guardar_entrada_privada_nao_esconde_login(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    verificador = acesso_windows.empacotar_privado(
+        "senha-mestra-de-teste", b"EMILY_PONTE_TOKEN=token-teste\n")
+    api = acesso_windows.ApiAcesso(tmp_path, verificador)
+    import acesso_memoria_windows
+    monkeypatch.setattr(acesso_memoria_windows, "guardar",
+                        lambda _: (_ for _ in ()).throw(OSError("sem acesso")))
+    resultado = api.entrar_privado("senha-mestra-de-teste")
+    assert not resultado["ok"]
+    assert api.escolha == ""
+    assert acesso_windows.ultima_escolha() == ""
 
 
 def test_configuracao_visitante_usa_somente_pasta_separada(monkeypatch, tmp_path):
@@ -92,10 +107,12 @@ def test_sincronizacao_nao_busca_token_nem_inicia_no_visitante(monkeypatch):
 
 
 def test_todo_instalador_oferece_senha_e_visitante_sem_ler_env_privado(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     class OSWindows:
         name = "nt"
         environ = os.environ
         execv = os.execv
+        replace = os.replace
         urandom = os.urandom
         getenv = os.getenv
     monkeypatch.setattr(acesso_windows, "os", OSWindows)
@@ -122,13 +139,87 @@ def test_troca_de_perfil_nao_passa_token_para_o_processo_visitante(monkeypatch, 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("EMILY_PUBLIC_MODE", "1")
     monkeypatch.setenv("EMILY_PONTE_TOKEN", "nao-carregar")
+    monkeypatch.delenv("EMILY_ACESSO_PRIVADO", raising=False)
     chamadas = []
     monkeypatch.setattr(acesso_windows, "_reabrir", lambda: chamadas.append("reabrir"))
     acesso_windows.trocar_perfil()
     assert chamadas == ["reabrir"]
-    assert (tmp_path / "Emily" / "trocar-perfil.txt").read_text() == "privado"
-    assert acesso_windows._destino_troca() == "privado"
+    assert acesso_windows.ultima_escolha() == ""
+    assert not (tmp_path / "Emily" / "trocar-perfil.txt").exists()
     assert acesso_windows._destino_troca() == ""
+
+
+def test_escolha_de_visitante_entra_direto_e_sair_volta_a_selecao(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    acesso_windows.lembrar_escolha("visitante")
+    assert acesso_windows.ultima_escolha() == "visitante"
+    assert (tmp_path / "Emily" / "ultimo-perfil.txt").read_text() == "visitante"
+    acesso_windows.esquecer_escolha()
+    assert acesso_windows.ultima_escolha() == ""
+    assert not (tmp_path / "Emily" / "trocar-perfil.txt").exists()
+
+
+def test_sair_nao_apaga_dados_nem_desbloqueio_de_outro_perfil(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    acesso_windows.lembrar_escolha("privado")
+    (tmp_path / "Emily" / "perfil-privado.windows").write_bytes(b"dpapi-falso")
+    (tmp_path / "Emily" / "memoria.json").write_text('{"fatos":["preservar"]}')
+    chamadas = []
+    monkeypatch.setattr(acesso_windows, "_reabrir", lambda: chamadas.append("reabrir"))
+    acesso_windows.trocar_perfil()
+    assert chamadas == ["reabrir"]
+    assert acesso_windows.ultima_escolha() == ""
+    assert not (tmp_path / "Emily" / "perfil-privado.windows").exists()
+    assert (tmp_path / "Emily" / "memoria.json").read_text() == '{"fatos":["preservar"]}'
+
+
+def test_reabertura_privada_so_com_dpapi_valido(monkeypatch, tmp_path):
+    class OSWindows:
+        name = "nt"
+        environ = os.environ
+        execv = os.execv
+        replace = os.replace
+        urandom = os.urandom
+        getenv = os.getenv
+    monkeypatch.setattr(acesso_windows, "os", OSWindows)
+    monkeypatch.setattr(acesso_windows.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(acesso_windows.sys, "_MEIPASS", str(tmp_path), raising=False)
+    (tmp_path / "acesso-privado.json").write_text(json.dumps(acesso_windows.empacotar_privado(
+        "senha-mestra-de-teste", b"TOKEN=credencial-protegida\n")))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("EMILY_ACESSO_PRIVADO", raising=False)
+    from acesso_memoria_windows import guardar
+    guardar(b"TOKEN=credencial-protegida\n")
+    acesso_windows.lembrar_escolha("privado")
+    monkeypatch.setattr(acesso_windows, "_escolher", lambda *_: pytest.fail("abriu login sem tentar DPAPI"))
+    acesso_windows.garantir_acesso()
+    assert os.environ["EMILY_ACESSO_PRIVADO"] == "1"
+    assert os.environ["TOKEN"] == "credencial-protegida"
+    acesso_windows.esquecer_escolha()
+
+
+def test_dpapi_corrompida_volta_a_tela_sem_marcar_privado(monkeypatch, tmp_path):
+    class OSWindows:
+        name = "nt"
+        environ = os.environ
+        execv = os.execv
+        replace = os.replace
+        urandom = os.urandom
+        getenv = os.getenv
+    monkeypatch.setattr(acesso_windows, "os", OSWindows)
+    monkeypatch.setattr(acesso_windows.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(acesso_windows.sys, "_MEIPASS", str(tmp_path), raising=False)
+    (tmp_path / "acesso-privado.json").write_text(json.dumps(acesso_windows.empacotar_privado(
+        "senha-mestra-de-teste", b"TOKEN=nao-abrir\n")))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("EMILY_ACESSO_PRIVADO", raising=False)
+    acesso_windows.lembrar_escolha("privado")
+    (tmp_path / "Emily" / "perfil-privado.windows").write_bytes(b"invalido")
+    monkeypatch.setattr(acesso_windows, "_escolher", lambda *_: (_ for _ in ()).throw(SystemExit(0)))
+    with pytest.raises(SystemExit):
+        acesso_windows.garantir_acesso()
+    assert os.getenv("EMILY_ACESSO_PRIVADO") != "1"
+    assert acesso_windows.ultima_escolha() == ""
 
 
 def test_bootstrap_escolhe_antes_de_carregar_credenciais():

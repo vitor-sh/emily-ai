@@ -437,6 +437,11 @@ def _base_com_preferencias(persona: str) -> str:
     except Exception as e:  # noqa: BLE001
         print(f"[MODELO] não li as preferências ({e}); usando o prompt padrão.")
         return persona
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        # Nunca reutilizar cache nem instruções do perfil privado. O bloco local
+        # lê somente as escolhas gravadas na pasta independente.
+        nome = os.getenv("EMILY_USUARIO", nome)
+        extra = ""
     from personalidade_emily import aplicar_preferencias
     return aplicar_preferencias(persona, nome, extra)
 
@@ -804,6 +809,17 @@ def _bloco_memoria_unificada(
             return ""
     except Exception:
         pass
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        try:
+            import memoria_unificada as mu
+            from perfil_local import memoria_ativa
+            if not memoria_ativa() or not mu.ponte_ativa():
+                return ""
+            bloco = mu.ponte().bloco_contexto(mu.dono_id(), consulta, memory_pool=memory_pool)
+            return "\n\n━━━ MEMÓRIA DESTE PERFIL LOCAL ━━━\n" + bloco if bloco else ""
+        except Exception as erro:
+            print(f"[MODELO] memória local indisponível: {type(erro).__name__}: {erro}")
+            return ""
     # A ficha do Discord é compartilhada com o PC pelo nome confirmado por ID,
     # mesmo quando a ponte vetorial está desligada. Jamais injetar no prompt de
     # outro membro informações da memória do dono.
@@ -857,16 +873,21 @@ def _registrar_memoria_unificada(
         pass
     if not str(mensagem_usuario or "").strip() and not str(resposta or "").strip():
         return
-    try:
-        import memoria_unificada as mu
-        if not owner_user_id or owner_user_id == mu.dono_id():
-            import perfil_discord
-            perfil_discord.aprender_associacao_explicitada(mensagem_usuario)
-            perfil_discord.aprender_fato_explicitado_pelo_dono(mensagem_usuario)
-            import rotina
-            rotina.anotar_conversa(canal, mensagem_usuario)
-    except Exception:
-        pass
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        from perfil_local import memoria_ativa
+        if not memoria_ativa():
+            return
+    else:
+        try:
+            import memoria_unificada as mu
+            if not owner_user_id or owner_user_id == mu.dono_id():
+                import perfil_discord
+                perfil_discord.aprender_associacao_explicitada(mensagem_usuario)
+                perfil_discord.aprender_fato_explicitado_pelo_dono(mensagem_usuario)
+                import rotina
+                rotina.anotar_conversa(canal, mensagem_usuario)
+        except Exception:
+            pass
     try:
         import memoria_unificada as mu
 
@@ -3501,6 +3522,9 @@ def quer_encerrar(mensagem):
 # ─────────────────────────────────────────────
 
 def extrair_fatos(mensagem_usuario, resposta_emily):
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return []
     try:
         resultado = _chamar_llm(
             [
@@ -3535,6 +3559,9 @@ Se não houver nada importante, responda apenas: NADA""",
 
 def guardar_fato_manual(fato):
     global memoria_atual
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return
     try:
         import modo_demo
         if modo_demo.ativo():
@@ -3550,6 +3577,9 @@ def guardar_fato_manual(fato):
 
 def _salvar_fatos_da_conversa(mensagem_usuario: str, resposta_emily: str) -> None:
     global memoria_atual
+    from perfil_local import memoria_ativa
+    if not memoria_ativa():
+        return
     try:
         import modo_demo
         if modo_demo.ativo():

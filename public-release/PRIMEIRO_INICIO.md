@@ -18,7 +18,9 @@ python emily_public.py --configurar
 
 1. **Olá:** nome/apelido, sem precisar criar conta Emily.
 2. **Conexão:** OpenRouter, OpenAI, Ollama local ou servidor compatível (incluindo OmniRoute). Campo de chave escondido no modo local. Ajuda abre apenas os sites predefinidos. É possível buscar modelos ou digitar o nome; a conclusão exige testar o modelo selecionado.
-3. **Revisão:** nome, provedor, modelo, explicação sobre uso/custos e confirmação. Depois de salvar, a pessoa escolhe abrir a Emily.
+3. **Do seu jeito:** estilo de conversa, tamanho das respostas e instruções personalizadas, com prévia animada.
+4. **Você no controle:** memória comum e unificada, iniciativa experimental e consentimentos separados para tela, programas e arquivos. Os três acessos começam desligados.
+5. **Revisão:** nome, provedor, modelo, explicação sobre uso/custos e confirmação. Só então o perfil é criado e a pessoa escolhe abrir a Emily. Voz, microfone e Discord continuam opcionais.
 
 Microfone, notificações, Discord, túnel/servidor remoto, sincronização desktop, extensão de navegador e ponte de jogo não são iniciados automaticamente por essa entrada. A interface principal e os módulos continuam exigindo a revisão geral de permissões da release; isto não é uma sandbox completa de automação.
 
@@ -30,7 +32,8 @@ O visual usa cores escuras, verde neutro e laranja, animação leve de órbita, 
 - Windows: `%LOCALAPPDATA%/EmilyPublica`.
 - `configuracao.json`: configuração e chave do usuário, com gravação atômica; não é criptografia. Não enviar esse arquivo em relatos de erro.
 - `provedor.env`: seção de provedor sem a chave real. A chave é aplicada somente ao ambiente do processo.
-- `dados/`: caminhos separados para preferências, conversas, memória clássica, configuração Discord e log desta entrada.
+- `dados/`: caminhos separados para preferências, conversas, memória clássica, memória unificada, configuração Discord e log desta entrada. O identificador da memória unificada também é próprio do perfil; não herda o `vitor` nem sua nuvem.
+- `dados/preferencias.json`: personalidade, instruções e consentimentos. Desligar a memória impede leitura e gravação nas duas camadas; dados anteriores não são apagados. As opções podem ser alteradas em **Configurações → Personalização e consentimentos**, sem refazer a conexão nem perder conversas.
 - `EMILY_PUBLIC_HOME` permite um perfil temporário para testes.
 
 O assistente não lê o `.env` pessoal. A lista e os resultados enviados à interface não incluem a chave salva. Alterar servidor/modelo/chave exige novo teste. Reconfigurar pode manter a chave sem mostrar seu valor, somente se provedor e endereço forem os mesmos. Fechar antes de concluir não salva configurações novas.
