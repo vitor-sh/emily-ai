@@ -17,7 +17,7 @@ python emily_public.py --configurar
 ## Fluxo
 
 1. **Olá:** nome/apelido, sem precisar criar conta Emily.
-2. **Conexão:** OpenRouter, OpenAI, Ollama local ou servidor compatível (incluindo OmniRoute). Campo de chave escondido no modo local. Ajuda abre apenas os sites predefinidos. É possível buscar modelos ou digitar o nome; a conclusão exige testar o modelo selecionado.
+2. **Conexão:** Kimi K3.1 Pro incluído sem chave, OpenRouter, OpenAI, Ollama local ou servidor compatível (incluindo OmniRoute). O Kimi usa uma ponte HTTPS limitada e a credencial do provedor fica somente no servidor. Nos outros modos, a pessoa informa seus próprios dados; a conclusão exige testar o modelo selecionado.
 3. **Do seu jeito:** estilo de conversa, tamanho das respostas e instruções personalizadas, com prévia animada.
 4. **Você no controle:** memória comum e unificada, iniciativa experimental e consentimentos separados para tela, programas e arquivos. Os três acessos começam desligados.
 5. **Revisão:** nome, provedor, modelo, explicação sobre uso/custos e confirmação. Só então o perfil é criado e a pessoa escolhe abrir a Emily. Voz, microfone e Discord continuam opcionais.
@@ -37,6 +37,8 @@ O visual usa cores escuras, verde neutro e laranja, animação leve de órbita, 
 - `EMILY_PUBLIC_HOME` permite um perfil temporário para testes.
 
 O assistente não lê o `.env` pessoal. A lista e os resultados enviados à interface não incluem a chave salva. Alterar servidor/modelo/chave exige novo teste. Reconfigurar pode manter a chave sem mostrar seu valor, somente se provedor e endereço forem os mesmos. Fechar antes de concluir não salva configurações novas.
+
+O Kimi incluído aparece no seletor com contexto de até 1M tokens e níveis de raciocínio baixo, alto e máximo. As mensagens passam pela ponte da Emily e chegam à NVIDIA para gerar a resposta. O serviço é limitado por acesso e por um teto diário compartilhado; não é uma API irrestrita nem substitui uma conta própria para uso intensivo. Alternar para o Kimi não apaga o endpoint, o modelo ou a chave do OmniRoute salvos no perfil.
 
 Configuração ausente, corrompida ou de versão desconhecida abre novamente o assistente. Nenhum outro histórico é apagado por isso. Conexões remotas exigem HTTPS; HTTP só é aceito em loopback. Redirecionamentos não são seguidos para evitar envio de credenciais a outro endereço.
 

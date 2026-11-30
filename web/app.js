@@ -681,13 +681,16 @@ const IMAGENS_MARCA_MODELO = {
   anthropic: 'editor-assets/claude-estrela.webp',
   openai: 'editor-assets/openai-favicon.webp',
   omniroute: 'assets/omniroute.svg',
+  moonshot: 'editor-assets/moonshot-ai.webp',
 };
-const marcaDoModelo = id => /^(?:[^/]+\/)?claude-/i.test(id || '') ? 'anthropic'
+const marcaDoModelo = id => /kimi-k3(?:[.-]1)?/i.test(id || '') ? 'moonshot'
+  : /^(?:[^/]+\/)?claude-/i.test(id || '') ? 'anthropic'
   : /^(?:[^/]+\/)?gpt-/i.test(id || '') ? 'openai' : '';
 const MARCAS_MODELO = {
   anthropic: `<img class="pi-ico pi-marca pi-marca-anthropic" src="${IMAGENS_MARCA_MODELO.anthropic}" alt="" aria-hidden="true">`,
   openai: `<img class="pi-ico pi-marca pi-marca-openai" src="editor-assets/openai-preto.svg?v=20261008-icone" alt="" aria-hidden="true">`,
   omniroute: `<img class="pi-ico pi-marca" src="assets/omniroute.svg" alt="" aria-hidden="true">`,
+  moonshot: `<img class="pi-ico pi-marca pi-marca-moonshot" src="${IMAGENS_MARCA_MODELO.moonshot}" alt="" aria-hidden="true">`,
 };
 
 /* ════════════════════════════════════════════════════════════════
@@ -4704,7 +4707,7 @@ const CONFIG_GRUPOS = [
     { id: 'discord', titulo: 'Modelo do Discord', ico: 'robo', tom: 'rosa', sobre: 'Quem responde no servidor', busca: 'respostas cérebro modelo' },
   ] },
   { nome: 'Conexão', paginas: [
-    { id: 'provedor', titulo: 'Conexão de IA', ico: 'cerebro', tom: 'coral', sobre: 'OmniRoute e seus modelos', busca: 'omniroute api endpoint provedor modelos chave openai kiro' },
+    { id: 'provedor', titulo: 'Conexão de IA', ico: 'cerebro', tom: 'coral', sobre: 'Kimi gratuito, OmniRoute e seus modelos', busca: 'kimi moonshot gratuito omniroute api endpoint provedor modelos chave openai kiro' },
   ] },
   { nome: 'Dados', paginas: [
     { id: 'memoria', titulo: 'Memória', ico: 'cerebro', tom: 'coral', sobre: 'O que ela lembra de você e dos outros', busca: 'você pessoas discord unificada fatos' },
@@ -5072,27 +5075,34 @@ function ligarProvedorPublico(estado) {
   const box = $('#cfg-provedor');
   if (!box) return;
   if (!estado.disponivel) { box.closest('.secao').hidden = true; return; }
-  let modelos = [...new Set([...(estado.modelos || []), estado.modelo].filter(Boolean))];
+  // O Kimi não pode virar um OmniRoute com endpoint público pré-preenchido.
+  let conexaoPropria = estado.provedor !== 'kimi';
+  let modelos = conexaoPropria ? [...new Set([...(estado.modelos || []), estado.modelo].filter(Boolean))] : [];
   let recibo = '', ocupado = false;
+  let kimiAtivo = estado.provedor === 'kimi' && estado.modelo === 'moonshotai/kimi-k3.1-pro';
+  const botaoKimi = $('#cfg-kimi-usar');
+  if (kimiAtivo) botaoKimi.textContent = 'Kimi K3.1 Pro em uso';
   const base = $('#cfg-provedor-base'), chave = $('#cfg-provedor-chave'), modelo = $('#cfg-provedor-modelo');
   const consentimento = $('#cfg-provedor-consentimento'), testar = $('#cfg-provedor-testar');
-  base.value = estado.base || '';
-  chave.placeholder = estado.tem_chave ? 'Deixe vazio para manter a chave salva' : 'Cole a chave do OmniRoute';
+  base.value = conexaoPropria ? (estado.base || '') : '';
+  chave.placeholder = conexaoPropria && estado.tem_chave ? 'Deixe vazio para manter a chave salva' : 'Cole a chave do OmniRoute';
   const aviso = (texto, erro = false) => {
     const el = $('#cfg-provedor-status'); el.textContent = texto;
     el.style.color = erro ? 'var(--erro)' : 'var(--ok)';
   };
   const payload = () => ({ nome: estado.nome, provedor: 'omniroute', base: base.value,
-    modelo: modelo.value, chave: chave.value, manter_chave: !!estado.tem_chave,
-    modelos, experiencia: estado.experiencia || {}, voz: estado.voz || { ativa: false }, microfone: estado.microfone || { ativo: false },
+    modelo: modelo.value, chave: chave.value, manter_chave: conexaoPropria && !!estado.tem_chave,
+    modelos, experiencia: estado.experiencia || {},
     discord: { ...(estado.discord || { ativo: false }), manter_token: true },
     voz: { ...estado.voz, manter_chave: true }, microfone: { ...estado.microfone, manter_chave: true } });
   const atualizar = () => {
-    testar.disabled = ocupado || !consentimento.checked || !base.value.trim() || !modelo.value;
-    $$('input, select, button', box).forEach(el => { el.disabled = ocupado || (el === testar && testar.disabled); });
+    const testePronto = consentimento.checked && base.value.trim() && modelo.value;
+    $$('input, select, button', box).forEach(el => {
+      el.disabled = ocupado || (el === testar && !testePronto) || (el === botaoKimi && kimiAtivo);
+    });
   };
   const desenharModelos = () => {
-    const escolhido = modelo.value || estado.modelo || modelos[0] || '';
+    const escolhido = modelo.value || (conexaoPropria ? estado.modelo : '') || modelos[0] || '';
     modelo.replaceChildren();
     for (const id of modelos) { const option = document.createElement('option'); option.value = id; option.textContent = id; modelo.append(option); }
     modelo.value = modelos.includes(escolhido) ? escolhido : (modelos[0] || '');
@@ -5121,9 +5131,42 @@ function ligarProvedorPublico(estado) {
     recibo = teste?.recibo || '';
     const r = recibo ? await tenta('provedor_publico_salvar', dados, recibo) : teste;
     aviso(r?.mensagem || 'Não consegui salvar a conexão.', !r?.ok);
-    if (r?.ok) { chave.value = ''; estado.tem_chave = true; }
+    if (r?.ok) {
+      chave.value = '';
+      // O seletor de modelos continua exigindo uma reabertura para importar
+      // o novo arquivo de provedor; o botão Kimi continua independente.
+      estado.provedor = 'omniroute'; estado.base = base.value;
+      estado.modelo = modelo.value; estado.modelos = [...modelos];
+      estado.tem_chave = true;
+      conexaoPropria = true;
+      tenta('definir_provedor_e_modelo', 'publico', modelo.value).then(aplicado => {
+        if (aplicado) { carregarSeletores(); toast('OmniRoute conectado e selecionado.'); }
+      });
+    }
     ocupado = false; atualizar();
   };
+  botaoKimi.onclick = async () => {
+    ocupado = true; aviso(''); atualizar();
+    const r = await tenta('definir_provedor_e_modelo', 'kimi', 'moonshotai/kimi-k3.1-pro');
+    if (r) {
+      // A escolha ativa muda nas preferências; a conexão OmniRoute continua
+      // salva no perfil e seus campos não podem ser apagados desta tela.
+      kimiAtivo = true;
+      botaoKimi.textContent = 'Kimi K3.1 Pro em uso';
+      $('#cfg-kimi-status').textContent = 'Pronto. A escolha fica salva neste perfil; o OmniRoute continua disponível no seletor.';
+      await carregarSeletores();
+      toast('Modelo: Moonshot AI · Kimi K3.1 Pro');
+    } else $('#cfg-kimi-status').textContent = 'Reabra a Emily uma vez para ativar o Kimi neste perfil.';
+    ocupado = false; atualizar();
+  };
+  tenta('estado_modelo').then(atual => {
+    kimiAtivo = atual?.provedor === 'kimi' && atual?.modelo === 'moonshotai/kimi-k3.1-pro';
+    if (kimiAtivo) {
+      botaoKimi.textContent = 'Kimi K3.1 Pro em uso';
+      $('#cfg-kimi-status').textContent = 'Este é o modelo gratuito selecionado para conversar.';
+    }
+    atualizar();
+  });
   desenharModelos(); atualizar();
 }
 
@@ -5166,6 +5209,10 @@ async function montarConfig() {
   ESTADO.discordMod = dm;   // ligarConfig() lê daqui (fora do escopo desta fn)
   corpo.innerHTML =
     secao('Conexão de IA', `<div id="cfg-provedor" class="cfg-provedor">
+      <div class="cfg-provedor-marca"><img src="editor-assets/moonshot-ai.webp" alt="" width="48" height="48"><div><strong>Kimi K3.1 Pro</strong><small>Gratuito, sem chave de API · até 1M de contexto</small></div></div>
+      <p class="secao-nota">Comece sem criar uma conta. As mensagens passam pela ponte limitada da Emily e chegam à NVIDIA para gerar a resposta. Sua chave de API não é necessária e nenhuma credencial do criador entra neste aplicativo.</p>
+      <div class="cfg-provedor-acoes"><button class="btn-linha destaque" id="cfg-kimi-usar" type="button">Usar Kimi K3.1 Pro</button></div>
+      <p class="secao-nota" id="cfg-kimi-status" role="status" aria-live="polite"></p>
       <div class="cfg-provedor-marca"><img src="assets/omniroute.svg" alt="" width="48" height="48"><div><strong>OmniRoute</strong><small>Um endereço para os modelos que você conectou</small></div></div>
       <p class="secao-nota">A conexão usa a API compatível com OpenAI. O endpoint é o endereço do seu OmniRoute, não o do Kiro ou da Anthropic.</p>
       <label class="campo"><span>Endereço da API</span><input id="cfg-provedor-base" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:20128/v1"></label>
@@ -5176,7 +5223,7 @@ async function montarConfig() {
       <label class="cfg-provedor-consentimento"><input id="cfg-provedor-consentimento" type="checkbox"><span>Entendo que as mensagens são enviadas ao serviço escolhido e que o uso pode ter custos.</span></label>
       <button class="btn-linha destaque" id="cfg-provedor-testar" type="button" disabled>Testar e salvar conexão</button>
       <p class="secao-nota" id="cfg-provedor-status" role="status" aria-live="polite"></p>
-    </div>`, 'Os modelos disponíveis aparecem no seletor do chat depois que você salvar e reabrir a Emily. Chats e memórias deste espaço não mudam.', '', 'provedor') +
+    </div>`, 'Os modelos disponíveis aparecem no seletor do chat depois que você salvar e reabrir a Emily. O Kimi continua disponível junto do provedor configurado. Chats e memórias deste espaço não mudam.', '', 'provedor') +
     secao('Personalização e consentimentos', `<div id="cfg-personalizacao">
       <p class="secao-nota">Estas escolhas valem somente para este espaço local. Desativar a memória impede o uso e a gravação de fatos, mas não apaga o que já existe.</p>
       <div class="cfg-exp-linhas"><label class="campo"><span>Estilo da Emily</span><select id="cfg-exp-estilo"></select></label><label class="campo"><span>Tamanho das respostas</span><select id="cfg-exp-tamanho"><option value="curtas">Mais curtas</option><option value="natural">Natural</option><option value="detalhadas">Mais detalhadas</option></select></label></div>
@@ -6685,7 +6732,8 @@ async function carregarSeletores() {
   pintarSeletores();
 }
 // Agrupa apenas na apresentação: a escolha continua enviando o provedor real.
-const marcaProvedorChat = p => p && (p.id === 'omniroute' || p.id === 'anthropic' || p.id === 'claude') ? 'anthropic'
+const marcaProvedorChat = p => p && (p.modelos || []).some(m => marcaDoModelo(m.id) === 'moonshot') ? 'moonshot'
+  : p && (p.id === 'omniroute' || p.id === 'anthropic' || p.id === 'claude') ? 'anthropic'
   : p && p.id === 'publico' ? 'omniroute' : p && p.id === 'openai' ? 'openai' : '';
 const ehClaudeChat = m => /(?:^|\/)claude-/i.test(m.id || '');
 // Versão mais nova primeiro (5.5 > 5 > 4.8...). O sort é estável, então

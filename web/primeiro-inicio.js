@@ -66,11 +66,12 @@
     provedor = id; invalidar();
     document.querySelectorAll('.provider').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.provider === id)));
     $('connection-fields').hidden = false; $('base-field').hidden = !['custom', 'omniroute'].includes(id);
-    $('key-field').hidden = id === 'ollama'; $('help').hidden = id === 'custom';
+    $('key-field').hidden = ['ollama', 'kimi'].includes(id); $('help').hidden = ['custom', 'kimi'].includes(id);
     $('key').value = ''; $('key').type = 'password'; $('show-key').setAttribute('aria-pressed', 'false');
     $('show-key').setAttribute('aria-label', 'Mostrar chave');
     if (!restaurar) { $('model').value = ''; $('model-options').replaceChildren(); modelos = []; }
     const descricoes = {
+      kimi: 'Comece sem criar conta ou configurar uma chave. O Kimi K3.1 Pro está incluído; você pode conectar outro provedor quando quiser.',
       omniroute: 'Conecte seu OmniRoute pelo endereço da API compatível com OpenAI. Os modelos liberados na sua instalação aparecem aqui automaticamente.',
       openrouter: 'Crie uma chave na sua conta OpenRouter e cole abaixo. Cada modelo tem suas próprias condições e custos.',
       openai: 'Use uma chave da plataforma de API da OpenAI. A assinatura do ChatGPT é separada do uso da API.',
@@ -80,7 +81,19 @@
     $('provider-description').textContent = descricoes[id];
     $('help').innerHTML = id === 'ollama' ? 'Onde instalar o Ollama <span>↗</span>' : (id === 'omniroute' ? 'Abrir o guia do OmniRoute <span>↗</span>' : 'Como conseguir minha chave <span>↗</span>');
     $('base').placeholder = id === 'omniroute' ? 'http://localhost:20128/v1' : 'https://seu-servidor.com/v1';
-    $('test-cost').textContent = id === 'ollama' ? 'O teste usa o modelo do seu servidor local. A primeira resposta pode demorar enquanto ele carrega.' : 'O teste envia uma mensagem curta à IA e pode consumir saldo do serviço.';
+    if (id === 'kimi' && !restaurar) {
+      $('model').value = 'moonshotai/kimi-k3.1-pro';
+      modelos = [$('model').value];
+      $('model-options').replaceChildren();
+      const option = document.createElement('option'); option.value = modelos[0]; $('model-options').append(option);
+    }
+    $('model').readOnly = id === 'kimi';
+    $('load-models').hidden = id === 'kimi';
+    $('model-help').textContent = id === 'kimi' ? 'Modelo gratuito incluído, com contexto de até 1M tokens.' : 'O modelo precisa estar disponível na sua conta.';
+    $('test-cost').textContent = id === 'kimi' ? 'O teste usa uma mensagem curta. Não é preciso chave nem criar uma conta.' : id === 'ollama' ? 'O teste usa o modelo do seu servidor local. A primeira resposta pode demorar enquanto ele carrega.' : 'O teste envia uma mensagem curta à IA e pode consumir saldo do serviço.';
+    $('consent-text').textContent = id === 'kimi'
+      ? 'Entendi que minhas mensagens passam pela ponte limitada da Emily e chegam à NVIDIA para gerar a resposta. O Kimi incluído não pede minha chave nem pagamento; integrações opcionais têm suas próprias condições.'
+      : 'Entendi que minhas mensagens vão para o serviço escolhido e que ele pode cobrar pelo uso. Se escolhi um modelo local, a conversa usa esse servidor.';
     const podeManter = anterior.tem_chave && anterior.provedor === id;
     $('key').placeholder = podeManter ? 'Deixe vazio para manter a chave salva' : 'Cole sua chave aqui';
     $('key-help').textContent = 'Salva apenas neste perfil. Não compartilhe o arquivo de configuração.';
@@ -103,7 +116,7 @@
       $('review-name').textContent = $('name').value.trim().split(/\s+/)[0];
       $('review-user').textContent = $('name').value.trim();
       $('review-provider').textContent = anterior.provedores[provedor].nome;
-      $('review-model').textContent = $('model').value.trim();
+      $('review-model').textContent = provedor === 'kimi' ? 'Kimi K3.1 Pro' : $('model').value.trim();
       mostrar(2);
     } else if (etapa === 2) {
       mostrar(3);
@@ -219,6 +232,7 @@
       for (const modelo of modelos) { const option = document.createElement('option'); option.value = modelo; $('model-options').append(option); }
       if (modelos.length) $('model-help').textContent = `${modelos.length} modelos salvos. Busque novamente para atualizar a lista.`;
       if (anterior.provedor) selecionar(anterior.provedor, true);
+      if (anterior.provedor === 'kimi') $('model-help').textContent = 'Modelo gratuito incluído, com contexto de até 1M tokens.';
       mensagem('global-message', anterior.refazer ? 'Sua configuração precisa ser refeita. Seus outros dados foram preservados.' : '');
     } catch (_) { mensagem('global-message', 'Não consegui carregar o perfil. Feche e abra esta janela novamente.', 'error'); api = null; }
     atualizar();

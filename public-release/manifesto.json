@@ -99,6 +99,7 @@
     "intencoes.py",
     "interface.py",
     "interface_web.py",
+    "kimi_publico.py",
     "laco_ferramentas.py",
     "livro_regras.py",
     "llm.py",

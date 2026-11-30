@@ -164,7 +164,7 @@ emily_bootstrap._carregar_ambiente()
 import llm, emily_remote, memoria
 from memoria_unificada.config import carregar_config
 assert llm.TABELA_ATIVA == "publico"
-assert set(llm.PROVEDORES) == {"publico"}
+assert set(llm.PROVEDORES) == {"publico", "kimi"}
 assert llm.rota("classificador").provedor == "publico"
 assert llm.rota("code_revisor").modelo == "modelo-teste"
 assert llm.chamar([{"role":"user", "content":"oi"}], rota_nome="conversa", max_tokens=8) == "oi"

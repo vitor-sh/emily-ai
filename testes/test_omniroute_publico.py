@@ -57,6 +57,10 @@ aplicar(Path(os.environ["TEST_PROFILE"]), {"nome":"Rafa", "provedor":"omniroute"
 import llm
 assert llm.PROVEDORES_CONFIG["publico"].nome_exibicao == "OmniRoute"
 assert [m["id"] for m in llm.modelos_disponiveis()] == ["kr/claude-sonnet-5", "kr/claude-haiku-4.5"]
+assert set(llm.PROVEDORES) == {"publico", "kimi"}
+assert llm.definir_provedor_e_modelo("kimi", "moonshotai/kimi-k3.1-pro")
+assert llm.ROTAS["conversa"].modelo == "moonshotai/kimi-k3.1-pro"
+assert llm.definir_provedor_e_modelo("publico", "kr/claude-sonnet-5")
 assert llm.ROTAS["conversa"].modelo == "kr/claude-sonnet-5"
 assert llm.definir_provedor_e_modelo("publico", "kr/claude-haiku-4.5")
 assert llm.ROTAS["conversa"].modelo == "kr/claude-haiku-4.5"

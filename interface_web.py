@@ -855,6 +855,8 @@ class Api:
         self._demo_turnos = 0
         self._demo_lock = threading.RLock()
         self._enviar_lock = threading.RLock()
+        # Recibos do provedor público precisam sobreviver às chamadas JS.
+        self._provedor_publico = None
         self._regenerar_lock = threading.Lock()
         self._regenerando = False
         # Atalho do editor para achar esta API. Janela simples (testes, modo
@@ -4681,15 +4683,19 @@ class Api:
         if os.getenv("EMILY_PUBLIC_MODE") != "1":
             return {"ok": False, "mensagem": "Essa conexão pertence ao espaço independente."}
         from emily_primeiro_inicio import ApiPrimeiroInicio, pasta_perfil
-        return ApiPrimeiroInicio(pasta_perfil()).testar(dados)
+        if self._provedor_publico is None:
+            self._provedor_publico = ApiPrimeiroInicio(pasta_perfil())
+        return self._provedor_publico.testar(dados)
 
     def provedor_publico_salvar(self, dados: dict, recibo: str) -> dict:
         if os.getenv("EMILY_PUBLIC_MODE") != "1":
             return {"ok": False, "mensagem": "Essa conexão pertence ao espaço independente."}
         from emily_primeiro_inicio import ApiPrimeiroInicio, pasta_perfil
-        api = ApiPrimeiroInicio(pasta_perfil())
-        if api.testar(dados).get("recibo") != str(recibo):
-            return {"ok": False, "mensagem": "Teste a conexão novamente antes de salvar."}
+        api = self._provedor_publico
+        if api is None:
+            api = self._provedor_publico = ApiPrimeiroInicio(pasta_perfil())
+        # O teste e o salvamento usam a MESMA instância: o recibo não é um
+        # segredo persistente nem deve exigir outra resposta do modelo.
         resultado = api.concluir(dados, recibo, True)
         if resultado.get("ok"):
             resultado["mensagem"] = "Conexão salva. Reabra a Emily para carregar os modelos."

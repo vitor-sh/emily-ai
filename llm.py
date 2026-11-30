@@ -39,7 +39,14 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Set, Tupl
 
 from dotenv import load_dotenv
 
-load_dotenv()
+if os.getenv("EMILY_PUBLIC_MODE") == "1" and os.getenv("EMILY_CONFIG_FILE"):
+    # O perfil sem senha nunca lê o .env privado que possa existir na pasta.
+    from dotenv import dotenv_values
+    for _chave_env, _valor_env in dotenv_values(os.environ["EMILY_CONFIG_FILE"]).items():
+        if _chave_env and _valor_env is not None:
+            os.environ[_chave_env] = _valor_env
+else:
+    load_dotenv()
 
 # Pasta do projeto. Usada pelo parser de seções do .env pra achar o arquivo
 # certo independente de onde o Python foi invocado.
@@ -70,8 +77,15 @@ class ErroResposta(ErroLLM):
     """O provedor respondeu, mas a resposta não tinha conteúdo utilizável."""
 
 
+class ErroContextoExcedido(ErroLLM):
+    """O provedor recusou a requisição porque ela excedeu a janela de contexto."""
+
+
 def descrever_erro(erro: Exception) -> str:
     """Mensagem curta sem URL, token ou corpo bruto do provedor."""
+    if isinstance(erro, ErroContextoExcedido):
+        return ("O modelo recusou o tamanho do contexto e a Emily não conseguiu liberar "
+                "espaço preservando a tarefa.")
     if isinstance(erro, ErroLimiteTaxa):
         return "O serviço de IA atingiu o limite de requisições e não voltou após as tentativas."
     if isinstance(erro, ErroConfiguracao):
@@ -389,16 +403,39 @@ PARAMS_RACIOCINIO: Dict[str, dict] = {
 }
 
 
+def _raciocinio_compativel(modelo: str, nivel: str) -> str:
+    """Escolha válida para o modelo; não deixa a interface prometer outro valor."""
+    validos = {n["id"] for n in niveis_raciocinio(modelo)}
+    if nivel in validos:
+        return nivel
+    # Kimi tem pensamento sempre ligado; o endpoint usa low quando não recebe
+    # o campo. Outros modelos mantêm o primeiro nível oferecido pelo seletor.
+    return RACIOCINIO_BAIXO if RACIOCINIO_BAIXO in validos else next(iter(validos), nivel)
+
+
 def _modelo_gpt6(modelo: str) -> bool:
-    """Inclui o prefixo cx/ do OmniRoute sem afetar outros provedores."""
-    return bool(re.search(r"(?:^|/)gpt-6(?:\.\d+)?-(?:sol|luna|astra)(?:$|[-:])",
+    """Reconhece a família GPT-6 em IDs diretos e namespaced do OmniRoute."""
+    return bool(re.search(r"(?:^|/)gpt-6(?:[.-]\d+)?-(?:sol|luna|astra|terra)(?:$|[-:])",
                           (modelo or "").lower()))
+
+
+def _modelo_nvidia_kimi_k31(modelo: str) -> bool:
+    """Kimi K3.1 Pro no endpoint NVIDIA NIM, com schema de parâmetros próprio."""
+    return (modelo or "").strip().lower().split(":", 1)[0] in {
+        "moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro",
+    }
 
 
 def _modelo_gpt6_sem_none(modelo: str) -> bool:
+    modelo = (modelo or "").lower()
+    # A rota interna usa "none" quando o raciocínio é desligado. Os modelos
+    # Coarena no OmniRoute aceitam esforço explícito; usar "low" mantém essas
+    # rotas compatíveis sem alterar o nível escolhido pelo usuário no chat.
+    if modelo.startswith("coa/") and _modelo_gpt6(modelo):
+        return True
     return bool(re.search(r"(?:^|/)gpt-6(?:\.\d+)?-astra(?:$|[-:])|"
                           r"(?:^|/)gpt-6\.1-sol(?:$|[-:])",
-                          (modelo or "").lower()))
+                          modelo))
 
 # Parâmetros que um endpoint já rejeitou, por (provedor, modelo).
 # Evita insistir em algo que sabemos que não existe naquele build.
@@ -411,7 +448,26 @@ def _chave_rejeicao(provedor: str, modelo: str) -> str:
 
 
 def _params_validos(provedor: str, modelo: str, nivel: str) -> dict:
+    """Traduz o esforço interno sem mandar valores de outro provedor."""
     base = PARAMS_RACIOCINIO.get(nivel, {})
+    if provedor in ("nvidia", "moonshot") and nivel in (RACIOCINIO_DESLIGADO, RACIOCINIO_NORMAL):
+        # O NIM usa o padrão documentado de cada modelo. Para o Kimi, é low:
+        # pensamento não pode ser desligado e não devemos reutilizar 'none'.
+        return {}
+    if _modelo_nvidia_kimi_k31(modelo):
+        # O schema NVIDIA deste modelo aceita low/high/max; não aceita
+        # medium/none/xhigh. Sem valor explícito, o endpoint usa low.
+        esfuerzo_kimi = {
+            RACIOCINIO_DESLIGADO: None,
+            RACIOCINIO_NORMAL: None,
+            RACIOCINIO_MINIMO: "low",
+            RACIOCINIO_BAIXO: "low",
+            RACIOCINIO_MEDIO: "low",
+            RACIOCINIO_ALTO: "high",
+            RACIOCINIO_EXTRA_ALTO: "max",
+            RACIOCINIO_MAXIMO: "max",
+        }.get(nivel)
+        base = {"reasoning_effort": esfuerzo_kimi} if esfuerzo_kimi else {}
     if _modelo_gpt6_sem_none(modelo) and base.get("reasoning_effort") == "none":
         # Rotas internas como Discord ainda nascem com raciocínio desligado;
         # Astra/6.1 Sol rejeitam esse valor mesmo fora do seletor do chat.
@@ -696,11 +752,11 @@ class ProvedorOpenAI(Provedor):
                 return self._cliente
             # O campo _CHAVE do .env normalmente guarda o NOME da env var
             # (ex: DEEPSEEK_API_KEY). Mas aceita também o VALOR direto
-            # (ex: sk-xxxx) quando o Vitor colou a chave no campo — nesse
+            # (ex: sk-xxxx, nvapi-xxxx) quando o Vitor colou a chave no campo — nesse
             # caso usa ela mesma em vez de procurar uma env var que não
             # existe. O _provedores_config usa env_chave_opcional pra
             # tolerar a falta; aqui resolvemos o valor de verdade.
-            if self.env_chave.startswith("sk-"):
+            if self.env_chave.startswith(("sk-", "nvapi-")):
                 chave = self.env_chave
             else:
                 chave = os.getenv(self.env_chave)
@@ -762,7 +818,8 @@ class ProvedorOpenAI(Provedor):
             "model": modelo,
             "messages": self._montar_mensagens(mensagens),
         }
-        if ferramentas:
+        modelo_kimi_nvidia = _modelo_nvidia_kimi_k31(modelo)
+        if ferramentas and not (modelo_kimi_nvidia and proibir_ferramenta):
             corpo["tools"] = ferramentas
             # 'required' obriga o modelo a escolher alguma ferramenta. Usado
             # como segunda tentativa quando ele responde anunciando a ação em
@@ -776,19 +833,29 @@ class ProvedorOpenAI(Provedor):
             # Emily mandou "[Tool: gerenciar_mod_launcher_mc (toolu_...)]" como
             # mensagem no Discord. Com 'tools' declarado o histórico segue
             # estruturado e não há formato nenhum pra imitar.
-            if obrigar_ferramenta:
+            # A referência NVIDIA lista `tools`, mas não `tool_choice`, para
+            # este endpoint. O padrão do serviço é auto. Quando precisamos
+            # proibir ferramentas, simplesmente omitimos tools acima.
+            if modelo_kimi_nvidia:
+                pass
+            elif obrigar_ferramenta:
                 corpo["tool_choice"] = "auto" if any(x in modelo.replace('.', '-') for x in ('sonnet-5-5','opus-5-5','fable-5-1','mythos-5-1')) else "required"
             elif proibir_ferramenta:
                 corpo["tool_choice"] = "none"
             else:
                 corpo["tool_choice"] = "auto"
         if max_tokens:
-            corpo["max_tokens"] = max_tokens
+            # O endpoint Kimi K3.1 Pro documenta no máximo 16.384 tokens de
+            # saída. Limitar aqui evita 400s em tarefas cujo orçamento de
+            # contexto seja maior que o teto de geração do modelo.
+            corpo["max_tokens"] = min(int(max_tokens), 16_384) if modelo_kimi_nvidia else max_tokens
         # GPT-6 usa raciocínio médio por padrão; temperatura não é aceita
         # nessa modalidade. Vale também quando nenhum esforço foi enviado.
         extras = _params_validos(self.nome, modelo, raciocinio)
         esforco = extras.get("reasoning_effort", "medium")
-        if temperatura is not None and not (_modelo_gpt6(modelo) and esforco != "none"):
+        if temperatura is not None and not (
+                (_modelo_gpt6(modelo) and esforco != "none")
+                or modelo_kimi_nvidia):
             corpo["temperature"] = temperatura
         # reasoning_effort é campo de primeira classe em alguns SDKs;
         # o resto vai em extra_body, que o SDK repassa cru.
@@ -845,6 +912,21 @@ class ProvedorOpenAI(Provedor):
     def _tratar_erro(self, e: Exception, modelo: str, params_enviados: Sequence[str]) -> None:
         texto = str(e)
         status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
+        texto_lower = texto.lower()
+
+        # Erros de janela são determinísticos: retry idêntico ou fallback de
+        # modelo só gasta tempo e pode trocar o modelo escolhido. O agente fará
+        # uma compactação segura e repetirá a MESMA chamada uma vez.
+        sinais_contexto = (
+            "context_length_exceeded", "maximum context length", "max context length",
+            "context window", "prompt is too long", "prompt too long",
+            "too many tokens in prompt", "input tokens exceed", "exceeds the token limit",
+            "exceeds the maximum number of tokens", "reduce the length of the messages",
+        )
+        if any(sinal in texto_lower for sinal in sinais_contexto):
+            raise ErroContextoExcedido(
+                f"o provedor '{self.nome}' recusou a chamada por limite de contexto"
+            ) from e
 
         # O endpoint pode não conhecer o parâmetro de raciocínio desse build.
         if status == 400 or "400" in texto:
@@ -1575,9 +1657,15 @@ def _parsear_secoes_provedor(caminho_env: str) -> Dict[str, ProvedorConfig]:
                 except RuntimeError as exc:
                     _log(f"provedor '{pid}': {exc}")
 
+        nome_padrao = "Moonshot AI" if pid == "nvidia" else pid.capitalize()
+        nome_exibicao = v("NOME", nome_padrao).strip() or nome_padrao
+        if pid == "nvidia" and nome_exibicao.casefold() in {"nvidia", "nvidia nim"}:
+            # O id nvidia continua sendo o transporte NIM; o modelo exposto é
+            # da Moonshot. Migra só o rótulo antigo, sem tocar no .env do usuário.
+            nome_exibicao = nome_padrao
         resultado[pid] = ProvedorConfig(
             id=pid,
-            nome_exibicao=v("NOME", pid.capitalize()).strip() or pid.capitalize(),
+            nome_exibicao=nome_exibicao,
             base_url=_url_com_v1(base_url) if base_url else "",
             env_chave=env_chave or "EMILY_DUMMY_KEY",
             env_chave_opcional=sem_chave or not env_chave,
@@ -1650,6 +1738,17 @@ def _carregar_provedores_do_env() -> Tuple[Dict[str, Provedor], Dict[str, Proved
         _log("nenhuma seção [PROVEDOR:*] no .env — usando tabela legada (claude/nvidia/openrouter)")
         return _PROVEDORES_LEGADOS, {}
 
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        # O endpoint público não contém segredo. O relay é quem autentica no
+        # upstream; o perfil pode alternar entre este Kimi e sua conexão própria.
+        from kimi_publico import PROVEDOR as kid, NOME as knome, BASE as kbase, MODELO as kmodelo
+        configs.setdefault(kid, ProvedorConfig(
+            id=kid, nome_exibicao=knome, base_url=kbase,
+            env_chave="EMILY_PUBLIC_KIMI_KEY", env_chave_opcional=True,
+            modelo_padrao=kmodelo, modelos_csv=[kmodelo], timeout=300.0,
+            rpm=10, tipo="openai", oculto=False,
+        ))
+
     provedores: Dict[str, Provedor] = {}
     for pid, cfg in configs.items():
         try:
@@ -1662,12 +1761,12 @@ def _carregar_provedores_do_env() -> Tuple[Dict[str, Provedor], Dict[str, Proved
 
 def _construir_tabela_provedor(pid: str) -> Dict[str, "Rota"]:
     """
-    Tabela mínima (rotas 'conversa' e 'discord') pra provedor do .env novo.
+    Rotas de conversa e, para modelos multimodais, também as internas.
 
-    As outras 8 rotas (visão, agentes, etc.) foram afinadas pra Claude /
-    NIM / OpenRouter e continuam ativas por baixo; o provedor novo só
-    aparece na conversa por voz/texto e no Discord. Quando o Vitor quiser
-    afinar uma rota específica pro provedor novo, é esta função que muda.
+    O Kimi K3.1 Pro aceita imagens e ferramentas: deixar a visão no Claude
+    antigo fazia o seletor mentir e quebrava ver_tela ao trocar de provedor.
+    Modelos de texto continuam usando as rotas visuais especializadas de
+    ROTAS_CLAUDE; o agente visual interativo tem configuração própria.
 
     A rota 'discord' existe aqui de propósito: TODO o caminho de voz/texto
     do Discord chama por nome (`rota_nome="discord"`), e sem a entrada o
@@ -1675,14 +1774,11 @@ def _construir_tabela_provedor(pid: str) -> Dict[str, "Rota"]:
     interface continuava mandando o Discord pro claude (que pode estar
     fora), e a Emily "não escutava" na call/chat.
 
-    As duas rotas ganham fallback pro Qwen (quando a seção dele existe
-    no .env e o provedor subiu): se o cérebro primário morrer de vez, a
-    conversa desce pro Qwen em vez de deixar a Emily muda.
+    O fallback das rotas internas continua configurado na tabela Claude.
     """
     cfg = PROVEDORES_CONFIG.get(pid)
     modelo = (cfg.modelo_padrao if cfg else "") or ""
     rpm = cfg.rpm if cfg else RPM_PADRAO
-    timeout = cfg.timeout if cfg else 90.0
 
     fallbacks: Tuple[Tuple[str, str], ...] = tuple(_fallbacks_para(pid))
     if pid == PROVEDOR_ROTAS and pid != "claude":
@@ -1690,16 +1786,13 @@ def _construir_tabela_provedor(pid: str) -> Dict[str, "Rota"]:
         # rápido do Kiro e o Claude externo por último), sem repetir o primário.
         fallbacks = tuple(fb for fb in _cadeia_fallbacks_claude if fb != (pid, modelo))
 
-    return {
+    rotas = {
         "conversa": Rota(
             provedor=pid, modelo=modelo,
             max_tokens=4096, raciocinio=RACIOCINIO_DESLIGADO,
             temperatura=0.85, rpm=rpm,
             fallbacks=tuple(fallbacks),
         ),
-        # Mesma afinação da rota discord das tabelas afinadas (claude usa
-        # max_tokens=200, temperatura=0.9): os call sites do Discord passam
-        # max_tokens explícito, aqui é só o teto de segurança da rota.
         "discord": Rota(
             provedor=pid, modelo=modelo,
             max_tokens=200, raciocinio=RACIOCINIO_DESLIGADO,
@@ -1707,6 +1800,17 @@ def _construir_tabela_provedor(pid: str) -> Dict[str, "Rota"]:
             fallbacks=tuple(fallbacks),
         ),
     }
+    if _modelo_nvidia_kimi_k31(modelo):
+        # Visão e pequenas decisões usam low para não gastar o orçamento
+        # inteiro pensando antes de devolver uma descrição curta.
+        for nome in ("visao", "visao_gmi", "triagem_visual", "triagem_visual_gmi",
+                     "classificador", "comando", "extracao", "agente_ui", "agente_jogo"):
+            original = ROTAS_CLAUDE[nome]
+            rotas[nome] = replace(
+                original, provedor=pid, modelo=modelo,
+                raciocinio=RACIOCINIO_BAIXO, rpm=rpm, fallbacks=fallbacks,
+            )
+    return rotas
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -2511,7 +2615,8 @@ def _rotulo_janela(tokens: Optional[int]) -> str:
     if not tokens:
         return ""
     if tokens >= 1_000_000:
-        return f"{tokens / 1_000_000:g}M de contexto"
+        milhoes = f"{tokens / 1_000_000:.1f}".rstrip("0").rstrip(".")
+        return f"{milhoes}M de contexto"
     return f"{tokens // 1000}k de contexto"
 
 
@@ -2543,6 +2648,10 @@ def _modelos_provedor(pid: str) -> List[dict]:
             candidatos = [cfg.modelo_padrao]
 
         janelas = _janelas_conhecidas(pid)
+        try:
+            from limites_modelos import documentado as janela_documentada
+        except ImportError:
+            janela_documentada = lambda _modelo: None
         saida = []
         for mid in candidatos:
             mid = mid.strip()
@@ -2550,8 +2659,11 @@ def _modelos_provedor(pid: str) -> List[dict]:
                 continue
             # O subtítulo mostra a janela de contexto quando o catálogo do
             # provedor já foi consultado; senão, o nome do provedor.
-            sobre = _rotulo_janela(janelas.get(mid.lower())) or cfg.nome_exibicao
-            saida.append({"id": mid, "nome": _nome_limpo_modelo(mid), "sobre": sobre})
+            sobre = (_rotulo_janela(janelas.get(mid.lower()) or janela_documentada(mid))
+                     or cfg.nome_exibicao)
+            from kimi_publico import MODELO as KIMI_PUBLICO_MODELO, NOME_MODELO as KIMI_PUBLICO_NOME
+            nome_modelo = KIMI_PUBLICO_NOME if mid == KIMI_PUBLICO_MODELO else _nome_limpo_modelo(mid)
+            saida.append({"id": mid, "nome": nome_modelo, "sobre": sobre})
         return saida
 
     # Modo legado.
@@ -2623,6 +2735,9 @@ def niveis_raciocinio(modelo: str = "") -> list:
     seis valores em chamadas reais (10/10/2026); os demais Claude seguem com os
     três da interface porque o relay deles não foi medido.
     """
+    if _modelo_nvidia_kimi_k31(modelo):
+        aceitos = {RACIOCINIO_BAIXO, RACIOCINIO_ALTO, RACIOCINIO_MAXIMO}
+        return [dict(n) for n in NIVEIS_RACIOCINIO_GPT6 if n["id"] in aceitos]
     niveis = (NIVEIS_RACIOCINIO_GPT6 if (_modelo_gpt6(modelo) or _modelo_claude_kiro(modelo))
               else NIVEIS_RACIOCINIO_INTERFACE)
     return [dict(n) for n in niveis
@@ -2645,6 +2760,11 @@ def definir_provedor_e_modelo(provedor: str, modelo: str) -> bool:
         return False
 
     modelo = (modelo or "").strip()
+    if os.getenv("EMILY_PUBLIC_MODE") == "1" and pid == "kimi":
+        # Não permitir que uma preferência antiga transforme a ponte pública
+        # em uma API arbitrária: o relay aceita apenas este modelo.
+        from kimi_publico import MODELO as KIMI_PUBLICO_MODELO
+        modelo = KIMI_PUBLICO_MODELO
     if not modelo:
         # Modelo default do provedor novo: primeiro da lista OU modelo_padrao.
         candidatos = _modelos_provedor(pid)
@@ -2668,9 +2788,8 @@ def definir_provedor_e_modelo(provedor: str, modelo: str) -> bool:
     # Aplica o modelo na nova tabela ativa.
     if "conversa" in ROTAS:
         ROTAS["conversa"].modelo = modelo
-        if (_modelo_gpt6_sem_none(modelo)
-                and ROTAS["conversa"].raciocinio == RACIOCINIO_DESLIGADO):
-            ROTAS["conversa"].raciocinio = RACIOCINIO_BAIXO
+        ROTAS["conversa"].raciocinio = _raciocinio_compativel(
+            modelo, ROTAS["conversa"].raciocinio)
         _log(f"provedor agora é '{pid}', modelo da conversa: '{modelo}'")
     # O Discord tem rota própria. A troca de provedor feita na interface
     # precisa alcançá-la também — o modelo antigo (ou o default da seção)
@@ -2698,9 +2817,8 @@ def definir_modelo_conversa(modelo: str) -> bool:
         _log("definir_modelo_conversa: rota 'conversa' não existe na tabela ativa")
         return False
     ROTAS["conversa"].modelo = modelo
-    if (_modelo_gpt6_sem_none(modelo)
-            and ROTAS["conversa"].raciocinio == RACIOCINIO_DESLIGADO):
-        ROTAS["conversa"].raciocinio = RACIOCINIO_BAIXO
+    ROTAS["conversa"].raciocinio = _raciocinio_compativel(
+        modelo, ROTAS["conversa"].raciocinio)
     _log(f"modelo da conversa agora é '{modelo}'")
     return True
 
@@ -2720,9 +2838,10 @@ def definir_raciocinio_conversa(nivel: str) -> bool:
     if "conversa" not in ROTAS:
         _log("definir_raciocinio_conversa: rota 'conversa' não existe na tabela ativa")
         return False
-    if _modelo_gpt6_sem_none(ROTAS["conversa"].modelo) and nivel == RACIOCINIO_DESLIGADO:
-        _log("GPT-6 Astra e GPT-6.1 Sol não aceitam raciocínio desligado; usando baixo")
-        nivel = RACIOCINIO_BAIXO
+    compativel = _raciocinio_compativel(ROTAS["conversa"].modelo, nivel)
+    if compativel != nivel:
+        _log(f"raciocínio '{nivel}' não existe neste modelo; usando '{compativel}'")
+        nivel = compativel
     ROTAS["conversa"].raciocinio = nivel
     _log(f"raciocínio da conversa agora é '{nivel}'")
     return True
@@ -2943,6 +3062,11 @@ def chamar(
                 _log(f"rota '{rota_nome}': provedor '{_provedor_id}' recusou o acesso "
                      f"({e}). Passando para o próximo provedor da cadeia.")
                 break
+
+            except ErroContextoExcedido:
+                # Compactar/repetir no laço do agente, que conhece o histórico
+                # recuperável e pode manter a mesma escolha de modelo.
+                raise
 
             except (ErroLimiteTaxa, ErroTransporte) as e:
                 ultimo_erro = e

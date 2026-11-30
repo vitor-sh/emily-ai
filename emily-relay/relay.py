@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import socket
 import sqlite3
+import threading
 import time
 from urllib.parse import urlsplit
 import re
@@ -22,6 +23,13 @@ MODELS = ['kr/claude-sonnet-5.5','kr/claude-opus-5.5','kr/claude-opus-5','kr/cla
 EVENTOS_LIMITE = 2*1024*1024      # rotação do log de eventos por aparelho
 EVENTOS_REQ_MAX = 512*1024        # tamanho máximo de um lote
 EVENTOS_LINHAS_MAX = 2000
+PUBLIC_KIMI_MODEL = 'moonshotai/kimi-k3.1-pro'
+PUBLIC_KIMI_LOCK = threading.Lock()
+PUBLIC_KIMI_ROTAS = {'/public/kimi/v1/models', '/public/kimi/v1/chat/completions'}
+PUBLIC_KIMI_RACIOCINIO = {'low', 'high', 'max'}
+PUBLIC_KIMI_CAMPOS = {'model', 'messages', 'stream', 'max_tokens', 'reasoning_effort', 'tools', 'tool_choice', 'response_format', 'stop', 'seed', 'user', 'metadata'}
+PUBLIC_KIMI_MAX_CORPO = 8 * 1024 * 1024
+
 
 def load_config():
     return json.loads(CONFIG_FILE.read_text())
@@ -41,7 +49,8 @@ def database(cfg):
       CREATE TABLE IF NOT EXISTS tv_pair(id TEXT PRIMARY KEY,code TEXT,label TEXT,expires REAL,token TEXT,device_id TEXT);
       CREATE TABLE IF NOT EXISTS tv_cmd(id INTEGER PRIMARY KEY AUTOINCREMENT,device_id TEXT,tipo TEXT,dados TEXT,criado REAL,entregue REAL,concluido REAL,resultado TEXT);
       CREATE TABLE IF NOT EXISTS tv_estado(device_id TEXT PRIMARY KEY,estado TEXT,atualizado REAL,visto REAL);
-      CREATE TABLE IF NOT EXISTS tv_evento(id INTEGER PRIMARY KEY AUTOINCREMENT,device_id TEXT,tipo TEXT,dados TEXT,criado REAL);''')
+      CREATE TABLE IF NOT EXISTS tv_evento(id INTEGER PRIMARY KEY AUTOINCREMENT,device_id TEXT,tipo TEXT,dados TEXT,criado REAL);
+      CREATE TABLE IF NOT EXISTS public_kimi_uso(ip TEXT,dia TEXT,total INTEGER,minuto TEXT,PRIMARY KEY(ip,dia));''')
     try:
         with db: yield db
     finally: db.close()
@@ -70,6 +79,11 @@ def create_app(cfg=None):
             if expected and secrets.compare_digest(supplied, 'Bearer '+expected): return
             return jsonify(erro='Publicação não autorizada'),401
         if request.path == '/pair/claim' and request.method == 'POST': return
+        # Esta ponte só aceita o modelo abaixo e nunca devolve sua credencial.
+        if request.path in PUBLIC_KIMI_ROTAS:
+            if request.method not in {'GET', 'POST'}:
+                return jsonify(ok=False, error={'message': 'Método não aceito.'}), 405
+            return
         # Desktops (Fedora e Windows) usam o token do dono para o acervo e os modelos.
         if (request.path.startswith(('/acervo/','/v1/','/windows/')) or request.path=='/programacao/nuvem') and cfg.get('pc_token') and \
                 secrets.compare_digest(request.headers.get('Authorization',''), 'Bearer '+cfg['pc_token']):
@@ -91,6 +105,91 @@ def create_app(cfg=None):
     def private_cache(response):
         response.headers['Cache-Control'] = 'no-store'
         return response
+
+    def public_kimi_limite(ip):
+        agora = time.time()
+        with PUBLIC_KIMI_LOCK:
+            dia = time.strftime('%Y-%m-%d', time.gmtime(agora))
+            with database(cfg) as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('DELETE FROM public_kimi_uso WHERE dia<>?', (dia,))
+                total = db.execute('SELECT COALESCE(SUM(total),0) FROM public_kimi_uso WHERE dia=?', (dia,)).fetchone()[0]
+                if total >= int(cfg.get('public_kimi_global_daily', 500)):
+                    return 'O acesso gratuito atingiu o limite diário compartilhado. Tente amanhã ou configure outro provedor.'
+                row = db.execute('SELECT total,minuto FROM public_kimi_uso WHERE ip=? AND dia=?', (ip, dia)).fetchone()
+                total_ip = int(row['total']) if row else 0
+                minuto = json.loads(row['minuto']) if row else []
+                minuto = [v for v in minuto if isinstance(v, (int, float)) and agora-v < 60][-100:]
+                if len(minuto) >= int(cfg.get('public_kimi_rpm', 10)):
+                    return 'Muitas solicitações seguidas. Aguarde um minuto antes de tentar novamente.'
+                if total_ip >= int(cfg.get('public_kimi_daily', 100)):
+                    return 'O limite diário deste acesso foi atingido. Configure outro provedor ou tente amanhã.'
+                minuto.append(agora)
+                db.execute('INSERT INTO public_kimi_uso(ip,dia,total,minuto) VALUES(?,?,?,?) ON CONFLICT(ip,dia) DO UPDATE SET total=excluded.total,minuto=excluded.minuto', (ip, dia, total_ip+1, json.dumps(minuto)))
+        return None
+
+    @app.get('/public/kimi/v1/models')
+    def public_kimi_models():
+        if not cfg.get('public_kimi_key'):
+            return jsonify(ok=False, error={'message': 'O acesso gratuito ainda não está disponível. Escolha outro provedor.', 'type': 'configuration_error'}), 503
+        return jsonify(object='list', data=[{
+            'id': PUBLIC_KIMI_MODEL, 'object': 'model', 'created': 0,
+            'owned_by': 'moonshotai', 'context_window': 1048576,
+            'max_output_tokens': 16384, 'reasoning_efforts': ['low', 'high', 'max'],
+        }])
+
+    @app.post('/public/kimi/v1/chat/completions')
+    def public_kimi_chat():
+        if not cfg.get('public_kimi_key'):
+            return jsonify(ok=False, error={'message': 'O acesso gratuito ainda não está disponível. Escolha outro provedor.', 'type': 'configuration_error'}), 503
+        if request.content_length is None or request.content_length > PUBLIC_KIMI_MAX_CORPO:
+            return jsonify(error={'message': 'Pedido grande demais para esta ponte.', 'type': 'invalid_request_error'}), 413
+        body = request.get_json(silent=True)
+        if isinstance(body, dict) and 'temperature' in body:
+            body.pop('temperature')  # Kimi K3.1 Pro não aceita esse parâmetro.
+        if not isinstance(body, dict) or not isinstance(body.get('messages'), list) or not body['messages'] or len(body['messages']) > 400:
+            return jsonify(error={'message': 'Envie uma lista válida de mensagens.', 'type': 'invalid_request_error'}), 400
+        if any(k not in PUBLIC_KIMI_CAMPOS for k in body):
+            return jsonify(error={'message': 'Um parâmetro não é aceito por esta ponte.', 'type': 'invalid_request_error'}), 400
+        if body.get('model', PUBLIC_KIMI_MODEL) != PUBLIC_KIMI_MODEL:
+            return jsonify(error={'message': 'Esta ponte oferece somente o Kimi K3.1 Pro.', 'type': 'invalid_request_error'}), 400
+        if body.get('reasoning_effort', 'low') not in PUBLIC_KIMI_RACIOCINIO:
+            return jsonify(error={'message': 'Nível de raciocínio não aceito.', 'type': 'invalid_request_error'}), 400
+        if body.get('tools') is not None and (not isinstance(body['tools'], list) or len(body['tools']) > 128):
+            return jsonify(error={'message': 'Catálogo de ferramentas inválido.', 'type': 'invalid_request_error'}), 400
+        # Bloqueia buscas arbitrárias pelo servidor: imagens remotas precisam
+        # ser data URLs. O provedor não recebe cabeçalhos do dispositivo.
+        serializado = json.dumps(body, ensure_ascii=False)
+        if 'image_url' in serializado and not re.search(r'"url"\s*:\s*"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+"', serializado):
+            return jsonify(error={'message': 'Use imagens incorporadas, sem URLs remotas.', 'type': 'invalid_request_error'}), 400
+        limite = public_kimi_limite(request.remote_addr or 'desconhecido')
+        if limite:
+            return jsonify(error={'message': limite, 'type': 'rate_limit_error'}), 429
+        corpo = {k: v for k, v in body.items() if k in PUBLIC_KIMI_CAMPOS}
+        corpo.update(model=PUBLIC_KIMI_MODEL,
+                     max_tokens=min(max(int(corpo.get('max_tokens', 4096)), 1), 16384),
+                     stream=corpo.get('stream', False) is True,
+                     reasoning_effort=corpo.get('reasoning_effort', 'low'))
+        # O modelo não aceita temperatura; o esforço é traduzido pela Emily.
+        corpo.pop('temperature', None)
+        try:
+            upstream = requests.post(cfg.get('public_kimi_url', 'https://integrate.api.nvidia.com/v1').rstrip('/') + '/chat/completions',
+                headers={'Authorization': 'Bearer ' + cfg['public_kimi_key'], 'Content-Type': 'application/json', 'Accept': 'text/event-stream' if corpo['stream'] else 'application/json'},
+                json=corpo, stream=True, timeout=(5, 300), allow_redirects=False)
+        except requests.RequestException:
+            return jsonify(error={'message': 'O modelo gratuito está temporariamente indisponível.', 'type': 'service_unavailable'}), 503
+        def partes():
+            try:
+                if upstream.headers.get('Content-Type', '').lower().startswith('text/event-stream'):
+                    for linha in upstream.iter_lines(chunk_size=1):
+                        yield linha + b'\n'
+                else:
+                    yield from upstream.iter_content(16384)
+            finally:
+                upstream.close()
+        headers = {'Content-Type': upstream.headers.get('Content-Type', 'application/json'),
+                   'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'}
+        return Response(stream_with_context(partes()), status=upstream.status_code, headers=headers)
 
     @app.get('/tela/rtc/config')
     def turn_credentials():
@@ -616,7 +715,7 @@ def create_app(cfg=None):
 
     @app.route('/<path:path>', methods=['GET','POST','PUT','PATCH','DELETE','OPTIONS'])
     def proxy(path):
-        if '..' in path.split('/') or path.startswith('/') or path.startswith(('pair/','admin/')):
+        if '..' in path.split('/') or path.startswith('/') or path.startswith(('pair/','admin/','public/')):
             return jsonify(erro='Rota não permitida'),404
         if path.startswith('v1/'):
             allowed=(path=='v1/models' and request.method=='GET') or (path=='v1/chat/completions' and request.method=='POST')

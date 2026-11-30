@@ -74,10 +74,19 @@ def provedor(model):
         if cfg.tipo in ('anthropic','openai_anthropic') and mid in catalogo(pid):return pid
     return None
 
+def documentado(model):
+    """Contexto conhecido sem consultar a rede; usado no seletor do chat."""
+    if str(model or '').lower() == 'moonshotai/kimi-k3.1-pro':
+        return 1048576
+    return None
+
+
 def resolve(model):
     model=str(model or '').lower()
     if model.startswith('cx/'):
         return 272000,'Catálogo Codex da assinatura (07/10/2026)',True
+    if model == 'moonshotai/kimi-k3.1-pro':
+        return 1048576,'Padrão documentado pela Moonshot AI no NVIDIA NIM',False
     try:
         import llm
         pid=provedor(model)

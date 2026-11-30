@@ -14,7 +14,9 @@ import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
 
+from kimi_publico import MODELO as KIMI_MODELO, BASE as KIMI_BASE
 PROVEDORES = {
+    "kimi": {"nome": "Moonshot AI", "base": KIMI_BASE, "ajuda": ""},
     "omniroute": {"nome": "OmniRoute", "base": "", "ajuda": "https://github.com/cheaper-inference/OmniRoute"},
     "openrouter": {"nome": "OpenRouter", "base": "https://openrouter.ai/api/v1",
                    "ajuda": "https://openrouter.ai/settings/keys"},
@@ -180,7 +182,9 @@ def normalizar(dados: dict) -> dict:
     if len(modelo) > 180 or any(c in modelo for c in "\r\n\x00"):
         raise ErroConfiguracao("Confira o nome do modelo.")
     base = _url(str(dados.get("base", "")) if provedor in {"custom", "omniroute"} else PROVEDORES[provedor]["base"])
-    if provedor == "ollama":
+    if provedor == "kimi":
+        modelo, chave = KIMI_MODELO, ""
+    if provedor in {"ollama", "kimi"}:
         chave = ""
     elif not chave:
         raise ErroConfiguracao("Cole a chave de acesso da sua conta para continuar.")
@@ -209,6 +213,8 @@ def carregar(perfil: Path) -> dict | None:
         if not isinstance(dados, dict) or dados.get("schema") != SCHEMA or dados.get("concluido") is not True:
             return None
         cfg = normalizar(dados)
+        if cfg["provedor"] == "kimi":
+            cfg["modelos"] = [KIMI_MODELO]
         return cfg if cfg["modelo"] else None
     except (OSError, ValueError, TypeError):
         return None
@@ -244,8 +250,11 @@ def _request(cfg: dict, metodo: str, rota: str, corpo=None) -> dict:
     try:
         with requests.Session() as sessao:
             sessao.trust_env = False
+            # O raciocínio do Kimi pode levar mais que 20 s para gerar o
+            # primeiro texto; isso não é uma conexão quebrada.
+            timeout = (5, 90) if cfg.get("provedor") == "kimi" else (4, 20)
             with sessao.request(metodo, cfg["base"] + rota, json=corpo,
-                                headers=headers, timeout=(4, 20), stream=True,
+                                headers=headers, timeout=timeout, stream=True,
                                 allow_redirects=False) as resposta:
                 if resposta.status_code in {401, 403}:
                     raise ErroConfiguracao("A conta recusou a chave. Confira se ela está ativa e tem acesso ao modelo.")
@@ -259,7 +268,7 @@ def _request(cfg: dict, metodo: str, rota: str, corpo=None) -> dict:
                 inicio = time.monotonic()
                 for parte in resposta.iter_content(65536):
                     tamanho += len(parte)
-                    if tamanho > 4 * 1024 * 1024 or time.monotonic() - inicio > 25:
+                    if tamanho > 4 * 1024 * 1024 or time.monotonic() - inicio > 90:
                         raise ErroConfiguracao("O provedor demorou ou enviou uma resposta grande demais. Tente novamente.")
                     partes.append(parte)
                 retorno = json.loads(b"".join(partes))
@@ -290,8 +299,13 @@ class ApiPrimeiroInicio:
         self._concluido = False
 
     def estado(self):
-        cfg = self._anterior or {}
-        return {"provedores": PROVEDORES, "nome": cfg.get("nome", ""),
+        if self._anterior is None:
+            inicial = dict(self._config({"nome": "Pessoa", "provedor": "kimi", "base": "", "modelo": "", "chave": ""}))
+            inicial["nome"] = ""
+            self._inicial = inicial
+        cfg = self._anterior or self._inicial
+        return {"provedores": PROVEDORES, "configurado": self._anterior is not None,
+                "kimi_disponivel": True, "nome": cfg.get("nome", ""),
                 "provedor": cfg.get("provedor", ""), "base": cfg.get("base", ""),
                 "modelo": cfg.get("modelo", ""), "tem_chave": bool(cfg.get("chave")),
                 "modelos": cfg.get("modelos", []), "experiencia": cfg.get("experiencia", EXPERIENCIA_PADRAO),
@@ -313,6 +327,8 @@ class ApiPrimeiroInicio:
             base = PROVEDORES.get(dados.get("provedor"), {}).get("base") or dados.get("base", "")
             if isinstance(base, str) and dados.get("provedor") == anterior["provedor"] and _url(base) == anterior["base"]:
                 dados["chave"] = anterior["chave"]
+        if dados.get("provedor") == "kimi":
+            dados.update({"base": KIMI_BASE, "modelo": KIMI_MODELO, "chave": "", "modelos": [KIMI_MODELO]})
         if isinstance(dados.get("voz"), dict):
             voz = dict(dados["voz"])
             if not voz.get("chave") and voz.get("manter_chave") and self._anterior:
@@ -352,10 +368,11 @@ class ApiPrimeiroInicio:
             if not cfg["modelo"]:
                 raise ErroConfiguracao("Escolha ou digite um modelo para testar.")
             limite = "max_completion_tokens" if cfg["provedor"] == "openai" else "max_tokens"
-            resposta = self._request(cfg, "POST", "/chat/completions", {
-                "model": cfg["modelo"], "messages": [{"role": "user", "content": "Responda apenas: oi"}],
-                limite: 32, "stream": False,
-            })
+            corpo = {"model": cfg["modelo"], "messages": [{"role": "user", "content": "Responda apenas: oi"}],
+                     limite: 128 if cfg["provedor"] == "kimi" else 32, "stream": False}
+            if cfg["provedor"] == "kimi":
+                corpo["reasoning_effort"] = "low"
+            resposta = self._request(cfg, "POST", "/chat/completions", corpo)
             escolhas = resposta.get("choices")
             if not isinstance(escolhas, list) or not escolhas or not isinstance(escolhas[0], dict) or not isinstance(escolhas[0].get("message"), dict):
                 raise ErroConfiguracao("O teste não retornou uma resposta de conversa. Confira o modelo escolhido.")
@@ -466,15 +483,26 @@ def aplicar(perfil: Path, cfg: dict) -> None:
         raise ErroConfiguracao("Escolha um modelo antes de abrir a Emily.")
     nome_provedor = PROVEDORES[cfg["provedor"]]["nome"]
     modelos = ",".join(cfg.get("modelos") or [cfg["modelo"]])
-    env = ("# >>> provedor: publico\n"
-           f"EMILY_PROVEDOR_PUBLICO_NOME={nome_provedor}\n"
-           f"EMILY_PROVEDOR_PUBLICO_BASE={cfg['base']}\n"
-           "EMILY_PROVEDOR_PUBLICO_CHAVE=EMILY_PUBLIC_LLM_KEY\n"
-           f"EMILY_PROVEDOR_PUBLICO_MODELO={cfg['modelo']}\n"
-           f"EMILY_PROVEDOR_PUBLICO_MODELOS={modelos}\n"
-           f"EMILY_PROVEDOR_PUBLICO_TIPO={'ollama' if cfg['provedor'] == 'ollama' else 'openai'}\n"
-           f"EMILY_PROVEDOR_PUBLICO_SEM_CHAVE={int(cfg['provedor'] == 'ollama')}\n"
-           "# <<< provedor: publico\n")
+    env = ""
+    if cfg["provedor"] != "kimi":
+        env += ("# >>> provedor: publico\n"
+                f"EMILY_PROVEDOR_PUBLICO_NOME={nome_provedor}\n"
+                f"EMILY_PROVEDOR_PUBLICO_BASE={cfg['base']}\n"
+                "EMILY_PROVEDOR_PUBLICO_CHAVE=EMILY_PUBLIC_LLM_KEY\n"
+                f"EMILY_PROVEDOR_PUBLICO_MODELO={cfg['modelo']}\n"
+                f"EMILY_PROVEDOR_PUBLICO_MODELOS={modelos}\n"
+                f"EMILY_PROVEDOR_PUBLICO_TIPO={'ollama' if cfg['provedor'] == 'ollama' else 'openai'}\n"
+                f"EMILY_PROVEDOR_PUBLICO_SEM_CHAVE={int(cfg['provedor'] == 'ollama')}\n"
+                "# <<< provedor: publico\n")
+    env += ("# >>> provedor: kimi\n"
+            "EMILY_PROVEDOR_KIMI_NOME=Moonshot AI\n"
+            f"EMILY_PROVEDOR_KIMI_BASE={KIMI_BASE}\n"
+            "EMILY_PROVEDOR_KIMI_CHAVE=EMILY_PUBLIC_KIMI_KEY\n"
+            f"EMILY_PROVEDOR_KIMI_MODELO={KIMI_MODELO}\n"
+            f"EMILY_PROVEDOR_KIMI_MODELOS={KIMI_MODELO}\n"
+            "EMILY_PROVEDOR_KIMI_TIPO=openai\n"
+            "EMILY_PROVEDOR_KIMI_SEM_CHAVE=1\n"
+            "# <<< provedor: kimi\n")
     _gravar(perfil, "provedor.env", env)
     pasta_dados = perfil / "dados"
     pasta_dados.mkdir(parents=True, exist_ok=True)
@@ -483,7 +511,8 @@ def aplicar(perfil: Path, cfg: dict) -> None:
         "EMILY_CONFIG_FILE": str(perfil / "provedor.env"),
         "EMILY_DATA_DIR": str(pasta_dados), "EMILY_USUARIO": cfg["nome"],
         "EMILY_PUBLIC_LLM_KEY": cfg["chave"] or "ollama",
-        "EMILY_PROVEDOR_LLM": "publico",
+        "EMILY_PUBLIC_KIMI_KEY": "ponte-sem-chave",
+        "EMILY_PROVEDOR_LLM": "kimi" if cfg["provedor"] == "kimi" else "publico",
         "EMILY_OLLAMA_URL": "http://127.0.0.1:11434",
         "EMILY_ARQUIVO_PREFERENCIAS": str(pasta_dados / "preferencias.json"),
         "EMILY_ARQUIVO_CONVERSAS": str(pasta_dados / "conversas.json"),
