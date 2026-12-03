@@ -172,6 +172,32 @@ def test_revisao_invalida_tem_recuperacao_e_nao_encerra_pendencia(monkeypatch):
     assert 'pendente' in result['texto']
 
 
+def test_revisor_aceita_desfecho_sem_repetir_rascunho(monkeypatch):
+    import llm, politica_agente as p
+    chamadas = []
+
+    def revisar(*args, **kwargs):
+        chamadas.append(kwargs)
+        return '{"desfecho":"concluido","evidencia_conclusao":"teste e aplicação confirmados"}'
+
+    monkeypatch.setattr(llm, 'chamar', revisar)
+    resultado = p.revisar_resposta('Teste e aplique.', 'Testado e aplicado.', [], 'conversa')
+    assert resultado['tarefa_encerrada']
+    assert resultado['texto'] == 'Testado e aplicado.'
+    assert len(chamadas) == 1
+
+
+def test_conversa_nao_depende_do_revisor_por_ferramenta_antiga(monkeypatch):
+    import llm, politica_agente as p
+    monkeypatch.setattr(llm, 'chamar', lambda *a, **k: pytest.fail('revisor chamado'))
+    mensagens = [{'role': 'tool', 'content': 'resultado de outro pedido'},
+                 {'role': 'user', 'content': 'O que você acha?'}]
+    rascunho = 'Não tenho preferência. Você gosta mais dessa opção?'
+    resultado = p.revisar_se_preciso('O que você acha?', rascunho, mensagens, 'conversa')
+    assert resultado['texto'] == rascunho
+    assert resultado['desfecho'] == 'conversa'
+
+
 def test_tarefa_real_continua_apos_mais_de_180_rodadas(agent):
     run,m,t,requests=agent
     assert run(list(range(200))+['Testado e aplicado.'],[{'continuar':False,'tarefa_encerrada':True}]) == 'Testado e aplicado.'

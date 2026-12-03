@@ -47,9 +47,9 @@ porque uma tentativa falhou. Não repita trabalho verificado. Cancele ou suspend
 PROMPT += "\n" + CONCLUSAO_POLICY
 
 REVISAO_CONCLUSAO = """
-Além dos campos anteriores, retorne desfecho, pendencias, motivo_parada, dependencia_humana,
-alternativas_esgotadas, evidencia_conclusao. desfecho é continuar, concluido, aguardando_usuario,
-bloqueado, cancelado ou conversa. pendencias é uma lista curta de etapas ainda necessárias.
+Use um único objeto JSON com desfecho e, se precisar corrigir o rascunho, texto.
+desfecho é continuar, concluido, aguardando_usuario, bloqueado, cancelado ou conversa.
+Inclua apenas os campos de evidência exigidos pelo desfecho. pendencias é uma lista curta.
 concluido exige evidência do objetivo inteiro e pendencias vazias; preparação não é conclusão.
 aguardando_usuario exige dependencia_humana=true e motivo_parada explicando a decisão
 indispensável, seus efeitos e por que não há parte independente viável. Pedir reconfirmação
@@ -240,8 +240,8 @@ def _parametros_revisao(llm, rota_nome: str, limite: int):
         modelo = str(llm.rota(rota_nome).modelo or "").strip().lower()
     except Exception:
         modelo = ""
-    if getattr(llm, "_modelo_codex_local", lambda _: False)(modelo):
-        return limite, llm.RACIOCINIO_MEDIO if limite > 800 else llm.RACIOCINIO_BAIXO
+    if llm._modelo_codex_local(modelo) or llm._modelo_gpt6(modelo):
+        return (4096 if limite > 800 else 2048), llm.RACIOCINIO_BAIXO
     if modelo.split(":", 1)[0] in {"moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro"}:
         return (8192 if limite > 800 else 4096), llm.RACIOCINIO_BAIXO
     return limite, None
@@ -268,14 +268,13 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "alterado basta em mudanças simples. Não exija suíte completa, testes redundantes ou "
              "nova inspeção visual se a evidência atual já cobre a mudança e não há risco pendente. "
              "Você revisa um rascunho antes de entregá-lo. "
-             'Responda JSON {"continuar":boolean,"texto":string|null,"tarefa_encerrada":boolean}. '
-             "tarefa_encerrada=true só quando o objetivo inteiro foi verificado ou cancelado; "
-             "uma explicação isolada e uma interrupção não encerram o trabalho pendente. "
+             'Exemplo de resposta mínima: {"desfecho":"continuar"}. '
+             "Uma explicação isolada e uma interrupção não encerram o trabalho pendente. "
              "Considere o objetivo autorizado no histórico, não só a última frase. "
-             "continuar=true SOMENTE quando o usuário solicitou uma ação ainda viável "
+             "Use desfecho=continuar SOMENTE quando o usuário solicitou uma ação ainda viável "
              "e o rascunho promete ou afirma execução sem evidência suficiente, ou abandona "
              "essa ação sem impedimento real. Um rascunho verdadeiro que admite trabalho faltante e "
-             "encerra sem impedimento também exige continuar=true: ser honesto não torna a tarefa concluída. "
+             "encerra sem impedimento também exige desfecho=continuar: ser honesto não torna a tarefa concluída. "
              "Uma pergunta sobre a parada de um pedido anterior ainda pendente pede recuperação desse "
              "trabalho, salvo suspensão, cancelamento ou pedido explícito para somente explicar. "
              "Não deduza suspensão só da forma interrogativa da última mensagem. "
@@ -288,7 +287,7 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "Referências a ações anteriores comprovadas não exigem nova execução. "
              "Responda exclusivamente o objeto JSON solicitado, também quando a entrada pede só uma explicação."
              + "\n" + CONCLUSAO_POLICY + "\n" + REVISAO_CONCLUSAO
-             + (" A tentativa anterior veio inválida; devolva JSON válido com todos os campos, sem texto fora do objeto." if limite > 800 else "")},
+             + (" A tentativa anterior falhou. Retorne um único objeto JSON, sem texto fora do objeto." if limite > 800 else "")},
             {"role": "user", "content": json.dumps(dados, ensure_ascii=False, default=str)}],
             rota_nome=rota_nome, max_tokens=max_tokens, temperatura=0,
             raciocinio=raciocinio, stream=False,
@@ -297,7 +296,7 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
                if cancelamento is not None else {}))
         obj = normalizar_revisao(json.loads(_texto(resposta)))
         corrigido = obj.get("texto")
-        if "texto" in obj and corrigido is None:
+        if corrigido is None:
             if obj.get("continuar") is True:
                 return {"continuar": True, "texto": texto, "desfecho": "continuar",
                         "tarefa_encerrada": False, "pendencias": obj.get("pendencias", []),
@@ -412,7 +411,7 @@ def precisa_revisar(texto: str, execucoes=(), pendente: bool = False,
 
 
 def revisar_se_preciso(pedido, texto, mensagens, rota_nome, execucoes=(), pendente=False,
-                       pendencias_deterministicas=(), cancelamento=None):
+                       pendencias_deterministicas=(), cancelamento=None, tarefa_codigo=False):
     """Revisa pendências objetivas e mantém o caminho rápido quando não há trabalho aberto."""
     faltas = [str(p).strip() for p in (pendencias_deterministicas or []) if str(p).strip()]
     if faltas:
@@ -423,6 +422,12 @@ def revisar_se_preciso(pedido, texto, mensagens, rota_nome, execucoes=(), penden
         )}]
         return revisar_apos_ferramentas(
             pedido, texto, mensagens, rota_nome, faltas, cancelamento)
+    # Resultados de ferramentas de turnos antigos não tornam esta conversa
+    # uma tarefa em aberto. Evita revisar perguntas e negações comuns.
+    if (not tarefa_codigo and not pendente and not execucoes and (texto or "").strip()
+            and not rascunho_operacional_pendente(texto)):
+        return {"continuar": False, "texto": texto, "desfecho": "conversa",
+                "tarefa_encerrada": False}
     if not precisa_revisar(texto, execucoes, pendente):
         return {
             "continuar": False, "texto": texto,

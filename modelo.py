@@ -5625,13 +5625,19 @@ def conversar_com_ferramentas(
                         execucoes=motor.execucoes,
                         pendente=bool(pendente_anterior) or bool(faltas_codigo),
                         pendencias_deterministicas=faltas_codigo,
-                        cancelamento=turno_cancelado)
+                        cancelamento=turno_cancelado, tarefa_codigo=turno_codigo)
+                    if turno_cancelado.is_set():
+                        resposta_final = _encerrar_por_cancelamento(
+                            resposta_final or texto_do_turno, "".join(texto_emitido),
+                            motor, chave_tarefa, turno, ancora_tarefa)
+                        break
                     if revisao.get("revisao_indisponivel"):
                         rascunho_pendente = (
                             _resposta_indica_tarefa_pendente(texto_do_turno)
                             or politica_agente.rascunho_operacional_pendente(texto_do_turno)
                         )
-                        if turno_codigo and (faltas_codigo or rascunho_pendente):
+                        if faltas_codigo or (rascunho_pendente and (
+                                turno_codigo or usou_ferramenta or pendente_anterior)):
                             revisao = {"continuar": True, "desfecho": "continuar"}
                         else:
                             parada_sem_conclusao = True
