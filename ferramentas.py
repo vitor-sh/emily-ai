@@ -6706,8 +6706,26 @@ def _registrar_programacao():
     import programacao_sessao as programacao
     import programacao_diario
     def execute(op, progress=None, **args):
-        data = (_programacao_na_oracle(op, args) if _programar_pela_oracle()
+        turno_id = str(args.pop('_turno_id', '') or '')
+        data = (_programacao_na_oracle(op, args) if op != 'simular' and _programar_pela_oracle()
                 else programacao.execute(op, args, progress=progress))
+        if data.get('ok') and op in {'editar', 'criar', 'diff'} and args.get('sessao'):
+            data.setdefault('sessao', args['sessao'])
+        if data.get('ok') and op in {'editar', 'criar', 'atualizar', 'resolver'}:
+            try:
+                import trabalho_codigo
+                trabalho_codigo.registrar_edicao(turno_id, [args.get('arquivo') or 'workspace/session.py'])
+                if op == 'atualizar' and data.get('atualizados'):
+                    trabalho_codigo.registrar_edicao(turno_id, data['atualizados'])
+            except Exception:
+                pass
+        # O portão de engenharia acompanha a sessão persistente, inclusive
+        # quando a conversa foi interrompida e o processo foi retomado.
+        try:
+            import programacao_recuperacao
+            programacao_recuperacao.sincronizar_turno(turno_id, data)
+        except Exception:
+            pass
         # Diário/histórico: falha aqui nunca derruba a operação real.
         programacao_diario.registrar(op, args, data)
         return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False),
@@ -6716,7 +6734,7 @@ def _registrar_programacao():
     for op, desc, props, required in programacao.DEFINITIONS:
         registrar(Ferramenta(nome="programacao_"+op, grupo="programacao", descricao=desc,
             propriedades=props, obrigatorios=required, aviso="",
-            somente_leitura=op in {"listar", "arquivos", "ler", "buscar", "status", "diff", "comentar", "comparar", "ambiente"},
+            somente_leitura=op in {"listar", "arquivos", "ler", "buscar", "status", "diff", "comentar", "comparar", "ambiente", "simular"},
             executar=lambda _op=op, **args: execute(_op, **args)))
     def execute_diario(op, **args):
         data = programacao_diario.execute(op, args)
@@ -7072,28 +7090,36 @@ def _agenda_local(dados: dict) -> dict:
     raise ValueError("ação da agenda inválida")
 
 
-def _agendar_casa(acao: str, ferramenta: str = "", acao_aparelho: str = "", quando: str = "",
-                  aparelho: str = "", cor: str = "", brilho=None, temperatura=None,
-                  referencia: str = "", todos: bool = False):
-    if acao not in {"agendar", "listar", "cancelar", "remarcar", "agora"}:
-        return recusa("Use agendar, listar, cancelar, remarcar ou agora.")
+def _pedido_agenda(acao: str, ferramenta: str = "", acao_aparelho: str = "", quando: str = "",
+                   aparelho: str = "", cor: str = "", brilho=None, temperatura=None,
+                   referencia: str = "", todos: bool = False):
     dados = {"acao": acao, "quando": quando, "referencia": referencia, "todos": bool(todos)}
     if acao == "agendar":
         args = {"acao": acao_aparelho}
         if ferramenta == "controlar_tomada":
             args["aparelho"] = aparelho
-            # Corte do PC agendado: a aprovação foi dada AGORA (cartão ou chat)
-            # e vai junto, porque na hora marcada não há a quem perguntar.
-            try:
-                import casa_inteligente
-                if acao_aparelho == "desligar" and casa_inteligente._consumir_autorizacao_corte():
-                    args["aprovado"] = True
-            except Exception:  # noqa: BLE001
-                pass
         else:
             args.update({k: v for k, v in (("cor", cor), ("brilho", brilho), ("temperatura", temperatura))
                          if v not in (None, "")})
         dados.update(ferramenta=ferramenta, args=args)
+    return dados
+
+
+def _agendar_casa(acao: str, ferramenta: str = "", acao_aparelho: str = "", quando: str = "",
+                  aparelho: str = "", cor: str = "", brilho=None, temperatura=None,
+                  referencia: str = "", todos: bool = False):
+    if acao not in {"agendar", "listar", "cancelar", "remarcar", "agora"}:
+        return recusa("Use agendar, listar, cancelar, remarcar ou agora.")
+    dados = _pedido_agenda(acao, ferramenta, acao_aparelho, quando, aparelho,
+                          cor, brilho, temperatura, referencia, todos)
+    if acao == "agendar" and ferramenta == "controlar_tomada" and acao_aparelho == "desligar":
+        # A autorização de corte só pode ser consumida pelo caminho real.
+        try:
+            import casa_inteligente
+            if casa_inteligente._consumir_autorizacao_corte():
+                dados["args"]["aprovado"] = True
+        except Exception:  # noqa: BLE001
+            pass
     try:
         r = _agenda_local(dados) if os.getenv("EMILY_RUNTIME_CLOUD") == "1" else _agenda_na_oracle(dados)
     except Exception as e:  # noqa: BLE001 - AgendaErro, CasaErro e rede viram recusa

@@ -4,39 +4,67 @@ import functools
 import http.server
 import json
 import os
-import sys
 from pathlib import Path
-import shutil
+import threading
+import time
 from urllib.parse import unquote, urlsplit
 
+from programacao_ambiente import navegador_chromium, origem_previa
 
-def capture(url, output, width=1200, height=850, screen=''):
-    bundled=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))/'playwright-browsers'
-    if bundled.is_dir(): os.environ['PLAYWRIGHT_BROWSERS_PATH']=str(bundled)
+
+def capture(url, output, width=1200, height=850, screen='', *, trace=None, seletor=''):
+    origin = origem_previa(url)
     from playwright.sync_api import sync_playwright
-    candidates = sorted((Path.home()/'.cache/ms-playwright').glob('chromium-*/chrome-linux64/chrome'))
-    executable = shutil.which('chromium') or shutil.which('google-chrome') or (str(candidates[-1]) if candidates else None)
     with sync_playwright() as p:
+        executable = navegador_chromium(p.chromium.executable_path)
         browser = p.chromium.launch(headless=True, **({'executable_path':executable} if executable else {}))
         try:
             page = browser.new_page(viewport={'width':width, 'height':height}, service_workers='block')
-            origin=urlsplit(url)
             page.context.route('**/*', lambda route: route.continue_() if urlsplit(route.request.url)[:2]==origin[:2] else route.abort())
+            if hasattr(page.context, 'route_web_socket'):
+                page.context.route_web_socket('**/*', lambda ws: ws.close())
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
-            page.goto(url, wait_until='networkidle', timeout=20000)
-            page.wait_for_function('window.pywebview && window.pywebview.api', timeout=10000)
-            if screen:
-                page.evaluate('(screen) => { if (typeof irPara !== "function") throw new Error("Navegação indisponível"); irPara(screen); }', screen)
-            page.wait_for_timeout(500)
-            page.screenshot(path=str(output), full_page=True)
-            return {'arquivo':str(output), 'erros_javascript':errors, 'largura':width, 'altura':height}
+            if trace:
+                page.context.tracing.start(screenshots=True, snapshots=True, sources=False)
+            result = {'erros_javascript': errors, 'largura': width, 'altura': height}
+            try:
+                page.goto(url, wait_until='networkidle', timeout=15000)
+                page.wait_for_function('window.pywebview && window.pywebview.api', timeout=8000)
+                if screen:
+                    page.evaluate('(screen) => { if (typeof irPara !== "function") throw new Error("Navegação indisponível"); irPara(screen); }', screen)
+                if seletor:
+                    page.locator(seletor).first.wait_for(state='visible', timeout=3000)
+                if output:
+                    page.wait_for_timeout(300)
+                    page.screenshot(path=str(output), full_page=True)
+                    result['arquivo'] = str(output)
+                if trace:
+                    result['ok'] = not errors
+                    if errors:
+                        result['primeira_falha'] = errors[0][:360]
+            except Exception as exc:
+                if not trace:
+                    raise
+                result.update(ok=False, primeira_falha=str(exc).splitlines()[0][:360] or type(exc).__name__)
+            finally:
+                if trace:
+                    if result.get('ok') is False:
+                        try:
+                            page.context.tracing.stop(path=str(trace))
+                            result['trace'] = str(trace)
+                        except Exception as exc:
+                            result['erro_trace'] = type(exc).__name__
+                    else:
+                        page.context.tracing.stop()
+            return result
         finally:
             browser.close()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
+        self.server.ultimo_uso = time.monotonic()
         relative = unquote(urlsplit(self.path).path).lstrip('/') or 'index.html'
         rel = Path(relative)
         root = Path(self.directory)
@@ -59,13 +87,35 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def serve(workspace):
+OCIOSO_MAX = float(os.environ.get('EMILY_PREVIEW_OCIOSO_S', '1200'))
+
+
+def serve(workspace, ocioso=None):
+    """Serve a prévia e encerra sozinha depois de ``ocioso`` segundos sem uso.
+
+    Sem isso cada sessão deixava um servidor vivo para sempre e eles
+    acumulavam (9 processos esquecidos no Windows).
+    """
     if not (workspace/'web/index.html').is_file():
         raise ValueError('Esta sessão não contém web/index.html. Use executar para iniciar o servidor do projeto.')
+    ocioso = OCIOSO_MAX if ocioso is None else float(ocioso)
     server = http.server.ThreadingHTTPServer(('127.0.0.1',0), functools.partial(Handler,directory=str(workspace)))
+    server.ultimo_uso = time.monotonic()
     print(json.dumps({'url':f'http://127.0.0.1:{server.server_port}/',
         'tipo':'visual_com_dados_de_amostra','ponte_real':False}),flush=True)
-    server.serve_forever()
+
+    def vigiar():
+        passo = min(30.0, max(0.05, ocioso/4))
+        while True:
+            time.sleep(passo)
+            if time.monotonic() - server.ultimo_uso > ocioso:
+                server.shutdown()
+                return
+    threading.Thread(target=vigiar, name='previa-ociosa', daemon=True).start()
+    try:
+        server.serve_forever(poll_interval=0.2)
+    finally:
+        server.server_close()
 
 
 if __name__ == '__main__':

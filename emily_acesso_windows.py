@@ -57,6 +57,14 @@ def iniciar() -> None:
     # visitante, _carregar_ambiente retorna sem tocar no .env da instalação.
     if os.getenv("EMILY_ACESSO_PRIVADO") != "1":
         _carregar_ambiente()
+    if "--public-preflight" in sys.argv:
+        if os.getenv("EMILY_PUBLIC_MODE") != "1" or os.getenv("EMILY_ACESSO_PRIVADO") == "1":
+            raise SystemExit("O preflight público precisa de um ambiente público isolado.")
+        import llm
+        rota = llm.rota("conversa")
+        if rota.provedor != "publico" or rota.modelo != "modelo-de-teste":
+            raise SystemExit("O modo público não carregou o provedor da configuração.")
+        return
     if "--config-preflight" in sys.argv:
         _validar_configuracao_privada()
         return

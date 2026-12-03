@@ -309,3 +309,9 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
             return list(messages),{**current,'compactacao_adiada':True}
         if progress:progress('compactacao',{'estado':'erro','texto':'Não consegui validar a compactação. O histórico original foi preservado.'})
         raise ContextoCheio('Compactação não validada; histórico preservado. '+type(exc).__name__) from exc
+
+
+def display_empty(key, model):
+    """Exibe um medidor zerado antes de haver uma conversa ativa."""
+    return {**profile(model), 'used': 0, 'percent': 0.0, 'conversation_key': key,
+            'estimated': True, 'updated_at': 0, 'measurement': 'history_only'}

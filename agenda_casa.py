@@ -268,7 +268,8 @@ def _validar_chamada(ferramenta: str, args: dict) -> dict:
     return limpo
 
 
-def agendar(ferramenta: str, args: dict, quando: str, *, agora: Optional[datetime] = None) -> dict:
+def preparar_agendamento(ferramenta: str, args: dict, quando: str, *, agora: Optional[datetime] = None) -> dict:
+    """Monta o agendamento sem gravar nada. A luz não consulta dados da casa."""
     agora = agora or datetime.now()
     alvo = resolver_quando(quando, agora=agora)
     if alvo <= agora - timedelta(seconds=FOLGA_PASSADO_S):
@@ -276,19 +277,23 @@ def agendar(ferramenta: str, args: dict, quando: str, *, agora: Optional[datetim
     if alvo - agora > timedelta(days=7):
         raise AgendaErro("Dá para agendar no máximo 7 dias à frente.")
     limpo = _validar_chamada(ferramenta, args)
+    return {"ferramenta": ferramenta, "args": limpo, "quando": alvo.timestamp(),
+            "criado": agora.timestamp(), "descricao": descrever_acao(ferramenta, limpo)}
+
+
+def agendar(ferramenta: str, args: dict, quando: str, *, agora: Optional[datetime] = None) -> dict:
+    item = preparar_agendamento(ferramenta, args, quando, agora=agora)
     with _lock:
         dados = _ler()
         if len(dados["ativos"]) >= MAX_ATIVOS:
             raise AgendaErro(f"Já tem {MAX_ATIVOS} agendamentos. Cancele algum antes.")
-        item = {"id": secrets.token_hex(3), "ferramenta": ferramenta, "args": limpo,
-                "quando": alvo.timestamp(), "criado": agora.timestamp(),
-                "descricao": descrever_acao(ferramenta, limpo)}
+        item["id"] = secrets.token_hex(3)
         dados["ativos"].append(item)
         dados["ativos"].sort(key=lambda a: a["quando"])
         _salvar(dados)
     _acordar.set()
     return {"ok": True, "id": item["id"], "agendamento": item,
-            "mensagem": f"Agendado: {item['descricao']} {_rotulo_hora(item['quando'], agora.timestamp())}."}
+            "mensagem": f"Agendado: {item['descricao']} {_rotulo_hora(item['quando'], item['criado'])}."}
 
 
 def listar(*, agora: Optional[float] = None) -> dict:

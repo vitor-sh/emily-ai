@@ -87,8 +87,6 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
-      EMILY_MASTER_PASSWORD: ${{ secrets.EMILY_MASTER_PASSWORD }}
-      EMILY_PRIVATE_ENV: ${{ secrets.EMILY_PRIVATE_ENV }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -103,9 +101,19 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-windows.txt
+          python -m pip install -r requirements-windows.txt pytest
+      - name: Testes de acesso e retomada antes de publicar
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          EMILY_TESTES_ISOLAR: "1"
+          EMILY_PROVEDOR_LLM: claude
+        run: python -m pytest -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_tarefa_continuacao.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py
       - name: Credenciais somente na etapa de build
         shell: pwsh
+        env:
+          EMILY_MASTER_PASSWORD: ${{ secrets.EMILY_MASTER_PASSWORD }}
+          EMILY_PRIVATE_ENV: ${{ secrets.EMILY_PRIVATE_ENV }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:EMILY_MASTER_PASSWORD)) { throw "Configure o segredo EMILY_MASTER_PASSWORD no repositorio." }
           if ([string]::IsNullOrWhiteSpace($env:EMILY_PRIVATE_ENV)) { throw "Configure o segredo EMILY_PRIVATE_ENV no repositorio." }
@@ -125,6 +133,8 @@ jobs:
           if ($tam -lt 50MB) { throw "WebView2 baixado nao parece o instalador offline" }
       - name: Build do instalador com acesso protegido
         shell: pwsh
+        env:
+          EMILY_MASTER_PASSWORD: ${{ secrets.EMILY_MASTER_PASSWORD }}
         run: |
           python build_emily_windows.py --version "1.1.${{ github.run_number }}" --gateway-url "${{ vars.EMILY_SYNC_URL }}" *>&1 | Tee-Object build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -140,7 +150,7 @@ jobs:
           $tag = "windows-v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
-          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Instalador Windows com espaco privado protegido por senha e espaco independente sem senha. O download nao contem a senha nem credenciais em texto aberto."
+          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Economia de tokens e retomada resiliente de tarefas; correções Oracle 210 para sessões, simulação e testes focados. OpenAI via OmniRoute local no perfil privado configurado. O perfil sem senha mantém provedores próprios, incluindo endpoints compatíveis com OpenAI e Ollama. O instalador inclui os recursos HTTPS e o perfil privado cifrado."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
       - name: Resumo do build

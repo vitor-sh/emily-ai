@@ -54,6 +54,8 @@ class Turno:
     pontos: Dict[str, str] = field(default_factory=dict)   # raiz -> id do ponto
     diff_revisado: bool = False
     cobrancas: int = 0
+    sessao_programacao: str = ""
+    sessoes_programacao: List[str] = field(default_factory=list)
 
 
 _turnos: Dict[str, Turno] = {}
@@ -133,6 +135,26 @@ def pendencias(ident: str) -> List[str]:
     t = _turnos.get(ident)
     if t is None:
         return []
+    # Depois de uma interrupção, o plano restaurado não pode invalidar o
+    # recibo persistente da sessão. Só consulta quando há uma sessão indicada.
+    sid = getattr(t, "sessao_programacao", "")
+    if sid:
+        try:
+            import programacao as p
+            import programacao_recuperacao as recuperacao
+            # Não depende de a interface já ter trocado o load global: após uma
+            # retomada, a leitura limitada/tolerante precisa valer desde o início.
+            folder, data = recuperacao.carregar_seguro(sid)
+            rev = p.revision(folder, data)
+            aprovado = any(j.get("finalidade") == "teste" and j.get("estado") == "concluido"
+                           and j.get("revisao") == rev for j in recuperacao.jobs(folder, data))
+            if aprovado:
+                t.verificado_depois_da_edicao = True
+            if data.get("aplicacao") or data.get("estado") == "publicado":
+                t.plano = [dict(passo=p["passo"], estado="concluido")
+                           for p in t.plano if p.get("passo")]
+        except Exception:
+            pass
     faltas = []
     abertos = [p["passo"] for p in t.plano if p["estado"] != "concluido"]
     if abertos:

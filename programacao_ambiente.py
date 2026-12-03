@@ -1,12 +1,15 @@
 """Dependências de testes da Emily, compartilhadas sem alterar a cópia de fontes."""
 import hashlib
+import http.client
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 
 def preparar_node(job, job_path, env, out):
@@ -91,22 +94,114 @@ def saude(py, browser, pasta_scripts=None):
     return {'ok': not problemas, 'problemas': problemas}
 
 
+def _cache_usuario():
+    if os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
+        return Path(os.environ['LOCALAPPDATA']) / 'ms-playwright'
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'ms-playwright'
+
+
+def navegador_chromium(executavel_playwright=None):
+    """Prefira a revisão do Playwright ativo, mesmo se o app exportou um cache antigo."""
+    esperado = Path(executavel_playwright) if executavel_playwright else None
+    configurado = os.getenv('PLAYWRIGHT_BROWSERS_PATH')
+    local = os.getenv('LOCALAPPDATA')
+    caches = [Path(configurado)] if configurado and configurado != '0' else []
+    caches += [_cache_usuario(), Path(getattr(sys, '_MEIPASS', Path(__file__).parent)) / 'playwright-browsers']
+    if local:
+        caches.append(Path(local) / 'Emily/_internal/playwright-browsers')
+    if esperado:
+        alternativos = [esperado, *(cache.joinpath(*esperado.parts[-3:]) for cache in caches)]
+        for candidato in alternativos:
+            if candidato.is_file():
+                return str(candidato)
+    sistema = shutil.which('chromium') or shutil.which('google-chrome')
+    if sistema:
+        return sistema
+    padroes = ('chromium-*/chrome-linux64/chrome', 'chromium-*/chrome-linux/chrome',
+               'chromium-*/chrome-win*/chrome.exe', 'chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium')
+    for cache in caches:
+        candidatos = [p for padrao in padroes for p in cache.glob(padrao) if p.is_file()]
+        if candidatos:
+            def revisao(p):
+                return int(p.relative_to(cache).parts[0].removeprefix('chromium-')) if p.relative_to(cache).parts[0].removeprefix('chromium-').isdigit() else 0
+            return str(max(candidatos, key=revisao))
+    return None
+
+
+def origem_previa(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or not parsed.port
+            or parsed.username or parsed.password or parsed.path not in ('', '/')
+            or parsed.query or parsed.fragment):
+        raise ValueError('A operação só aceita o endereço local da prévia da sessão.')
+    return parsed
+
+
+def verificar_previa(preview):
+    if not isinstance(preview, dict) or not preview.get('url'):
+        return {'estado': 'nao_aberta'}
+    conn = None
+    try:
+        parsed = origem_previa(preview['url'])
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=1.5)
+        conn.request('HEAD', '/')
+        response = conn.getresponse()
+        return {'estado': 'respondendo' if response.status == 200 else 'erro_http',
+                'codigo_http': response.status}
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        return {'estado': 'indisponivel', 'motivo': type(exc).__name__}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _versao_node(node):
+    if node:
+        try:
+            r = subprocess.run([node, '--version'], capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                return r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
 def inspecionar(workspace, python_bin, preview=None):
     """Diagnóstico somente leitura; não importa o app nem lê suas credenciais."""
     import json
-    script="import importlib.util,json,sys; print(json.dumps({'executavel':sys.executable,'versao':sys.version.split()[0],'pacotes':{name:importlib.util.find_spec(name) is not None for name in ['pytest','playwright','PIL','tiktoken']}}))"
+    script = """import importlib.util, json, sys
+pacotes = {n: importlib.util.find_spec(n) is not None for n in ('pytest', 'playwright', 'PIL', 'tiktoken')}
+info = dict(executavel=sys.executable, versao=sys.version.split()[0], pacotes=pacotes)
+if pacotes['playwright']:
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            info['chromium_esperado'] = pw.chromium.executable_path
+    except Exception as exc:
+        info['playwright_erro'] = type(exc).__name__
+print(json.dumps(info))
+"""
     try:
         result=subprocess.run([python_bin,'-c',script],capture_output=True,text=True,timeout=10)
         py=json.loads(result.stdout) if result.returncode==0 else {'executavel':python_bin,'disponivel':False}
     except (OSError,ValueError,subprocess.TimeoutExpired):py={'executavel':python_bin,'disponivel':False}
-    caches=[Path(os.environ.get('PLAYWRIGHT_BROWSERS_PATH',Path.home()/'.cache/ms-playwright')),Path(__file__).resolve().parent/'playwright-browsers']
-    candidates=sorted(p for cache in caches for pattern in ('chromium-*/chrome-linux64/chrome','chromium-*/chrome-linux/chrome','chromium-*/chrome-win/chrome.exe') for p in cache.glob(pattern) if p.is_file())
-    browser=shutil.which('chromium') or shutil.which('google-chrome') or (str(candidates[-1]) if candidates else None)
+    browser = navegador_chromium(py.get('chromium_esperado'))
+    verificacao = verificar_previa(preview)
+    node = shutil.which('node')
+    npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
+    node_versao = _versao_node(node)
+    health = saude(py, browser)
+    if (Path(workspace, 'package.json').is_file() or Path(workspace, 'assets/programacao-node/package.json').is_file()) and not (npm and node_versao):
+        health['problemas'].append({'item': 'node', 'como_resolver': 'Instale Node.js e npm no PATH para os testes JavaScript.'})
+    if verificacao['estado'] in {'indisponivel', 'erro_http'}:
+        health['problemas'].append({'item': 'previa', 'como_resolver': 'Reabra a prévia da sessão e confira novamente.'})
+    health['ok'] = not health['problemas']
     return {'pasta':str(workspace),'python':py,
-            'saude':saude(py,browser),
-            'node':shutil.which('node'),'npm':shutil.which('npm.cmd' if os.name=='nt' else 'npm'),
+            'saude':health,
+            'node':node,'node_versao':node_versao,'npm':npm,
             'navegador':browser,
-            'previa':preview,'variaveis':['EMILY_PREVIEW_URL'] if preview else [],
+            'previa':preview,'previa_verificacao':verificacao,
+            'variaveis':['EMILY_PREVIEW_URL'] if verificacao['estado'] == 'respondendo' else [],
             'orientacao':'A pasta é a raiz da cópia. Use python -m pytest com arquivos relativos. Node recebe jsdom automaticamente em testes/comandos da Emily. Teste visual precisa de previa/abrir; sem prévia não existe EMILY_PREVIEW_URL. Se a falha for no mock/selector do teste, corrija o teste pelo comportamento real, sem mascarar defeitos da aplicação.'}
 
 

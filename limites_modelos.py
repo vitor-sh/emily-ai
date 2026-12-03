@@ -74,16 +74,33 @@ def provedor(model):
         if cfg.tipo in ('anthropic','openai_anthropic') and mid in catalogo(pid):return pid
     return None
 
-def documentado(model):
-    """Contexto conhecido sem consultar a rede; usado no seletor do chat."""
-    if str(model or '').lower() == 'moonshotai/kimi-k3.1-pro':
-        return 1048576
+# Limites conferidos no catálogo Codex do OmniRoute local. O teto de saída
+# dos três modelos sem este campo em /v1/models vem das fichas da OpenAI.
+_MODELOS_CODEX = frozenset({
+    'cx/gpt-6.2-astra', 'cx/gpt-6.2-sol', 'cx/gpt-6.1-terra', 'cx/gpt-6.1-sol',
+    'cx/gpt-6-astra', 'cx/gpt-6-sol', 'cx/gpt-6-luna',
+})
+
+
+def saida_codex(modelo):
+    return 128_000 if modelo.lower() in _MODELOS_CODEX else None
+
+
+def janela_documentada(modelo):
+    import llm
+    if modelo.lower() in _MODELOS_CODEX and llm._modelo_codex_local(modelo):
+        return 872_000
     return None
 
 
 def resolve(model):
     model=str(model or '').lower()
     if model.startswith('cx/'):
+        import llm
+        if llm._modelo_codex_local(model):
+            value = catalogo('openai').get(model) or documentado(model)
+            if value:
+                return value, 'Catálogo Codex do OmniRoute local', True
         return 272000,'Catálogo Codex da assinatura (07/10/2026)',True
     if model == 'moonshotai/kimi-k3.1-pro':
         return 1048576,'Padrão documentado pela Moonshot AI no NVIDIA NIM',False

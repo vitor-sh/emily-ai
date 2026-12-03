@@ -802,6 +802,7 @@ def atualizar_memoria(nova_memoria):
 
 def _bloco_memoria_unificada(
     consulta: str, *, memory_pool: str = "general", owner_user_id: str = "",
+    excluir_canais: tuple = (),
 ) -> str:
     try:
         import modo_demo
@@ -846,7 +847,8 @@ def _bloco_memoria_unificada(
             return pessoas
         bloco = mu.ponte().bloco_contexto(
             owner_user_id or mu.dono_id(),
-            consulta, memory_pool=memory_pool)
+            consulta, memory_pool=memory_pool,
+            **({"excluir_canais": tuple(excluir_canais)} if excluir_canais else {}))
         if not bloco:
             return pessoas
         return ("\n\n━━━ MEMÓRIA UNIFICADA (lembra disso entre canais) ━━━\n"
@@ -3789,11 +3791,6 @@ TOOL_CALLING_ATIVO = os.getenv("EMILY_TOOL_CALLING", "1").strip() == "1"
 # caminhos alternativos, com revisão explícita após o 14º passo.
 MAX_VOLTAS_FERRAMENTA = int(os.getenv("EMILY_MAX_VOLTAS_FERRAMENTA", "24"))
 
-# Freio de respostas retidas consecutivas SEM ferramenta nova bem-sucedida.
-# Progresso real renova as tentativas; nunca é um limite de correções por tarefa.
-MAX_FORCADAS = max(3, int(os.getenv("EMILY_MAX_FORCADAS", "3")))
-
-
 # ─────────────────────────────────────────────
 # CATÁLOGO EM CAMADAS — quais domínios estão na mesa
 #
@@ -4373,6 +4370,8 @@ def _meta_retomada(motor, interrompido: bool = False) -> dict:
         meta["plano"] = []
     if interrompido:
         meta["interrompido"] = True
+    meta["ciclo_ferramentas"] = list(
+        getattr(motor, "ciclo_ferramentas", {}).values())[-60:]
     return meta
 
 
@@ -4389,6 +4388,12 @@ def _checkpoint_da_falha(chave_tarefa, ancora, turno, motor) -> None:
 
 def cancelar_turno() -> None:
     turno_cancelado.set()
+    # Também acorda uma abertura de requisição que ainda não virou Fluxo:
+    # nesse estágio não existe iterator para o consumidor fechar.
+    try:
+        llm.fechar_pools_http()
+    except Exception as erro:
+        print(f"[MODELO] limpeza de rede do cancelamento falhou: {erro}")
     # Mensagens que estavam esperando entrar na tarefa parada não viram outra
     # tarefa sozinhas depois do stop.
     with _web_turno_lock:
@@ -4982,7 +4987,9 @@ def _mensagens_para_turno(instrucao_extra: str = "") -> List[Message]:
     except Exception:
         em_demo = False
     contexto_memoria = "" if em_demo else mem_module.formatar_para_prompt(memoria_atual)
-    system = _system_base()
+    system = _system_base() + "\n\n" + _INSTRUCOES_FERRAMENTAS
+    if instrucao_extra:
+        system += "\n\n" + instrucao_extra
     if contexto_memoria and not _memoria_unificada_completa():
         # Com a memória unificada ligada, ela substitui o bloco antigo do
         # memoria.json — os dois juntos duplicariam as mesmas informações.
@@ -4996,7 +5003,6 @@ def _mensagens_para_turno(instrucao_extra: str = "") -> List[Message]:
     bloco_pagina = "" if em_demo else _bloco_pagina_fixada()
     if bloco_pagina:
         system += bloco_pagina
-    system += "\n\n" + _INSTRUCOES_FERRAMENTAS
     # O que ela já executou. Vai no system prompt, não na conversa — ver o
     # comentário em registrar_ferramenta_executada.
     if not em_demo:
@@ -5005,8 +5011,6 @@ def _mensagens_para_turno(instrucao_extra: str = "") -> List[Message]:
     # ela SEMPRE sabe que horas são, sem precisar chamar ferramenta.
     if not em_demo:
         system += _bloco_horario()
-    if instrucao_extra:
-        system += "\n\n" + instrucao_extra
     return [{"role": "system", "content": system}]
 
 
@@ -5087,25 +5091,44 @@ _FERRAMENTAS_DE_CODIGO = frozenset({"ler_arquivo", "editar_arquivo", "processo_l
 _ORDEM_RACIOCINIO = ("desligado", "minimo", "normal", "baixo", "medio", "alto", "extra_alto", "maximo")
 
 
-def _raciocinio_para_codigo(execucoes, rota_nome: str) -> dict:
+def _raciocinio_para_codigo(execucoes, rota_nome: str, forcar_acao: bool = False) -> dict:
     """
-    Sobe o raciocínio para 'alto' depois que o turno começa a mexer em código.
+    Mantém o nível escolhido no Codex local e a promoção legada nas outras rotas.
 
-    O Codex roda tarefa de código com raciocínio alto; conversa comum não
-    precisa disso (e cada nível a mais é latência). Então só vale a partir da
-    primeira leitura/edição de arquivo ou do fluxo de programação, e nunca
-    DESCE o nível que o Vitor escolheu no seletor.
+    Nas rotas legadas, a primeira leitura/edição ou ferramenta de programação
+    ainda promove o esforço para alto, respeitando níveis superiores.
+
+    Exceção estrita de recuperação: se a revisão pediu continuação ou uma
+    tarefa foi retomada, o Kimi recebe 'baixo' temporariamente para mudar de
+    trajetória e agir. A preferência global não é alterada.
     """
+    try:
+        cfg = llm.rota(rota_nome)
+        atual = getattr(cfg, "raciocinio", "") or ""
+        modelo = str(getattr(cfg, "modelo", "") or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return {}
+    if forcar_acao and modelo.split(":", 1)[0] in {
+        "moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro",
+    }:
+        return {"raciocinio": "baixo"}
+    if getattr(cfg, "provedor", "") == "openai" and llm._modelo_codex_local(modelo):
+        # O nível explícito cobre tanto buscas simples como refatorações longas.
+        return {}
     if not any(e.nome in _FERRAMENTAS_DE_CODIGO or e.nome.startswith("programacao_")
                for e in execucoes or () if not e.escalonou):
-        return {}
-    try:
-        atual = llm.rota(rota_nome).raciocinio or ""
-    except Exception:  # noqa: BLE001
         return {}
     if atual in _ORDEM_RACIOCINIO and _ORDEM_RACIOCINIO.index(atual) >= _ORDEM_RACIOCINIO.index("alto"):
         return {}
     return {"raciocinio": "alto"}
+
+
+def _filtrar_bloqueios_temporarios(catalogo, nomes):
+    """Tira da próxima rodada ferramentas repetidas sem produzir progresso."""
+    if not nomes:
+        return catalogo
+    return [ferramenta for ferramenta in catalogo
+            if ferramenta.get("function", {}).get("name") not in nomes]
 
 
 def _catalogo_com_comentario(catalogo, inicial=False):
@@ -5116,7 +5139,7 @@ def _catalogo_com_comentario(catalogo, inicial=False):
         fn = tool.get('function', {})
         schema = fn.setdefault('parameters', {'type': 'object', 'properties': {}})
         schema.setdefault('properties', {})['comentario_progresso'] = {
-            'type': 'string', 'description': 'Frase curta ao usuário (ver regras de progresso). Vazio se não há novidade.'}
+            'type': 'string', 'description': 'Comentário de progresso, se houver.'}
     return result
 
 
@@ -5133,6 +5156,9 @@ def _extrair_comentarios(chamadas):
 
 
 from diagnostico_execucao import measured as _medir_execucao
+
+
+LIMITE_VOLTAS_CODIGO = 300
 
 
 @_medir_execucao("turn")
@@ -5233,7 +5259,9 @@ def conversar_com_ferramentas(
         registrar_acao=registrar_ferramenta_executada,
         contexto_execucao={
             "pedido_explicito": False,  # Autorização semântica no executor.
-            "autorizar_pedido": politica_agente.autorizador(pedido_cru, historico, rota_nome, lambda: turno),
+            "autorizar_pedido": politica_agente.autorizador(
+                pedido_cru, historico, rota_nome, lambda: turno,
+                cancelamento=turno_cancelado),
             "permitir_pergunta_interativa": permitir_pergunta_interativa,
             "dono_confirmado": True,
             # Cartão Permitir/Sempre/Negar no chat; o turno separa a confirmação
@@ -5266,7 +5294,8 @@ def conversar_com_ferramentas(
     # diff), no estilo do Codex. Só entram quando o pedido parece código: não
     # custam tokens numa conversa sobre a luz ou a música.
     import trabalho_codigo
-    turno_codigo = trabalho_codigo.parece_tarefa_de_codigo(pedido_cru)
+    turno_codigo = (canal == "emily_code" or memory_pool == "code"
+                    or trabalho_codigo.parece_tarefa_de_codigo(pedido_cru))
     if turno_codigo:
         instrucao_extra += "\n\n" + trabalho_codigo.INSTRUCOES
     import contexto_chat
@@ -5283,24 +5312,51 @@ def conversar_com_ferramentas(
     cid_interativo = web_turno_cid_do_laco() if canal == "web" else ""
     import tarefa_pendente
     chave_tarefa = (owner_user_id + ':' + cid_interativo) if cid_interativo else ''
+    if canal == "emily_code":
+        chat_code = _chat_do_turno(canal)
+        chave_tarefa = (owner_user_id + ':' + chat_code) if chat_code else ''
     ancora_tarefa = list(historico)
     pendente_anterior = tarefa_pendente.restore(chave_tarefa, ancora_tarefa)
     if pendente_anterior:
         turno.append(pendente_anterior)
+        try:
+            import programacao_recuperacao
+            programacao_recuperacao.restaurar_turno(
+                motor._contexto_execucao.get("turno_id", ""),
+                tarefa_pendente.meta_do_registro(pendente_anterior))
+        except Exception as erro_retomada:
+            print(f"[MODELO] plano da retomada não restaurado: {erro_retomada}")
+
+    def _ciclo_ferramenta_mudou(_info) -> None:
+        """Grava o ciclo antes/depois da ação, sem depender da próxima volta do LLM."""
+        try:
+            tarefa_pendente.save(
+                chave_tarefa, ancora_tarefa, turno, _meta_retomada(motor))
+        except Exception as erro_ciclo:
+            print(f"[MODELO] checkpoint do ciclo da ferramenta falhou: {erro_ciclo}")
+
+    motor._contexto_execucao["on_tool_lifecycle"] = _ciclo_ferramenta_mudou
     _ms_prompt = (time.monotonic() - _t_prompt) * 1000
     resposta_final = ""
     usou_ferramenta = False
     pesquisa_feita = False
     parada_sem_conclusao = False
     forcadas = 0
+    intervencoes_sem_avanco = 0
+    respostas_malformadas = 0
+    # Uma retomada começa no perfil de ação. O primeiro progresso real a
+    # desativa; tentativas forçadas seguintes voltam a ativá-la.
+    acao_pendente = bool(pendente_anterior)
     # Retries por truncamento silencioso (MiniMax gratuito via proxy corta a
     # resposta mas devolve finish_reason='stop'). Máximo de 2 tentativas
     # extras de continuação.
     retries_truncamento = 0
     MAX_RETRIES_TRUNCAMENTO = 2
-    from orcamento_agente import OrcamentoAgente, trabalho_ativo
-    orcamento = OrcamentoAgente()
-    from contexto_ferramentas import mensagens_economicas
+    from orcamento_agente import OrcamentoAgente, evidencias_do_lote
+    orcamento = OrcamentoAgente(limite_espera=600 if turno_codigo else None)
+    # Limite de segurança para ciclos que simulam progresso com saídas novas.
+    fim_turno_codigo = _t_inicio_turno + 90 * 60
+    from contexto_ferramentas import arquivar_resultados_antigos, mensagens_economicas
     saidas_recebidas = {}
     # Todo delta do stream passa por aqui: o TTS só aceita frase inteira.
     _primeiro_delta_em = [None]
@@ -5388,6 +5444,15 @@ def conversar_com_ferramentas(
                     resposta_final, "".join(texto_emitido), motor, chave_tarefa,
                     turno, ancora_tarefa)
                 break
+            if turno_codigo and (volta >= LIMITE_VOLTAS_CODIGO or time.monotonic() >= fim_turno_codigo):
+                resposta_final = (
+                    "Atingi o limite de segurança deste turno de programação. "
+                    "Salvei as etapas executadas e o estado da tarefa para retomar."
+                )
+                parada_sem_conclusao = True
+                _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
+                _avisar_progresso(on_progresso, "erro_modelo", mensagem=resposta_final)
+                break
             # Uma nova fala do Vitor não interrompe a ferramenta em execução.
             # Ela entra antes da próxima decisão do modelo, junto do resultado
             # que ele acabou de observar. Mensagens tardias viram continuação
@@ -5421,9 +5486,23 @@ def conversar_com_ferramentas(
                     "ferramentas até concluir. Não escreva balanço nem resumo agora.")})
             ultima = orcamento.interromper()
             if ultima:
+                intervencoes_sem_avanco += 1
+                if intervencoes_sem_avanco > 2:
+                    resposta_final = (
+                        "Não consegui produzir evidência nova depois de duas intervenções "
+                        "de replanejamento. " + orcamento.motivo + " "
+                        "O trabalho e as evidências ficaram preservados para uma retomada segura."
+                    )
+                    parada_sem_conclusao = True
+                    _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
+                    _avisar_progresso(on_progresso, "erro_modelo", mensagem=resposta_final)
+                    break
                 turno.append({"role": "system", "content": (
-                    orcamento.motivo + " Relate esse impedimento e o estado real. "
-                    "A tarefa pendente deve ser preservada; não anuncie conclusão.")})
+                    "Intervenção automática de estagnação " + str(intervencoes_sem_avanco) + "/2. "
+                    + orcamento.motivo + " Reavalie o objetivo e as evidências. "
+                    "Escolha uma ação materialmente diferente que produza evidência nova, "
+                    "ou devolva um desfecho estruturado de bloqueio/espera com impedimento "
+                    "observado. Não escreva balanço nem promessa de continuação.")})
             _t_volta = time.monotonic()
             # Texto que o modelo escreveu na MESMA resposta em que pediu a
             # ferramenta. Precisa voltar pro contexto junto do tool_call: se o
@@ -5438,53 +5517,36 @@ def conversar_com_ferramentas(
             # continuam acumulando a cabeça para não mostrar/falar texto que
             # talvez precise ser descartado.
             stream_visual_imediato = (
-                not usou_ferramenta and not pendente_anterior)
+                not turno_codigo and not usou_ferramenta and not pendente_anterior)
             contexto_cfg = llm.rota(rota_nome)
             catalogo_modelo = _catalogo_com_comentario(catalogo, inicial=(volta == 0))
+            catalogo_modelo = _filtrar_bloqueios_temporarios(
+                catalogo_modelo, motor.bloqueios_temporarios)
+            turno = arquivar_resultados_antigos(turno, contexto_chat.ROOT, contexto_chat.archive)
             turno, contexto_estado = contexto_chat.prepare(
                 turno, catalogo_modelo, contexto_cfg.modelo, contexto_cfg.max_tokens or 10000,
                 key=cid_interativo or "normal", progress=on_progresso)
             _avisar_progresso(on_progresso, "contexto", **contexto_estado)
+            parametros_raciocinio = _raciocinio_para_codigo(
+                motor.execucoes, rota_nome,
+                forcar_acao=bool(forcadas or acao_pendente))
+            if (forcadas or acao_pendente) and parametros_raciocinio.get("raciocinio") == "baixo":
+                print("[MODELO] continuação Kimi: raciocínio baixo temporário para transformar a revisão em ação")
             fluxo = llm.chamar_com_ferramentas(
                 turno,
                 ferramentas=catalogo_modelo,
-                proibir_ferramenta=ultima,
+                proibir_ferramenta=False,
                 rota_nome=rota_nome,
                 # Trabalho com código: um patch de refatoração passa fácil dos
                 # 4.096 tokens da conversa e era cortado no meio.
                 max_tokens=(TOKENS_SAIDA_CODIGO if (turno_codigo or _turno_editou_codigo(motor)) else None),
                 stream=True,
                 on_retry=_estado_reconexao,
-                **_raciocinio_para_codigo(motor.execucoes, rota_nome),
+                cancelamento=turno_cancelado,
+                **parametros_raciocinio,
             )
             if stream_visual_imediato and hasattr(fluxo, "definir_limite_decisao_texto"):
                 fluxo.definir_limite_decisao_texto(1)
-
-            # Na última volta só interessa o texto. O fluxo com ferramentas sabe
-            # entregar isso: .texto() rende o que foi lido na decisão e o resto
-            # do stream. Qualquer tool_call que o provedor mande apesar da
-            # proibição fica sem ser lido, que é o comportamento certo aqui.
-            if ultima and hasattr(fluxo, "quer_ferramenta"):
-                gerador = _ate_cancelar(fluxo.texto())
-                texto_da_volta = _ler_cabeca(gerador) + "".join(gerador)
-                revisao = politica_agente.revisar_se_preciso(
-                    pedido_cru, texto_da_volta, turno, rota_nome,
-                    execucoes=motor.execucoes, pendente=bool(pendente_anterior))
-                texto_da_volta = revisao["texto"]
-                # Sem avanço confirmado: a tarefa fica pendente (checkpoint já
-                # gravado), mas a resposta sai inteira, sem aviso fixo colado.
-                if not revisao["continuar"] and revisao.get("tarefa_encerrada", usou_ferramenta):
-                    tarefa_pendente.clear(chave_tarefa)
-                _transmitir(texto_da_volta, iter(()), acumulador)
-                resposta_final += texto_da_volta
-                if _tentar_continuar_truncada(fluxo, resposta_final,
-                                              turno, instrucao_extra,
-                                              retries_truncamento,
-                                              MAX_RETRIES_TRUNCAMENTO,
-                                              acumulador):
-                    retries_truncamento += 1
-                    continue
-                break
 
             if not hasattr(fluxo, "quer_ferramenta"):
                 iterador = _ate_cancelar(iter(fluxo))
@@ -5506,9 +5568,6 @@ def conversar_com_ferramentas(
                 # e .chamadas só fica completo quando o stream esgota. Por isso
                 # a releitura de .chamadas mais abaixo é obrigatória — era
                 # justamente ela que faltava, e o tool_call ia pro lixo.
-                gerador = _ate_cancelar(fluxo.texto())
-                cabeca = _ler_cabeca(
-                    gerador, limite=1 if stream_visual_imediato else None)
 
                 # Vale esperar a resposta inteira antes de começar a falar?
                 #
@@ -5528,9 +5587,15 @@ def conversar_com_ferramentas(
                 # meio".
                 # Retém o rascunho até conferir os fatos e o sentido completo.
                 # Não escolhe ações por palavras na entrada ou na resposta.
-                descartavel = usou_ferramenta or bool(pendente_anterior)
-                texto_do_turno = (cabeca + "".join(gerador) if descartavel
-                                  else _transmitir(cabeca, gerador, acumulador))
+                descartavel = turno_codigo or usou_ferramenta or bool(pendente_anterior)
+                if descartavel and hasattr(fluxo, "texto_integral"):
+                    texto_do_turno = fluxo.texto_integral()
+                else:
+                    gerador = _ate_cancelar(fluxo.texto())
+                    cabeca = _ler_cabeca(
+                        gerador, limite=1 if stream_visual_imediato else None)
+                    texto_do_turno = (cabeca + "".join(gerador) if descartavel
+                                      else _transmitir(cabeca, gerador, acumulador))
                 if not descartavel:
                     rascunho_exibido = texto_do_turno
 
@@ -5552,47 +5617,75 @@ def conversar_com_ferramentas(
                         resposta_final or texto_do_turno, "".join(texto_emitido), motor, chave_tarefa,
                         turno, ancora_tarefa)
                     break
-                if not chamadas and not ultima:
-                    # Portão de engenharia: editou código e não testou, plano
-                    # aberto ou diff não revisado → volta a trabalhar (até 3x).
-                    cobranca = trabalho_codigo.mensagem_de_cobranca(
-                        motor._contexto_execucao.get("turno_id", ""))
-                    if cobranca:
-                        print("[MODELO] encerramento com pendência de programação: cobrando")
-                        turno.append({"role": "assistant", "content": texto_do_turno or "(rascunho)"})
-                        turno.append({"role": "user", "content": f"{_PREFIXO_REGISTRO} {cobranca}"})
-                        if descartavel or texto_emitido:
-                            acumulador.descartar()
-                            if canal != "voz":
-                                acumulador.segurar()
-                            texto_emitido.clear()
-                            _avisar_progresso(on_progresso, "descartar_rascunho")
-                        volta += 1
-                        continue
                 if not chamadas:
+                    ident_codigo = motor._contexto_execucao.get("turno_id", "")
+                    faltas_codigo = trabalho_codigo.pendencias(ident_codigo)
                     revisao = politica_agente.revisar_se_preciso(
                         pedido_cru, texto_do_turno, turno, rota_nome,
-                        execucoes=motor.execucoes, pendente=bool(pendente_anterior))
-                    if not revisao["continuar"] or forcadas >= MAX_FORCADAS or ultima:
-                        if revisao["continuar"] or revisao.get("revisao_indisponivel"):
+                        execucoes=motor.execucoes,
+                        pendente=bool(pendente_anterior) or bool(faltas_codigo),
+                        pendencias_deterministicas=faltas_codigo,
+                        cancelamento=turno_cancelado)
+                    if revisao.get("revisao_indisponivel"):
+                        rascunho_pendente = (
+                            _resposta_indica_tarefa_pendente(texto_do_turno)
+                            or politica_agente.rascunho_operacional_pendente(texto_do_turno)
+                        )
+                        if turno_codigo and (faltas_codigo or rascunho_pendente):
+                            revisao = {"continuar": True, "desfecho": "continuar"}
+                        else:
                             parada_sem_conclusao = True
-                        # Esgotou as voltas com a revisão ainda pedindo mais:
-                        # a tarefa fica pendente (parada_sem_conclusao), mas o
-                        # texto da Emily já relata o estado. Não se cola aviso
-                        # do sistema no fim: no chat ele parecia erro e cobria
-                        # o final da resposta.
-                        if not revisao["continuar"] and revisao.get("tarefa_encerrada", usou_ferramenta):
+                            _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
+                            if descartavel:
+                                _transmitir(revisao["texto"], iter(()), acumulador)
+                            resposta_final += revisao["texto"]
+                            break
+                    desfecho = str(revisao.get("desfecho") or "")
+                    pendencia_objetiva = faltas_codigo and desfecho in ("", "concluido", "conversa")
+                    conversa_incompleta = (
+                        turno_codigo and usou_ferramenta and desfecho == "conversa"
+                        and politica_agente.rascunho_operacional_pendente(texto_do_turno)
+                    )
+                    if pendencia_objetiva or conversa_incompleta:
+                        # A evidência objetiva vence um rascunho otimista ou uma
+                        # revisão que tente concluir sem cobrir o que falta.
+                        revisao = dict(revisao, continuar=True, desfecho="continuar",
+                                       tarefa_encerrada=False)
+                    if not revisao["continuar"]:
+                        if revisao.get("tarefa_encerrada") is True and not faltas_codigo:
                             tarefa_pendente.clear(chave_tarefa)
                         if descartavel:
                             _transmitir(revisao["texto"], iter(()), acumulador)
                         resposta_final += revisao["texto"]
                         break
-                    turno.append({"role": "system", "content":
+
+                    # Texto sem ação não renova o orçamento: só evidência real
+                    # de ferramenta/job faz isso. A intervenção limitada no topo
+                    # do laço impede tanto o loop de promessas quanto a parada
+                    # prematura depois de três rascunhos.
+                    orcamento.registrar([])
+                    if texto_do_turno and not turno_codigo:
+                        turno.append({"role": "assistant", "content": texto_do_turno})
+                    cobranca = trabalho_codigo.mensagem_de_cobranca(ident_codigo)
+                    instrucao_continuacao = (
                         "O rascunho foi retido: a tarefa ainda não terminou e pode avançar. "
-                        "Execute a próxima etapa pendente já autorizada; não peça reconfirmação. "
-                        "Só pergunte por decisão indispensável com efeito significativo ou relate impedimento insuperável. "
-                        "Não repita ações concluídas e não declare sucesso sem evidência."})
+                        "Na PRÓXIMA resposta, chame uma ferramenta estruturada para executar "
+                        "a menor etapa pendente já autorizada; não escreva outra intenção, "
+                        "plano ou promessa e não peça reconfirmação. Só pergunte por decisão "
+                        "indispensável ou relate um impedimento observado com as alternativas "
+                        "tentadas. Não repita ações concluídas e não declare sucesso sem evidência."
+                    )
+                    if cobranca:
+                        instrucao_continuacao += "\n" + cobranca
+                    turno.append({"role": "system", "content": instrucao_continuacao})
+                    if descartavel or texto_emitido:
+                        acumulador.descartar()
+                        if canal != "voz":
+                            acumulador.segurar()
+                        texto_emitido.clear()
+                        _avisar_progresso(on_progresso, "descartar_rascunho")
                     forcadas += 1
+                    volta += 1
                     continue
             else:
                 # Ferramenta antes de qualquer texto relevante. Pode ter vindo
@@ -5626,8 +5719,27 @@ def conversar_com_ferramentas(
                     _avisar_progresso(on_progresso, "fala", texto=preambulo_falado)
             # Executa o que o modelo pediu e devolve o resultado pra ele.
             if not chamadas:
-                print("[MODELO] Fluxo indicou ferramenta mas não veio chamada; encerrando volta.")
-                break
+                respostas_malformadas += 1
+                orcamento.registrar([])
+                print("[MODELO] Fluxo indicou ferramenta sem chamada completa; corrigindo protocolo.")
+                if respostas_malformadas >= 3:
+                    resposta_final = (
+                        "O modelo enviou três decisões incompletas em sequência e nenhuma "
+                        "ferramenta dessas tentativas foi executada. Preservei o trabalho "
+                        "para retomar com segurança."
+                    )
+                    parada_sem_conclusao = True
+                    _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
+                    _avisar_progresso(on_progresso, "erro_modelo", mensagem=resposta_final)
+                    break
+                turno.append({"role": "system", "content": (
+                    "A resposta anterior indicou ferramenta, mas o argumento estruturado "
+                    "ficou incompleto e foi descartado. Nenhuma ação foi executada. "
+                    "Responda de novo com UMA chamada completa e válida, sem repetir "
+                    "fragmentos nem transformar a chamada em texto.")})
+                volta += 1
+                continue
+            respostas_malformadas = 0
 
             for comentario in _extrair_comentarios(chamadas):
                 if comentario == preambulo_falado: continue
@@ -5654,9 +5766,21 @@ def conversar_com_ferramentas(
             # é só a POLÍTICA de voz: o que falar e quando.
             execucoes = motor.executar(chamadas, antes=_antes, depois=_depois,
                                        parar=turno_cancelado)
+            bloqueadas = motor.atualizar_bloqueios_temporarios(execucoes)
             print(f"[TEMPO] volta {volta + 1}: ferramentas rodaram em "
                   f"{time.monotonic() - _t_volta:.1f}s")
             turno.extend(mensagens_economicas(motor.mensagens(execucoes), saidas_recebidas))
+            if bloqueadas:
+                nomes_bloqueados = ", ".join(sorted(bloqueadas))
+                print(f"[MODELO] anti-loop: {nomes_bloqueados} fora da próxima rodada; exigindo alternativa")
+                turno.append({"role": "system", "content": (
+                    f"ANTI-LOOP: {nomes_bloqueados} foi repetida sem produzir progresso. "
+                    "Ela está temporariamente fora da próxima rodada e a invocação direta "
+                    "também será recusada. Não repita a mesma ação nem tente contornar o "
+                    "bloqueio. Escolha outra ferramenta disponível que avance o objetivo. "
+                    "Na rodada seguinte a ferramenta volta a ficar disponível para uso "
+                    "com argumentos novos. Se houver um impedimento real, informe-o "
+                    "com evidência; não anuncie conclusão sem verificar.")})
             # Uma ação rápida que deu certo no primeiro passo: a frase da
             # ferramenta já é a confirmação. Sem segunda volta e sem revisão.
             direta = politica_agente.resposta_direta(execucoes) if volta == 0 else ""
@@ -5683,13 +5807,11 @@ def conversar_com_ferramentas(
                 break
             catalogo = motor.catalogo
             usou_ferramenta = motor.usou_ferramenta
-            evidencia = [(e.nome, json.dumps(e.argumentos, sort_keys=True, default=str), e.resultado.texto)
-                         for e in execucoes if not e.repetida]
-            nova = orcamento.registrar(evidencia, aguardando=any(
-                not e.repetida and e.resultado.ok and trabalho_ativo(e.nome, e.resultado.texto)
-                for e in execucoes))
-            if any(not e.repetida and e.resultado.ok for e in execucoes) and nova:
+            evidencias, aguardando = evidencias_do_lote(execucoes, codigo=turno_codigo)
+            if orcamento.registrar(evidencias, aguardando=aguardando):
                 forcadas = 0
+                intervencoes_sem_avanco = 0
+                acao_pendente = False
             if orcamento.sem_avanco == 4:
                 turno.append({"role": "system", "content": (
                     "As últimas tentativas repetiram os mesmos resultados e não há "
@@ -5775,6 +5897,14 @@ def conversar_com_ferramentas(
         return resposta_final
 
     except llm.ErroLLM as erro:
+        if turno_cancelado.is_set():
+            resposta_cancelada = _encerrar_por_cancelamento(
+                resposta_final, "".join(texto_emitido), motor, chave_tarefa,
+                turno, ancora_tarefa)
+            acumulador.finalizar()
+            if fila_frases:
+                fila_frases.put(None)
+            return resposta_cancelada
         print(f"[MODELO] Falha no laço de ferramentas: {erro}")
         aguardando_resposta = False
         _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
@@ -6501,8 +6631,54 @@ def _avisar_progresso(callback, fase: str, **dados) -> None:
         print(f"[MODELO] callback de progresso falhou em {fase}: {e}")
 
 
+def _bloco_escrita_whatsapp() -> str:
+    """
+    Jeito de ESCREVER no WhatsApp com o Vitor (pedido dele): conversa casual
+    de zap, abreviada como no Discord, sem pontuação de redação e com letras
+    alongadas de vez em quando pra não soar seca. Não vale pra nota de voz.
+    """
+    return (
+        "<escrita_whatsapp>\n"
+        "Isto é conversa de zap com o Vitor, não texto de assistente. Mantenha "
+        "a sua personalidade de sempre, só muda o jeito de digitar:\n"
+        "- Abrevie bastante, igual no Discord: vc, pq, tb, tbm, q, msm, mto, "
+        "dps, agr, hj, ngm, dnv, sla, ent, oq, blz, pdp, plmds. Misture com "
+        "palavra inteira às vezes, sem virar sopa de sigla.\n"
+        "- Nada de pontuação certinha. NÃO termine mensagem com ponto final "
+        "nem com ponto de exclamação. Vírgula só quando ajudar a ler. "
+        "Interrogação no fim de pergunta pode. Maiúscula no começo é opcional, "
+        "na maioria das vezes comece minúsculo.\n"
+        "- Mensagem curta. Se tiver mais de uma ideia, prefira separar em "
+        "linhas curtas como balões diferentes do que um parágrafo.\n"
+        "- Intensidade: de vez em quando alongue a última letra de UMA ou duas "
+        "palavras pra soar animada e não seca, do jeito que o Vitor faz: "
+        "\"oiii\", \"boa tardeee\", \"simmm\", \"vitorrr\", \"pera aiii\", "
+        "\"nossaaa\". Varie quantas letras repete (2 a 5) e em quais palavras. "
+        "Nunca em toda palavra nem em toda mensagem; muitas mensagens não "
+        "levam nenhuma.\n"
+        "- Sem alongamento e com menos zoeira quando o assunto for sério, "
+        "quando ele estiver triste, estressado ou mal, ou quando você estiver "
+        "dando um aviso importante. Aí fale direto e com cuidado, ainda "
+        "informal.\n"
+        "- ÁUDIO É ESCOLHA SUA: na maioria das vezes responda escrito. De vez "
+        "em quando, quando der vontade, mande nota de voz, tanto se ele "
+        "escreveu quanto se ele mandou áudio (mensagem com [áudio]); ele "
+        "mandar áudio não obriga você a responder em áudio. Áudio faz mais "
+        "sentido quando a resposta seria comprida demais pra digitar, quando "
+        "é algo carinhoso, uma zoeira que fica melhor falada ou um desabafo. "
+        "Pra mandar em áudio, comece a resposta EXATAMENTE com [voz] e "
+        "depois escreva o que vai falar por extenso, natural, sem abreviação, "
+        "letra alongada, lista, link ou formatação. Sem [voz], a resposta "
+        "sai escrita.\n"
+        "Exemplo de tom: \"chegou simmm\" / \"agr tô aqui no zap tbm, vc n "
+        "escapa mais de mim\"\n"
+        "</escrita_whatsapp>"
+    )
+
+
 def _sistema_dm(nome: str, contexto_membros: str = "", eh_dono: bool = False,
-                historico_txt: str = "", id_confirmado: int = 0) -> str:
+                historico_txt: str = "", id_confirmado: int = 0,
+                canal: str = "Discord") -> str:
     """
     O system prompt do DIRECT: a Emily atendendo uma pessoa 1:1. Para quem
     NÃO é o dono: contexto de meio, confidencialidade absoluta e catálogo
@@ -6511,7 +6687,28 @@ def _sistema_dm(nome: str, contexto_membros: str = "", eh_dono: bool = False,
     prompt mostra o ID verificado e o nome de exibição dele no Discord.
     """
     partes = [_system_base_discord(eh_dono=eh_dono)]
-    if eh_dono:
+    if eh_dono and canal == "WhatsApp":
+        partes.append(
+            "<whatsapp>"
+            "AGORA é diferente: você está no SEU WhatsApp (o chip só seu), "
+            "numa conversa 1:1 com o Vitor, confirmado pelo número dele antes "
+            "de este prompt ser montado. Ele fala com você por aqui pelo "
+            "celular, então escreva curto, como mensagem de WhatsApp. Se ele "
+            "mandou áudio, a fala dele chega transcrita com [áudio]. Se vai "
+            "responder em texto ou em nota de voz é decisão sua, como explicado "
+            "no bloco de escrita do WhatsApp abaixo. O PC pode estar desligado; se algo depender "
+            "dele e falhar, diga isso."
+            "</whatsapp>"
+        )
+        partes.append(_bloco_escrita_whatsapp())
+        partes.append(
+            "<ferramentas_no_direct_do_dono>"
+            "Ele é o dono: você tem as suas ferramentas de sempre na mesa e "
+            "executa o que ele pedir. A confidencialidade do direct de outras "
+            "pessoas no Discord continua valendo aqui também."
+            "</ferramentas_no_direct_do_dono>"
+        )
+    elif eh_dono:
         partes.append(
             "<direct>"
             "AGORA é diferente: você está numa conversa PRIVADA no seu direct "
@@ -6585,9 +6782,11 @@ def responder_dm_discord(
     historico_dm_txt: str = "",
     on_progresso=None,
     imagens: Optional[list] = None,
+    canal: str = "Discord",
 ) -> str:
     """
     Responde uma leva de mensagens recebidas no DIRECT do Discord.
+    canal="WhatsApp" reaproveita o mesmo fluxo pro WhatsApp da Emily (só dono).
 
     `mensagens` já vem acumulada: o bot espera alguns segundos e junta o que
     a pessoa mandou em sequência, pra não responder uma coisa atrás da outra.
@@ -6614,7 +6813,8 @@ def responder_dm_discord(
 
     sistema = _sistema_dm(nome, contexto_membros, eh_dono=eh_dono,
                           historico_txt=historico_dm_txt,
-                          id_confirmado=user_id if eh_dono else 0)
+                          id_confirmado=user_id if eh_dono else 0,
+                          canal=canal)
     # Memória por usuário: os fatos que ela já construiu sobre essa pessoa
     # no servidor valem aqui também — é a mesma ficha do perfil_discord.
     dono_memoria = ""
@@ -6627,8 +6827,12 @@ def responder_dm_discord(
     elif user_id:
         dono_memoria = f"discord:{int(user_id)}"
     if dono_memoria:
+        # No WhatsApp a conversa do próprio zap já entra pelo histórico dele;
+        # sem excluir, ela lotava as trocas recentes e as do PC/celular sumiam.
+        eh_zap = str(canal).lower() == "whatsapp"
         bloco_unificada = _bloco_memoria_unificada(
-            " ".join(mensagens), owner_user_id=dono_memoria)
+            " ".join(mensagens), owner_user_id=dono_memoria,
+            excluir_canais=(("whatsapp",) if eh_zap and eh_dono else ()))
         if bloco_unificada:
             sistema += bloco_unificada
     if user_id and not eh_dono:
@@ -6734,7 +6938,8 @@ def responder_dm_discord(
     if resposta_final.strip() and dono_memoria:
         _registrar_memoria_unificada(
             " ".join(m for m in mensagens if m), resposta_final.strip(),
-            canal="discord_dm", owner_user_id=dono_memoria)
+            canal=("whatsapp" if str(canal).lower() == "whatsapp" else "discord_dm"),
+            owner_user_id=dono_memoria)
 
     return resposta_final.strip()
 

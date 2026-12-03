@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+import programacao_metadados as metadados
+
 MANTER = 5
 APLICADA_H = 24
 ABANDONADA_H = 72
@@ -57,7 +59,9 @@ def limpar(store: Path | None = None, agora: float | None = None, simular: bool 
     podadas = apagadas = 0
     for pasta in pastas[MANTER:]:
         try:
-            sessao = json.loads((pasta / 'session.json').read_text())
+            # Arquivos exagerados não entram na limpeza automática: preservar é
+            # preferível a apagar uma sessão sem conhecer seus trabalhos ativos.
+            sessao = metadados.ler_json(pasta / 'session.json')
         except (OSError, ValueError):
             continue
         if _ativa(pasta, sessao):

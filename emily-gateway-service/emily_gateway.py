@@ -177,6 +177,41 @@ def _iniciar_controle_pc_permanente() -> None:
     except Exception as exc:
         _browser_bridge = None
         _log(f"ponte permanente do navegador indisponível: {exc}")
+        _religar_ponte_depois()
+
+
+_TENTATIVAS_PONTE = 24  # 24 x 5 s = 2 min
+
+
+def _religar_ponte_depois() -> None:
+    """Se a porta 8765 ainda estava presa (ex.: gateway antigo morrendo),
+    tenta de novo em segundo plano em vez de ficar sem ponte até o próximo
+    reinício."""
+    import threading
+
+    def _laco():
+        global _browser_bridge
+        for _ in range(_TENTATIVAS_PONTE):
+            time.sleep(5)
+            if _browser_bridge is not None:
+                return
+            try:
+                ponte = BrowserBridge(
+                    token_provider=lambda: _cfg("EMILY_PONTE_TOKEN"),
+                    host="127.0.0.1",
+                    port=int(_cfg("EMILY_BROWSER_PORTA", "8765")),
+                    download_handler=guardar_download_da_extensao,
+                )
+                ponte.iniciar()
+            except Exception:
+                continue
+            _browser_bridge = ponte
+            _pc_controller.definir_browser_bridge(ponte)
+            _log("ponte permanente do navegador religada em ws://127.0.0.1:8765")
+            return
+        _log("ponte permanente do navegador continua indisponível após 2 min")
+
+    threading.Thread(target=_laco, name="religar-ponte", daemon=True).start()
 
 
 def _encerrar_controle_pc_permanente() -> None:
@@ -191,7 +226,7 @@ _iniciar_controle_pc_permanente()
 atexit.register(_encerrar_controle_pc_permanente)
 
 
-PROVEDORES_LLM = ("claude", "openai", "omniroute")
+PROVEDORES_LLM = ("claude", "openai", "omniroute", "nvidia")
 
 
 def _prefixo_provedor(provedor: str) -> str:
@@ -237,7 +272,14 @@ def _config_provedor(provedor: str) -> dict[str, Any]:
     prefixo = _prefixo_provedor(provedor)
     modelos = _modelos_provedor(provedor)
     base = _url_com_v1(_cfg(f"{prefixo}_BASE"))
-    chave = _cfg(f"{prefixo}_CHAVE")
+    chave_configurada = _cfg(f"{prefixo}_CHAVE").strip()
+    # Mantém o mesmo contrato do llm.py: o campo CHAVE pode apontar para uma
+    # variável de ambiente (.env) ou conter um token literal. Não devolvemos
+    # o nome da variável como se fosse uma credencial válida.
+    if re.fullmatch(r"[A-Z_][A-Z0-9_]*", chave_configurada):
+        chave = _cfg(chave_configurada)
+    else:
+        chave = chave_configurada
     if os.name == "nt":
         from emily_remote import provedor_via_fedora, base_llm_windows
         if provedor_via_fedora(provedor, base):
@@ -246,9 +288,12 @@ def _config_provedor(provedor: str) -> dict[str, Any]:
                 chave = _cfg("EMILY_PONTE_TOKEN")
             except RuntimeError as exc:
                 _log(f"provedor '{provedor}': {exc}")
+    nome = _cfg(f"{prefixo}_NOME", "Moonshot AI" if provedor == "nvidia" else provedor.capitalize())
+    if provedor == "nvidia" and nome.strip().casefold() in {"nvidia", "nvidia nim"}:
+        nome = "Moonshot AI"
     return {
         "id": provedor,
-        "nome": _cfg(f"{prefixo}_NOME", provedor.capitalize()),
+        "nome": nome,
         "base": base,
         "chave": chave,
         "padrao": _cfg(f"{prefixo}_MODELO"),
@@ -259,7 +304,7 @@ def _config_provedor(provedor: str) -> dict[str, Any]:
 def _provedores_configurados() -> list[dict[str, Any]]:
     return [
         cfg for cfg in (_config_provedor(pid) for pid in PROVEDORES_LLM)
-        if cfg["base"] and cfg["modelos"]
+        if cfg["base"] and cfg["modelos"] and cfg["chave"]
     ]
 
 
@@ -1055,11 +1100,19 @@ def llm_provedores():
         return negado
     provedores = []
     for cfg in _provedores_configurados():
-        itens = [{
-            "id": modelo,
-            "nome": _rotulo_modelo(modelo),
-            "sobre": cfg["nome"] if i == 0 else f"{cfg['nome']} · {i + 1}º",
-        } for i, modelo in enumerate(cfg["modelos"])]
+        try:
+            from limites_modelos import janela_documentada
+        except ImportError:
+            janela_documentada = lambda _modelo: None
+        itens = []
+        for i, modelo in enumerate(cfg["modelos"]):
+            janela = janela_documentada(modelo)
+            milhoes = f"{janela / 1_000_000:.1f}".rstrip("0").rstrip(".") if janela else ""
+            rotulo_janela = (f"{janela // 1000}k de contexto" if janela and janela < 1_000_000
+                             else (f"{milhoes}M de contexto" if janela else ""))
+            sobre = f"{cfg['nome']} · {rotulo_janela}" if rotulo_janela else (
+                cfg["nome"] if i == 0 else f"{cfg['nome']} · {i + 1}º")
+            itens.append({"id": modelo, "nome": _rotulo_modelo(modelo), "sobre": sobre})
         provedores.append({
             "id": cfg["id"],
             "nome": cfg["nome"],

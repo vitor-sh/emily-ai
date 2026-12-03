@@ -47,9 +47,9 @@ Source: "..\dist\Emily\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "..\windows-build\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{group}\Emily"; Filename: "{app}\Emily.exe"
-Name: "{autodesktop}\Emily"; Filename: "{app}\Emily.exe"; Tasks: desktopicon
-Name: "{userstartup}\Emily Gateway"; Filename: "{app}\Emily.exe"; Parameters: "--gateway"
+Name: "{group}\Emily"; Filename: "{app}\Emily.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Emily"; Filename: "{app}\Emily.exe"; WorkingDir: "{app}"; Check: DeveCriarAtalhoDesktop
+Name: "{userstartup}\Emily Gateway"; Filename: "{app}\Emily.exe"; Parameters: "--gateway"; WorkingDir: "{app}"
 
 [Tasks]
 Name: desktopicon; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"
@@ -66,6 +66,12 @@ Filename: "{app}\Emily.exe"; Flags: nowait skipifnotsilent runasoriginaluser
 [Code]
 var
   InstalacaoExistente: Boolean;
+
+function DeveCriarAtalhoDesktop: Boolean;
+begin
+  Result := WizardIsTaskSelected('desktopicon') or
+    FileExists(ExpandConstant('{autodesktop}\Emily.lnk'));
+end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin

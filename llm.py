@@ -39,12 +39,33 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Set, Tupl
 
 from dotenv import load_dotenv
 
-if os.getenv("EMILY_PUBLIC_MODE") == "1" and os.getenv("EMILY_CONFIG_FILE"):
+from contextvars import ContextVar
+
+from recuperacao_rede import Cancelado, IteradorCancelavel, RecuperacaoRede
+
+_recuperacao_http = ContextVar("emily_recuperacao_http", default=None)
+
+
+def _cliente_para_tentativa(cliente, stream):
+    recuperacao = _recuperacao_http.get()
+    if recuperacao is None:
+        return cliente
+    restante = recuperacao.restante()
+    if recuperacao.cancelamento.is_set() or restante <= 0:
+        raise ErroTransporte("episódio de reconexão encerrado")
+    # O SDK costuma fazer retries próprios. O orçamento pertence à Emily.
+    limite = 60.0 if stream else 90.0
+    if hasattr(cliente, "with_options"):
+        return cliente.with_options(max_retries=0, timeout=min(restante, limite))
+    return cliente
+
+if os.getenv("EMILY_PUBLIC_MODE") == "1":
     # O perfil sem senha nunca lê o .env privado que possa existir na pasta.
-    from dotenv import dotenv_values
-    for _chave_env, _valor_env in dotenv_values(os.environ["EMILY_CONFIG_FILE"]).items():
-        if _chave_env and _valor_env is not None:
-            os.environ[_chave_env] = _valor_env
+    if _arquivo_perfil_publico := os.getenv("EMILY_CONFIG_FILE"):
+        from dotenv import dotenv_values
+        for _chave_env, _valor_env in dotenv_values(_arquivo_perfil_publico).items():
+            if _chave_env and _valor_env is not None:
+                os.environ[_chave_env] = _valor_env
 else:
     load_dotenv()
 
@@ -249,7 +270,7 @@ class Limitador:
             self._fichas = min(self._capacidade, self._fichas + decorrido * self._taxa)
             self._ultimo = agora
 
-    def adquirir(self, timeout: Optional[float] = None) -> bool:
+    def adquirir(self, timeout: Optional[float] = None, cancelamento=None) -> bool:
         """
         Consome uma ficha, esperando se necessário.
         Retorna False se estourou o timeout sem conseguir.
@@ -257,6 +278,8 @@ class Limitador:
         limite = None if timeout is None else time.monotonic() + timeout
         with self._cond:
             while True:
+                if cancelamento is not None and cancelamento.is_set():
+                    return False
                 self._repor()
                 if self._fichas >= 1.0:
                     self._fichas -= 1.0
@@ -270,7 +293,7 @@ class Limitador:
                     falta = min(falta, restante)
 
                 _log_debug(f"limitador '{self.nome}' cheio, esperando {falta:.2f}s")
-                self._cond.wait(timeout=falta)
+                self._cond.wait(timeout=min(falta, .2) if cancelamento is not None else falta)
 
     def devolver(self) -> None:
         """Devolve uma ficha (usado quando a chamada nem saiu do chão)."""
@@ -419,6 +442,13 @@ def _modelo_gpt6(modelo: str) -> bool:
                           (modelo or "").lower()))
 
 
+def _modelo_codex_local(modelo: str) -> bool:
+    cfg = PROVEDORES_CONFIG.get("openai")
+    return bool(cfg and cfg.tipo == "omniroute_codex"
+                and re.fullmatch(r"cx/gpt-(?:[6-9]|[1-9][0-9]+)(?:\.\d+)?-[a-z]+",
+                                 (modelo or "").lower()))
+
+
 def _modelo_nvidia_kimi_k31(modelo: str) -> bool:
     """Kimi K3.1 Pro no endpoint NVIDIA NIM, com schema de parâmetros próprio."""
     return (modelo or "").strip().lower().split(":", 1)[0] in {
@@ -431,7 +461,7 @@ def _modelo_gpt6_sem_none(modelo: str) -> bool:
     # A rota interna usa "none" quando o raciocínio é desligado. Os modelos
     # Coarena no OmniRoute aceitam esforço explícito; usar "low" mantém essas
     # rotas compatíveis sem alterar o nível escolhido pelo usuário no chat.
-    if modelo.startswith("coa/") and _modelo_gpt6(modelo):
+    if _modelo_codex_local(modelo) or (modelo.startswith("coa/") and _modelo_gpt6(modelo)):
         return True
     return bool(re.search(r"(?:^|/)gpt-6(?:\.\d+)?-astra(?:$|[-:])|"
                           r"(?:^|/)gpt-6\.1-sol(?:$|[-:])",
@@ -760,6 +790,11 @@ class ProvedorOpenAI(Provedor):
                 chave = self.env_chave
             else:
                 chave = os.getenv(self.env_chave)
+            if not chave and self.env_chave == "EMILY_OMNIROUTE_CODEX_KEY" and os.name == "nt":
+                cfg = PROVEDORES_CONFIG.get(self.nome)
+                if cfg and cfg.tipo == "omniroute_codex":
+                    from acesso_persistencia import ler_chave_omniroute
+                    chave = ler_chave_omniroute()
             if not chave:
                 raise ErroConfiguracao(
                     f"provedor '{self.nome}' precisa da variável {self.env_chave} no .env "
@@ -813,7 +848,7 @@ class ProvedorOpenAI(Provedor):
         obrigar_ferramenta: bool = False,
         proibir_ferramenta: bool = False,
     ) -> RespostaLLM:
-        cliente = self._obter_cliente()
+        cliente = _cliente_para_tentativa(self._obter_cliente(), stream)
         corpo = {
             "model": modelo,
             "messages": self._montar_mensagens(mensagens),
@@ -848,13 +883,23 @@ class ProvedorOpenAI(Provedor):
             # O endpoint Kimi K3.1 Pro documenta no máximo 16.384 tokens de
             # saída. Limitar aqui evita 400s em tarefas cujo orçamento de
             # contexto seja maior que o teto de geração do modelo.
-            corpo["max_tokens"] = min(int(max_tokens), 16_384) if modelo_kimi_nvidia else max_tokens
+            if modelo_kimi_nvidia:
+                corpo["max_tokens"] = min(int(max_tokens), 16_384)
+            elif self.nome == "openai" and _modelo_codex_local(modelo):
+                from limites_modelos import saida_codex
+                teto = saida_codex(modelo)
+                # O orçamento inclui tokens de pensamento. Rotas como a triagem
+                # ainda precisam de espaço para devolver a resposta curta.
+                orcamento = max(512, int(max_tokens))
+                corpo["max_tokens"] = min(orcamento, teto) if teto else orcamento
+            else:
+                corpo["max_tokens"] = max_tokens
         # GPT-6 usa raciocínio médio por padrão; temperatura não é aceita
         # nessa modalidade. Vale também quando nenhum esforço foi enviado.
         extras = _params_validos(self.nome, modelo, raciocinio)
         esforco = extras.get("reasoning_effort", "medium")
         if temperatura is not None and not (
-                (_modelo_gpt6(modelo) and esforco != "none")
+                ((_modelo_gpt6(modelo) or _modelo_codex_local(modelo)) and esforco != "none")
                 or modelo_kimi_nvidia):
             corpo["temperature"] = temperatura
         # reasoning_effort é campo de primeira classe em alguns SDKs;
@@ -991,8 +1036,7 @@ class ProvedorOpenAI(Provedor):
             _log(f"resposta vazia do provedor (finish_reason={motivo})")
         return ""
 
-    @staticmethod
-    def _iterar_stream(resposta) -> Iterator[str]:
+    def _iterar_stream(self, resposta) -> Iterator[str]:
         try:
             for pedaco in resposta:
                 if not getattr(pedaco, "choices", None):
@@ -1008,11 +1052,89 @@ class ProvedorOpenAI(Provedor):
                 texto = getattr(delta, "content", None)
                 if texto:
                     yield texto
+        except ErroLLM:
+            raise
         except Exception as e:
             # Stream que morre no meio não pode falhar calado: quem consome
             # só veria a Emily parar de falar sem motivo aparente.
             _log(f"stream interrompido no meio da resposta: {type(e).__name__}: {e}")
-            raise ErroTransporte(f"stream interrompido: {e}") from e
+            self._tratar_erro(e, "stream", ())
+
+
+class FluxoTextoRecuperavel:
+    """Stream de texto com timeout e reabertura segura antes da primeira fala."""
+
+    def __init__(self, stream_bruto, reabrir, recuperacao, cancelamento=None,
+                 avisar=None, timeout_leitura: float = 60.0):
+        self._stream_bruto = stream_bruto
+        self._reabrir = reabrir
+        self._recuperacao = recuperacao
+        self._cancelamento = cancelamento
+        self._avisar = avisar
+        self._timeout = float(timeout_leitura)
+        self._stream = IteradorCancelavel(
+            stream_bruto, cancelamento=cancelamento, timeout=self._timeout)
+        self._reconexoes = 0
+        self._entregue = False
+        self._aguardando_retorno = False
+
+    def _definir_stream(self, stream_bruto) -> None:
+        self._stream.fechar()
+        self._stream_bruto = stream_bruto
+        self._stream = IteradorCancelavel(
+            stream_bruto, cancelamento=self._cancelamento, timeout=self._timeout)
+
+    def __iter__(self):
+        while True:
+            try:
+                pedaco = self._stream.proximo()
+            except StopIteration:
+                return
+            except Cancelado:
+                return
+            except Exception as e:
+                if self._cancelamento is not None and self._cancelamento.is_set():
+                    return
+                if isinstance(e, ErroConfiguracao):
+                    raise
+                if self._entregue or not self._recuperacao.pode_tentar():
+                    if isinstance(e, (ErroTransporte, ErroLimiteTaxa, ErroConfiguracao)):
+                        raise
+                    raise ErroTransporte(f"stream interrompido: {e}") from e
+                self._stream.fechar()
+                while (self._recuperacao.pode_tentar()
+                       and self._reconexoes < self._recuperacao.max_tentativas):
+                    self._reconexoes += 1
+                    if self._avisar:
+                        self._avisar(self._reconexoes, 0)
+                    fechar_pools_http()
+                    if not self._recuperacao.espera(_espera_backoff(self._reconexoes - 1)):
+                        if self._recuperacao.cancelamento.is_set():
+                            return
+                        raise ErroTransporte("episódio de reconexão esgotado") from e
+                    try:
+                        self._definir_stream(self._reabrir())
+                    except (ErroTransporte, ErroLimiteTaxa):
+                        continue
+                    break
+                else:
+                    if self._recuperacao.cancelamento.is_set():
+                        return
+                    raise ErroTransporte("episódio de reconexão esgotado") from e
+                if self._recuperacao.cancelamento.is_set():
+                    return
+                if self._recuperacao.expirou():
+                    self._stream.fechar()
+                    raise ErroTransporte("episódio de reconexão esgotado") from e
+                self._aguardando_retorno = True
+                continue
+            if self._aguardando_retorno:
+                self._aguardando_retorno = False
+                if self._avisar:
+                    self._avisar(0, 0)
+            if pedaco:
+                self._entregue = True
+                yield pedaco
 
 
 class FluxoComFerramentas:
@@ -1047,7 +1169,12 @@ class FluxoComFerramentas:
     _CHARS_PARA_DECIDIR = 80
 
     def __init__(self, stream_bruto):
-        self._stream = stream_bruto
+        self._stream_bruto = None
+        self._stream = None
+        self._cancelamento = None
+        self._timeout_leitura = 60.0
+        self._recuperacao = None
+        self._definir_stream(stream_bruto)
         self._buffer: List[str] = []
         # Pode ser reduzido pelo consumidor ANTES de quer_ferramenta(). Em um
         # pedido conversacional que já foi classificado como não-ação, esperar
@@ -1070,11 +1197,30 @@ class FluxoComFerramentas:
         self._texto_entregue = False
         self._aguardando_retorno = False
 
-    def configurar_reconexao(self, reabrir, avisar=None, limite: int = 3) -> None:
+    def _definir_stream(self, stream_bruto) -> None:
+        anterior = getattr(self, "_stream", None)
+        if anterior is not None and stream_bruto is self._stream_bruto:
+            anterior.configurar(self._cancelamento, self._timeout_leitura)
+            return
+        if anterior is not None:
+            anterior.fechar()
+        self._stream_bruto = stream_bruto
+        self._stream = IteradorCancelavel(
+            stream_bruto, cancelamento=self._cancelamento,
+            timeout=self._timeout_leitura)
+
+    def configurar_reconexao(self, reabrir, avisar=None, limite: int = 3,
+                             recuperacao=None, cancelamento=None,
+                             timeout_leitura: float = 60.0) -> None:
         """Reabre somente a geração ainda não entregue; ferramenta não foi executada."""
         self._reabrir = reabrir
         self._avisar_reconexao = avisar
         self._limite_reconexoes = max(0, limite)
+        self._recuperacao = recuperacao
+        self._cancelamento = cancelamento
+        self._timeout_leitura = float(timeout_leitura)
+        # Reembrulha o stream cru com o cancelamento/timeout da chamada real.
+        self._definir_stream(self._stream_bruto)
 
     def definir_limite_decisao_texto(self, limite: int) -> None:
         """Ajusta quanto texto é necessário para decidir, antes do consumo.
@@ -1090,45 +1236,104 @@ class FluxoComFerramentas:
         except (TypeError, ValueError):
             return
 
+    def _tool_call_incompleta(self) -> bool:
+        """Fim sem finish_reason com JSON incompleto indica corte de transporte."""
+        if self._finish_reason is not None or not self._parciais:
+            return False
+        for parcial in self._parciais.values():
+            bruto = str(parcial.get("args") or "").strip()
+            if not bruto:
+                return True
+            try:
+                json.loads(bruto)
+            except (json.JSONDecodeError, TypeError):
+                return True
+        return False
+
+    def _recuperar_depois_de_falha(self, erro: Exception) -> bool:
+        """Reabre iterativamente até obter stream, cancelar ou esgotar o episódio."""
+        while True:
+            if self._cancelamento is not None and self._cancelamento.is_set():
+                return False
+            esgotou = (not self._recuperacao.pode_tentar()
+                       if self._recuperacao is not None
+                       else self._reconexoes >= self._limite_reconexoes)
+            if self._recuperacao is not None:
+                esgotou = esgotou or self._reconexoes >= self._recuperacao.max_tentativas
+            if self._texto_entregue or not self._reabrir or esgotou:
+                self._esgotado = True
+                if isinstance(erro, (ErroTransporte, ErroLimiteTaxa, ErroConfiguracao)):
+                    raise erro
+                raise ErroTransporte(f"stream interrompido: {erro}") from erro
+            self._reconexoes += 1
+            if self._avisar_reconexao:
+                self._avisar_reconexao(self._reconexoes, self._limite_reconexoes)
+            self._stream.fechar()
+            fechar_pools_http()
+            espera = _espera_backoff(self._reconexoes - 1)
+            if self._recuperacao is not None:
+                if not self._recuperacao.espera(espera):
+                    if self._cancelamento is not None and self._cancelamento.is_set():
+                        return False
+                    self._esgotado = True
+                    raise ErroTransporte("episódio de reconexão esgotado") from erro
+            else:
+                time.sleep(espera)
+            try:
+                novo_stream = self._reabrir()
+            except Cancelado:
+                return False
+            except (ErroTransporte, ErroLimiteTaxa) as erro_reabrir:
+                erro = erro_reabrir
+                continue
+            self._definir_stream(novo_stream)
+            self._buffer.clear()
+            self._parciais.clear()
+            self._finish_reason = None
+            self._decidido = False
+            self._aguardando_retorno = True
+            return True
+
     def _proximo_pedaco(self) -> Optional[str]:
         """Consome um evento do stream. Devolve texto se houver, senão None."""
         while True:
             try:
-                pedaco = next(self._stream)
+                restante = (self._recuperacao.restante()
+                            if self._recuperacao is not None else self._timeout_leitura)
+                if restante <= 0:
+                    self._stream.fechar()
+                    raise ErroTransporte("prazo da geração do modelo esgotado")
+                pedaco = self._stream.proximo(timeout=min(restante, self._timeout_leitura))
                 if self._aguardando_retorno:
                     self._aguardando_retorno = False
                     if self._avisar_reconexao:
                         self._avisar_reconexao(0, self._limite_reconexoes)
                 break
             except StopIteration:
+                if self._tool_call_incompleta():
+                    _log("stream terminou com tool_call incompleta; reabrindo geração")
+                    if self._recuperar_depois_de_falha(
+                            ConnectionError("stream terminou com tool_call incompleta")):
+                        continue
+                self._esgotado = True
+                return None
+            except Cancelado:
                 self._esgotado = True
                 return None
             except Exception as e:
-                _log(f"stream com ferramentas interrompido: {type(e).__name__}: {e}")
-                # O modelo pode ter escrito metade de uma chamada, mas nenhuma
-                # ferramenta foi executada: descartamos esses argumentos parciais.
-                # Se texto já foi entregue ao TTS/chat, reiniciar a geração
-                # duplicaria a fala. Nesse caso a camada acima mostra a falha.
-                if (self._texto_entregue or not self._reabrir
-                        or self._reconexoes >= self._limite_reconexoes):
+                status = (getattr(e, "status_code", None)
+                          or getattr(getattr(e, "response", None), "status_code", None))
+                if isinstance(e, ErroConfiguracao) or status in (401, 403):
                     self._esgotado = True
-                    raise ErroTransporte(f"stream interrompido: {e}") from e
-                self._reconexoes += 1
-                if self._avisar_reconexao:
-                    self._avisar_reconexao(self._reconexoes, self._limite_reconexoes)
-                time.sleep(_espera_backoff(self._reconexoes - 1))
-                try:
-                    self._stream = self._reabrir()
-                except (ErroTransporte, ErroLimiteTaxa):
-                    if self._reconexoes >= self._limite_reconexoes:
-                        self._esgotado = True
+                    if isinstance(e, ErroConfiguracao):
                         raise
+                    raise ErroConfiguracao(
+                        f"provedor recusou a credencial durante o stream ({status})") from e
+                _log(f"stream com ferramentas interrompido: {type(e).__name__}: {e}")
+                if self._recuperar_depois_de_falha(e):
                     continue
-                self._buffer.clear()
-                self._parciais.clear()
-                self._finish_reason = None
-                self._decidido = False
-                self._aguardando_retorno = True
+                self._esgotado = True
+                return None
 
         if not getattr(pedaco, "choices", None):
             return None
@@ -1177,7 +1382,6 @@ class FluxoComFerramentas:
         """
         if self._decidido:
             return
-        uteis = 0
         while not self._esgotado:
             texto = self._proximo_pedaco()
             # Ferramenta tem prioridade: se apareceu tool_call, a decisão está
@@ -1187,7 +1391,7 @@ class FluxoComFerramentas:
             if texto:
                 self._buffer.append(texto)
                 # Só caractere de verdade conta. "\n" e " " não decidem.
-                uteis += len(texto.strip())
+                uteis = sum(len(parte.strip()) for parte in self._buffer)
                 if uteis >= self._chars_para_decidir:
                     break
         self._decidido = True
@@ -1224,6 +1428,15 @@ class FluxoComFerramentas:
                     argumentos=p["args"] or "{}",
                 ))
         return saida
+
+    def texto_integral(self) -> str:
+        """Retém o rascunho para poder descartar a geração inteira na reconexão."""
+        self._decidir()
+        while not self._esgotado:
+            pedaco = self._proximo_pedaco()
+            if pedaco:
+                self._buffer.append(pedaco)
+        return "".join(self._buffer)
 
     def texto(self) -> Iterator[str]:
         """Gera o texto da resposta, incluindo o que foi consumido na decisão."""
@@ -1356,7 +1569,7 @@ class ProvedorAnthropic(Provedor):
         obrigar_ferramenta: bool = False,
         proibir_ferramenta: bool = False,
     ) -> RespostaLLM:
-        cliente = self._obter_cliente()
+        cliente = _cliente_para_tentativa(self._obter_cliente(), stream)
         system, msgs = self._montar(mensagens)
         corpo = {"model": modelo, "max_tokens": max_tokens or 4096, "messages": msgs}
         if ferramentas:
@@ -1566,7 +1779,7 @@ class ProvedorConfig:
     modelos_csv: List[str]
     timeout: float
     rpm: int
-    tipo: str   # "openai" | "ollama" | "anthropic" | "openai_anthropic"
+    tipo: str   # "openai" | "ollama" | "anthropic" | "openai_anthropic" | "omniroute_codex"
     oculto: bool = False   # fora dos seletores; segue disponível como fallback
 
 
@@ -1614,13 +1827,17 @@ def _parsear_secoes_provedor(caminho_env: str) -> Dict[str, ProvedorConfig]:
         _log(f"não consegui ler .env em {caminho_env}: {e}")
         return {}
 
+    return _configurar_secoes_provedor(secoes)
+
+
+def _configurar_secoes_provedor(secoes: Dict[str, Dict[str, str]]) -> Dict[str, ProvedorConfig]:
     resultado: Dict[str, ProvedorConfig] = {}
     for pid, vars_ in secoes.items():
         def v(sufixo: str, padrao: str = "") -> str:
             return vars_.get(f"EMILY_PROVEDOR_{pid.upper()}_{sufixo}", padrao)
 
         tipo = v("TIPO", "openai").strip().lower()
-        if tipo not in ("openai", "ollama", "anthropic", "openai_anthropic"):
+        if tipo not in ("openai", "ollama", "anthropic", "openai_anthropic", "omniroute_codex"):
             _log(f"provedor '{pid}': TIPO='{tipo}' desconhecido, ignorando seção")
             continue
 
@@ -1646,7 +1863,14 @@ def _parsear_secoes_provedor(caminho_env: str) -> Dict[str, ProvedorConfig]:
             _log(f"provedor '{pid}': TIMEOUT/RPM inválido, ignorando seção")
             continue
 
-        if pid in ("openai", "omniroute"):
+        if tipo == "omniroute_codex":
+            from urllib.parse import urlsplit
+            endpoint = urlsplit(base_url)
+            if endpoint.scheme not in ("http", "https") or endpoint.hostname not in {
+                    "127.0.0.1", "localhost", "::1"} or endpoint.username is not None:
+                _log(f"provedor '{pid}': o Codex local exige uma base de loopback")
+                continue
+        elif pid in ("openai", "omniroute"):
             from emily_remote import provedor_via_fedora, base_llm_windows
             if provedor_via_fedora(pid, base_url):
                 try:
@@ -1700,6 +1924,27 @@ def _instanciar_provedor(cfg: ProvedorConfig) -> Provedor:
     )
 
 
+def _provedores_perfil_privado() -> Dict[str, ProvedorConfig]:
+    # O login já abriu a configuração original em memória. A integração local
+    # contém apenas parâmetros do provedor e lê a chave do cofre do Windows.
+    secoes: Dict[str, Dict[str, str]] = {}
+    padrao = re.compile(
+        r"EMILY_PROVEDOR_([A-Z0-9_-]+?)_(NOME|BASE|CHAVE|SEM_CHAVE|MODELO|MODELOS|TIMEOUT|RPM|TIPO|OCULTO)"
+    )
+    for chave, valor in os.environ.items():
+        match = padrao.fullmatch(chave)
+        if match:
+            secoes.setdefault(match[1].lower(), {})[chave] = valor
+    configs = _configurar_secoes_provedor(secoes)
+    localappdata = os.getenv("LOCALAPPDATA")
+    if localappdata:
+        arquivo = os.path.join(localappdata, "Emily", "omniroute-codex.env")
+        local = _parsear_secoes_provedor(arquivo).get("openai")
+        if local and local.tipo == "omniroute_codex":
+            configs["openai"] = local
+    return configs
+
+
 def _carregar_provedores_do_env() -> Tuple[Dict[str, Provedor], Dict[str, ProvedorConfig]]:
     """
     Lê seções do .env e devolve (PROVEDORES_instanciados, configs_por_id).
@@ -1725,11 +1970,21 @@ def _carregar_provedores_do_env() -> Tuple[Dict[str, Provedor], Dict[str, Proved
         os.path.join(DIR_PROJETO, ".env"),
         os.path.join(os.getcwd(), ".env"),
     )
+    if not os.getenv("EMILY_CONFIG_FILE") and os.name == "nt" and (
+            os.path.basename(DIR_PROJETO).lower() == "fonte"):
+        candidatos += (os.path.join(os.path.dirname(DIR_PROJETO), ".env"),)
+    if os.getenv("EMILY_PUBLIC_MODE") == "1":
+        arquivo_publico = os.getenv("EMILY_CONFIG_FILE")
+        candidatos = (arquivo_publico,) if arquivo_publico else ()
+    elif os.name == "nt" and os.getenv("EMILY_ACESSO_PRIVADO") == "1":
+        configs = _provedores_perfil_privado()
+        candidatos = ()
     for candidato in candidatos:
         if os.path.isfile(candidato) and candidato not in caminhos_tentados:
             caminhos_tentados.append(candidato)
             configs = _parsear_secoes_provedor(candidato)
             if configs:
+                load_dotenv(dotenv_path=candidato)
                 _log(f"seções de provedor encontradas em {candidato}")
                 break
     if not configs:
@@ -2433,7 +2688,13 @@ def rota(nome: str) -> Rota:
         # que tem todas as rotas afinadas por tarefa. Sem este fallback,
         # trocar o provedor da conversa quebraria visão e agentes.
         if nome in TABELAS.get(TABELA_PADRAO, {}):
-            return _com_override(nome, TABELAS[TABELA_PADRAO][nome])
+            original = TABELAS[TABELA_PADRAO][nome]
+            conversa = ROTAS.get("conversa")
+            if conversa and conversa.provedor == "openai" and _modelo_codex_local(conversa.modelo):
+                nivel = conversa.raciocinio if nome.startswith("code_") else RACIOCINIO_BAIXO
+                return replace(original, provedor=conversa.provedor, modelo=conversa.modelo,
+                               raciocinio=nivel, rpm=conversa.rpm, fallbacks=conversa.fallbacks)
+            return _com_override(nome, original)
         raise ErroConfiguracao(
             f"rota '{nome}' não existe na tabela '{TABELA_ATIVA}' "
             f"nem na tabela padrão '{TABELA_PADRAO}'. "
@@ -2533,6 +2794,9 @@ def _nome_limpo_modelo(modelo_id: str) -> str:
     API precisa dele exato. Este rótulo é só o que a interface mostra.
     """
     texto = (modelo_id or "").strip()
+    if _modelo_codex_local(texto):
+        versao, variante = texto.lower().removeprefix("cx/gpt-").split("-", 1)
+        return f"GPT-{versao} {variante.capitalize()}"
 
     # Remove sufixos do OpenRouter/plataformas que ninguém quer ver.
     texto = re.sub(r"[:/-]?(free|beta|latest)$", "", texto, flags=re.IGNORECASE).strip()
@@ -2659,11 +2923,19 @@ def _modelos_provedor(pid: str) -> List[dict]:
                 continue
             # O subtítulo mostra a janela de contexto quando o catálogo do
             # provedor já foi consultado; senão, o nome do provedor.
-            sobre = (_rotulo_janela(janelas.get(mid.lower()) or janela_documentada(mid))
-                     or cfg.nome_exibicao)
+            janela = janelas.get(mid.lower()) or janela_documentada(mid)
+            sobre = _rotulo_janela(janela) or cfg.nome_exibicao
             from kimi_publico import MODELO as KIMI_PUBLICO_MODELO, NOME_MODELO as KIMI_PUBLICO_NOME
             nome_modelo = KIMI_PUBLICO_NOME if mid == KIMI_PUBLICO_MODELO else _nome_limpo_modelo(mid)
-            saida.append({"id": mid, "nome": nome_modelo, "sobre": sobre})
+            item = {"id": mid, "nome": nome_modelo, "sobre": sobre}
+            if _modelo_codex_local(mid):
+                from limites_modelos import saida_codex
+                max_saida = saida_codex(mid)
+                if max_saida:
+                    item["sobre"] += f" · {max_saida // 1000}k de saída"
+                    item["max_output_tokens"] = max_saida
+                item.update(context_window=janela, vision=True, tool_calling=True)
+            saida.append(item)
         return saida
 
     # Modo legado.
@@ -2738,7 +3010,7 @@ def niveis_raciocinio(modelo: str = "") -> list:
     if _modelo_nvidia_kimi_k31(modelo):
         aceitos = {RACIOCINIO_BAIXO, RACIOCINIO_ALTO, RACIOCINIO_MAXIMO}
         return [dict(n) for n in NIVEIS_RACIOCINIO_GPT6 if n["id"] in aceitos]
-    niveis = (NIVEIS_RACIOCINIO_GPT6 if (_modelo_gpt6(modelo) or _modelo_claude_kiro(modelo))
+    niveis = (NIVEIS_RACIOCINIO_GPT6 if (_modelo_codex_local(modelo) or _modelo_gpt6(modelo) or _modelo_claude_kiro(modelo))
               else NIVEIS_RACIOCINIO_INTERFACE)
     return [dict(n) for n in niveis
             if not (_modelo_gpt6_sem_none(modelo)
@@ -2889,6 +3161,9 @@ def chamar(
     provedor: Optional[str] = None,
     raciocinio: Optional[str] = None,
     on_retry: Optional[Callable[[int, int], None]] = None,
+    recuperacao: Optional[RecuperacaoRede] = None,
+    cancelamento=None,
+    _recuperar_texto: bool = True,
 ) -> RespostaLLM:
     """
     Porta de entrada única. Resolve a rota, respeita o rate limit,
@@ -2902,6 +3177,10 @@ def chamar(
     silenciosamente — falha silenciosa é o bug que essa camada existe
     pra matar.
     """
+    if stream and recuperacao is None and _recuperar_texto:
+        recuperacao = RecuperacaoRede(
+            float(os.getenv("EMILY_RECUPERACAO_REDE_SEGUNDOS", "300")),
+            cancelamento=cancelamento)
     cfg = rota(rota_nome)
     provedor_primario = (provedor or cfg.provedor).strip()
     provedor_obj = PROVEDORES.get(provedor_primario)
@@ -2949,7 +3228,8 @@ def chamar(
                 cadeia_modelos.append((_prov_fb, _mod_fb))
 
     ultimo_erro: Optional[Exception] = None
-    comeco = time.monotonic()
+    comeco = recuperacao.comeco if recuperacao is not None else time.monotonic()
+    teto_orcamento = recuperacao.segundos if recuperacao is not None else ORCAMENTO_RETENTATIVA
     # Provedores que recusaram a credencial NESTA chamada. Outro modelo do mesmo
     # provedor falharia igual (e gastaria uma ida e volta à toa), então a cadeia
     # pula direto para o próximo provedor.
@@ -2969,7 +3249,8 @@ def chamar(
         limitador_atual = limitador_de(f"{_provedor_id}_{rota_nome}",
                                        _rpm_atual)
         if _indice_modelo:
-            if time.monotonic() - comeco > ORCAMENTO_RETENTATIVA * 2:
+            if (recuperacao.expirou() if recuperacao is not None
+                    else time.monotonic() - comeco > ORCAMENTO_RETENTATIVA * 2):
                 _log(f"rota '{rota_nome}': sem orçamento pra tentar o "
                      f"fallback {_provedor_id}:{modelo_final}; desistindo.")
                 break
@@ -2978,36 +3259,48 @@ def chamar(
                  f"{len(cadeia_modelos)})")
 
         for tentativa in range(tentativas_do_modelo):
-            if tentativa and time.monotonic() - comeco > ORCAMENTO_RETENTATIVA:
+            if (not recuperacao.pode_tentar() if recuperacao is not None
+                    else tentativa and time.monotonic() - comeco > ORCAMENTO_RETENTATIVA):
                 _log(
                     f"rota '{rota_nome}': já gastei "
                     f"{time.monotonic() - comeco:.0f}s tentando (teto de "
-                    f"{ORCAMENTO_RETENTATIVA:.0f}s). Paro na tentativa "
+                    f"{teto_orcamento:.0f}s). Paro na tentativa "
                     f"{tentativa} de {tentativas_do_modelo} em vez de deixar "
                     f"quem pediu esperando mais."
                 )
                 break
 
             _inicio_fila = time.perf_counter()
-            _fila_ok = limitador_atual.adquirir(timeout=60.0)
+            prazo_fila = min(60.0, recuperacao.restante()) if recuperacao is not None else 60.0
+            if isinstance(limitador_atual, Limitador) and recuperacao is not None:
+                _fila_ok = limitador_atual.adquirir(timeout=prazo_fila, cancelamento=recuperacao.cancelamento)
+            else:
+                _fila_ok = limitador_atual.adquirir(timeout=prazo_fila)
             _evento_execucao("model_queue", f"{_provedor_id}:{modelo_final}", _inicio_fila, ok=_fila_ok)
             if not _fila_ok:
-                _log(f"rota '{rota_nome}': esperei 60s por espaço no rate limit e não conseguiu")
-                raise ErroLimiteTaxa(f"rota '{rota_nome}' não conseguiu ficha do limitador")
+                ultimo_erro = ErroLimiteTaxa(f"rota '{rota_nome}' não conseguiu ficha do limitador")
+                break
 
+            if recuperacao is not None and not recuperacao.reservar_tentativa():
+                limitador_atual.devolver()
+                break
             try:
                 inicio = time.monotonic()
-                resultado = provedor_atual.chamar(
-                    mensagens=canonicas,
-                    modelo=modelo_final,
-                    max_tokens=tokens_final,
-                    temperatura=temp_final,
-                    raciocinio=raciocinio_final,
-                    stream=stream,
-                    ferramentas=ferramentas,
-                    obrigar_ferramenta=obrigar_ferramenta,
-                    proibir_ferramenta=proibir_ferramenta,
-                )
+                contexto_http = _recuperacao_http.set(recuperacao)
+                try:
+                    resultado = provedor_atual.chamar(
+                        mensagens=canonicas,
+                        modelo=modelo_final,
+                        max_tokens=tokens_final,
+                        temperatura=temp_final,
+                        raciocinio=raciocinio_final,
+                        stream=stream,
+                        ferramentas=ferramentas,
+                        obrigar_ferramenta=obrigar_ferramenta,
+                        proibir_ferramenta=proibir_ferramenta,
+                    )
+                finally:
+                    _recuperacao_http.reset(contexto_http)
                 # Log SEMPRE (não só em debug) quando há ferramentas: é o caminho
                 # onde a latência percebida mora — um turno com ferramenta são
                 # várias chamadas em série e sem este log não dá pra saber quanto
@@ -3032,19 +3325,38 @@ def chamar(
                             obrigar_ferramenta=obrigar_ferramenta,
                             proibir_ferramenta=proibir_ferramenta,
                             provedor=provedor, raciocinio=raciocinio,
-                            on_retry=on_retry,
+                            on_retry=on_retry, recuperacao=recuperacao,
+                            cancelamento=cancelamento,
                         )
-                        return novo._stream
-                    resultado.configurar_reconexao(_reabrir_stream, on_retry)
-                if tentativa and on_retry:
+                        return novo._stream_bruto
+                    resultado.configurar_reconexao(
+                        _reabrir_stream, on_retry, recuperacao=recuperacao,
+                        cancelamento=cancelamento,
+                        timeout_leitura=float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT", "60")))
+                if (tentativa or (ultimo_erro is not None and _indice_modelo)) and on_retry:
                     on_retry(0, tentativas_do_modelo)
                 _evento_execucao("model_response", f"{_provedor_id}:{modelo_final}", inicio,
                                   attempt=tentativa, streaming=stream)
                 if stream:
-                    if isinstance(resultado, FluxoComFerramentas):
-                        resultado._stream = _medir_stream(resultado._stream, inicio, modelo_final)
-                    elif not isinstance(resultado, str):
+                    if not isinstance(resultado, (str, FluxoComFerramentas)):
                         resultado = _medir_stream(resultado, inicio, modelo_final)
+                if (stream and recuperacao is not None and _recuperar_texto
+                        and not isinstance(resultado, (str, FluxoComFerramentas))):
+                    def _reabrir_texto():
+                        novo = chamar(
+                            mensagens, rota_nome=rota_nome, max_tokens=max_tokens,
+                            stream=True, modelo=modelo, temperatura=temperatura,
+                            ferramentas=ferramentas,
+                            obrigar_ferramenta=obrigar_ferramenta,
+                            proibir_ferramenta=proibir_ferramenta,
+                            provedor=provedor, raciocinio=raciocinio,
+                            on_retry=on_retry, recuperacao=recuperacao,
+                            cancelamento=cancelamento, _recuperar_texto=False)
+                        return novo if not isinstance(novo, str) else iter([novo])
+                    resultado = FluxoTextoRecuperavel(
+                        resultado, _reabrir_texto, recuperacao,
+                        cancelamento=cancelamento, avisar=on_retry,
+                        timeout_leitura=float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT", "60")))
                 return resultado
 
             except ErroConfiguracao as e:
@@ -3070,6 +3382,8 @@ def chamar(
 
             except (ErroLimiteTaxa, ErroTransporte) as e:
                 ultimo_erro = e
+                if recuperacao is not None:
+                    fechar_pools_http()
                 if tentativa >= tentativas_do_modelo - 1:
                     break
                 espera = _espera_backoff(tentativa)
@@ -3081,7 +3395,11 @@ def chamar(
                     on_retry(tentativa + 1, tentativas_do_modelo)
                 _evento_execucao("model_retry",f"{_provedor_id}:{modelo_final}",inicio,
                                   ok=False,error=type(e).__name__,backoff_ms=espera*1000,attempt=tentativa+1)
-                time.sleep(espera)
+                if recuperacao is not None:
+                    if not recuperacao.espera(espera):
+                        break
+                else:
+                    time.sleep(espera)
 
             except Exception as e:
                 # Erro que o provedor não classificou. Loga com tipo e sobe.
@@ -3095,6 +3413,8 @@ def chamar(
         raise type(ultimo_erro)(
             f"rota '{rota_nome}' falhou depois de {gasto:.0f}s de tentativa: {ultimo_erro}"
         ) from ultimo_erro
+    if recuperacao is not None and not recuperacao.pode_tentar():
+        raise ErroTransporte(f"orçamento de reconexão da rota '{rota_nome}' encerrado")
     raise ErroLLM(
         f"rota '{rota_nome}' falhou depois de {gasto:.0f}s de tentativa"
     ) from ultimo_erro
@@ -3113,6 +3433,8 @@ def chamar_com_ferramentas(
     raciocinio: Optional[str] = None,
     temperatura: Optional[float] = None,
     on_retry: Optional[Callable[[int, int], None]] = None,
+    recuperacao: Optional[RecuperacaoRede] = None,
+    cancelamento=None,
 ) -> Union[Resposta, "FluxoComFerramentas"]:
     """
     Chamada com catálogo de ferramentas. O modelo decide se responde em texto
@@ -3132,20 +3454,43 @@ def chamar_com_ferramentas(
         raise ErroConfiguracao(
             f"o provedor '{provedor_id}' da rota '{rota_nome}' não suporta tool calling"
         )
-    return chamar(
-        mensagens,
-        rota_nome=rota_nome,
-        max_tokens=max_tokens,
-        stream=stream,
-        modelo=modelo,
-        provedor=provedor,
-        raciocinio=raciocinio,
-        temperatura=temperatura,
-        ferramentas=ferramentas,
-        obrigar_ferramenta=obrigar_ferramenta,
-        proibir_ferramenta=proibir_ferramenta,
-        on_retry=on_retry,
-    )
+    if recuperacao is None:
+        recuperacao = RecuperacaoRede(
+            float(os.getenv("EMILY_RECUPERACAO_REDE_SEGUNDOS", "300")),
+            cancelamento=cancelamento)
+    tentativa_externa = 0
+    while True:
+        try:
+            resultado = chamar(
+                mensagens,
+                rota_nome=rota_nome,
+                max_tokens=max_tokens,
+                stream=stream,
+                modelo=modelo,
+                provedor=provedor,
+                raciocinio=raciocinio,
+                temperatura=temperatura,
+                ferramentas=ferramentas,
+                obrigar_ferramenta=obrigar_ferramenta,
+                proibir_ferramenta=proibir_ferramenta,
+                on_retry=on_retry,
+                recuperacao=recuperacao,
+                cancelamento=cancelamento,
+            )
+            if tentativa_externa and on_retry:
+                on_retry(0, recuperacao.max_tentativas)
+            return resultado
+        except (ErroTransporte, ErroLimiteTaxa):
+            # A chamada inteira pode falhar antes de existir um Fluxo. O mesmo
+            # episódio cobre esse caso e as reaberturas posteriores.
+            tentativa_externa += 1
+            if not recuperacao.pode_tentar() or tentativa_externa >= recuperacao.max_tentativas:
+                raise
+            if on_retry:
+                on_retry(recuperacao.tentativas or tentativa_externa, recuperacao.max_tentativas)
+            fechar_pools_http()
+            if not recuperacao.espera(_espera_backoff(tentativa_externa - 1)):
+                raise
 
 
 def chamar_texto(

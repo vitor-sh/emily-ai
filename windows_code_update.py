@@ -93,7 +93,8 @@ def consultar(sessao: requests.Session | None = None) -> dict:
     from windows_update import _config, _token
     estado = {"em_pacote": True, "modo_windows": True, "origem_ok": True,
               "quantos": 0, "resumo": "", "pode_desfazer": False}
-    if not _config().get("update_url") or not _token():
+    configuracao = _config()
+    if not configuracao.get("update_url") or not _token():
         return estado
     try:
         resposta = (sessao or requests.Session()).get(
@@ -103,7 +104,7 @@ def consultar(sessao: requests.Session | None = None) -> dict:
         if not dados.get("ok"):
             return estado
         _validar_manifesto(dados)
-        if dados["version"] > _versao_local():
+        if dados["installer"] == configuracao.get("version") and dados["version"] > _versao_local():
             estado.update(quantos=1, resumo=f"código {dados['version']}",
                           versao_publicada=f"código {dados['version']}")
     except (requests.RequestException, OSError, ValueError, KeyError, TypeError):
@@ -205,7 +206,8 @@ def _aplicar(staging: Path, dados: dict) -> None:
 
 def verificar_e_aplicar(sessao: requests.Session | None = None) -> bool:
     from windows_update import _config, _token, _windows_empacotado
-    if not _windows_empacotado() or not _config().get("update_url") or not _token():
+    configuracao = _config()
+    if not _windows_empacotado() or not configuracao.get("update_url") or not _token():
         return False
     sessao = sessao or requests.Session()
     try:
@@ -215,7 +217,7 @@ def verificar_e_aplicar(sessao: requests.Session | None = None) -> bool:
         if not dados.get("ok"):
             return False
         _validar_manifesto(dados)
-        if dados["version"] <= _versao_local():
+        if dados["installer"] != configuracao.get("version") or dados["version"] <= _versao_local():
             return False
         with tempfile.TemporaryDirectory(prefix="emily-code-") as pasta:
             temporaria = Path(pasta)

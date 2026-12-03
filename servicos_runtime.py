@@ -25,6 +25,35 @@ _estado_ngrok: Dict[str, object] = {
 }
 
 
+def esconder_consoles_windows() -> None:
+    """No Windows, todo filho de console nasce sem janela, salvo pedido explícito.
+
+    O Emily.exe é um app de janela, sem console. Quando ele inicia um programa
+    de console sem CREATE_NO_WINDOW, o Windows 11 entrega esse console ao
+    Windows Terminal, que abre uma janela na tela do Vitor. Quem quiser janela
+    de propósito passa CREATE_NEW_CONSOLE ou DETACHED_PROCESS e não é afetado.
+    """
+    if os.name != "nt" or getattr(subprocess.Popen, "_emily_sem_janela", False):
+        return
+    import functools
+    original = subprocess.Popen.__init__
+    sem_janela = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proprio = (getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+               | getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        # creationflags é o 14º argumento posicional; se veio assim, respeita.
+        if len(args) < 14:
+            flags = kwargs.get("creationflags") or 0
+            if not flags & (proprio | sem_janela):
+                kwargs["creationflags"] = flags | sem_janela
+        original(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = __init__
+    subprocess.Popen._emily_sem_janela = True
+
+
 def caminhos_executaveis() -> list[str]:
     home = Path.home()
     return [

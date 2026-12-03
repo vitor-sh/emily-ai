@@ -112,13 +112,15 @@ def test_iniciar_reaproveita_sessao_aplicada_e_atualiza(project):
     assert not p.changed(folder, data)
 
 
-def test_iniciar_nao_mistura_trabalho_pendente(project):
+def test_iniciar_retoma_trabalho_pendente_e_nova_forca_sessao_separada(project):
     sid = nova()['sessao']
     assert call('editar', sid, arquivo='sample.py', buscar='value = 1', substituir='value = 2')['ok']
     r = s.execute('iniciar', {'objetivo': 'Outro pedido'})
-    assert r['ok'] and r['sessao'] != sid and r['sessao_com_trabalho_pendente'] == sid
+    assert r['ok'] and r['sessao'] == sid and r['retomada']
+    folder, _ = p.load(sid)
+    assert (folder / 'workspace/sample.py').read_text() == 'value = 2\n'
     r2 = s.execute('iniciar', {'objetivo': 'Forçada', 'nova': True})
-    assert r2['ok'] and r2['sessao'] not in {sid, r['sessao']}
+    assert r2['ok'] and r2['sessao'] != sid
 
 
 def test_iniciar_reaproveita_sessao_limpa_sem_mudancas(project):
@@ -152,6 +154,8 @@ def test_sessao_limpa_do_disco_nao_e_reaberta(project):
 
 def test_definicoes_mantem_contrato():
     nomes = [d[0] for d in s.DEFINITIONS]
-    assert nomes == [d[0] for d in p.DEFINITIONS]
+    assert nomes == [d[0] for d in p.DEFINITIONS] + [
+        'testar_mudanca', 'simular', 'replay',
+    ]
     iniciar = next(d for d in s.DEFINITIONS if d[0] == 'iniciar')
     assert 'nova' in iniciar[2]

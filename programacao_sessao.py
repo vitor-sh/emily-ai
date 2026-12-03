@@ -20,11 +20,38 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 
 import programacao as p
+import programacao_metadados as metadados
+import programacao_recuperacao as recuperacao
+import programacao_foco as foco
+
+# O núcleo protegido continua intacto. A camada de recuperação normaliza
+# trabalhos antigos e limita os índices antes de qualquer operação de sessão.
+p.load = recuperacao.carregar_seguro
+p.save = recuperacao.salvar_json
+_script_original = p.script
+
+
+def _script_seguro(nome):
+    original = recuperacao.script_da_fonte(nome, _script_original)
+    if nome != 'programacao_worker.py':
+        return original
+    # job_start também é chamado diretamente pelos testes e por integrações,
+    # sem passar pelo contexto de compatibilidade. A sessão é recuperada pelo
+    # caminho do recibo no wrapper, que não depende de dados privados.
+    return recuperacao.executor_universal(original)
+
+
+p.script = _script_seguro
+# O status do módulo protegido lê pequenos arquivos de trabalho. Uma
+# substituição global de json.loads afetaria recursos alheios; por isso a
+# compatibilidade fica limitada ao carregamento das sessões e aos resumos.
 
 RODANDO = {'iniciando', 'executando'}
 # Até quanto tempo depois do último uso a sessão é reaproveitada no 'iniciar'.
@@ -32,22 +59,76 @@ JANELA_REUSO_S = 6 * 3600
 # Operações que mudam a cópia: numa sessão aplicada/desfeita abrem ciclo novo.
 MUDAM_COPIA = {'editar', 'criar', 'atualizar', 'resolver'}
 # Operações que validam/aplicam: abrem ciclo novo se a cópia divergiu do aplicado.
-VALIDAM = {'executar', 'aplicar', 'android'}
+VALIDAM = {'executar', 'aplicar', 'android', 'testar_mudanca'}
 ESPERA_PUBLICACAO_S = 25
 
 
 def _job(folder: Path, jid: str | None) -> dict | None:
     if not jid:
         return None
-    try:
-        return json.loads((folder / f'{jid}.json').read_text())
-    except (OSError, ValueError):
-        return None
+    return recuperacao._ler_job(folder, jid)
+
+
+def _recibo_foco(folder, data, resultado):
+    jid = resultado.get('trabalho')
+    if jid not in data['jobs'] or not re.fullmatch(r'[a-f0-9]{32}', str(jid)):
+        return resultado
+    caminho = folder / f'foco-{jid}.json'
+    if not caminho.is_file():
+        return resultado
+    meta = metadados.ler_json(caminho)
+    job = _job(folder, jid) or {}
+    resumo = dict(meta, trabalho=jid, estado=resultado.get('estado'),
+                  revisao_atual=meta['revisao'] == p.revision(folder, data))
+    if resultado.get('estado') == 'falhou':
+        resumo['primeira_falha'] = (foco.primeira_falha(resultado.get('saida'))
+                                   or resultado.get('erro') or job.get('erro') or 'Leia a saída do trabalho.')
+    return dict(resultado, sessao=data['id'], teste_focado=resumo)
+
+
+def _testar_mudanca(folder, data, args):
+    work = folder / 'workspace'
+    alterados = p.changed(folder, data)
+    alvos, sem_cobertura = foco.selecionar(work, p.files(work), alterados, args.get('arquivos'))
+    revisao = p.revision(folder, data)
+    with recuperacao.compatibilidade_nucleo(folder, data):
+        resultado = p.execute('executar', dict(sessao=data['id'], comando=foco.comando(alvos),
+                                              finalidade='teste', reexecutar=args.get('reexecutar') is True))
+    if not resultado.get('trabalho'):
+        return resultado
+    jid = resultado['trabalho']
+    caminho = folder / f'foco-{jid}.json'
+    p.save(caminho, dict(revisao=revisao, arquivos=alvos, sem_cobertura=sem_cobertura,
+                         selecao='manual' if args.get('arquivos') else 'automatica'))
+    return _recibo_foco(folder, p.load(data['id'])[1], resultado)
+
+
+def _replay(folder, data, args):
+    from programacao_ambiente import verificar_previa
+    from programacao_preview import capture
+    previa = data.get('previa')
+    if verificar_previa(previa)['estado'] != 'respondendo':
+        raise ValueError('Abra a prévia desta sessão antes de reproduzir a falha.')
+    tela, seletor = args.get('tela') or '', args.get('seletor') or ''
+    if not isinstance(tela, str) or len(tela) > 80 or not isinstance(seletor, str) or len(seletor) > 250:
+        raise ValueError('Tela ou seletor inválido.')
+    pasta = folder / 'replays'
+    pasta.mkdir(exist_ok=True, mode=0o700)
+    trace = pasta / f'{uuid.uuid4().hex}.zip'
+    resultado = capture(previa['url'], None, screen=tela, trace=trace, seletor=seletor)
+    resultado.update(sessao=data['id'], revisao=p.revision(folder, data), demo=True,
+                     mensagem='Prévia conferida.' if resultado.get('ok') else 'Falha na prévia com dados de exemplo.')
+    if resultado.get('trace'):
+        resultado['abrir_com'] = f'python -m playwright show-trace "{trace}"'
+    return resultado
 
 
 def corrigir_estado(folder: Path, data: dict) -> bool:
     """Tira 'publicando' de sessões cuja publicação já acabou. Devolve se mudou."""
     if data.get('estado') != 'publicando':
+        return False
+    # Não invente uma falha de publicação para sessões antigas sem esse ID.
+    if not data.get('publicacao'):
         return False
     job = _job(folder, data.get('publicacao'))
     if not job or job.get('estado') in RODANDO:
@@ -107,7 +188,7 @@ def reabrir(folder: Path, data: dict, motivo: str) -> dict:
     rebaseados = []
     if not desfeito:
         try:
-            journal = {i['path']: i['after'] for i in json.loads((destino / 'apply-journal.json').read_text())}
+            journal = {i['path']: i['after'] for i in json.loads((destino / 'apply-journal.json').read_text(encoding='utf-8'))}
         except (OSError, ValueError):
             journal = {}
         source, work = Path(data['projeto']), folder / 'workspace'
@@ -206,12 +287,12 @@ def _iniciar(args: dict) -> dict:
             folder, data = p.load(arquivo.parent.name)
         except (ValueError, OSError):
             continue
-        if data.get('projeto') != str(projeto):
+        if Path(data.get('projeto') or '').resolve() != projeto.resolve():
             continue
         if data.get('limpo') or not (folder / 'workspace').is_dir():
-            break
+            continue
         corrigir_estado(folder, data)
-        if any((j := _job(folder, jid)) and j.get('finalidade') != 'publicacao' and j.get('estado') in RODANDO for jid in data['jobs']):
+        if any((j := recuperacao._ler_job(folder, jid)) and j.get('finalidade') != 'publicacao' and j.get('estado') in RODANDO for jid in data['jobs']):
             em_andamento = data['id']
             break
         if _ciclo_aberto(data):
@@ -241,12 +322,15 @@ def _iniciar(args: dict) -> dict:
                       'nada foi copiado de novo. Testes antigos não valem para a revisão nova. '
                       + ('Resolva os conflitos listados antes de testar. ' if atualizacao.get('conflitos') else '')
                       + 'Use nova=true só para trabalho paralelo independente.')))
-    result = p.execute('iniciar', args)
-    if em_andamento and result.get('ok'):
-        result['sessao_com_trabalho_pendente'] = em_andamento
-        result['mensagem'] = (str(result.get('mensagem') or '') + f' A sessão {em_andamento} deste projeto tem '
-                              'trabalho em andamento; se o pedido é continuação dela, use aquela sessão.')
-    return result
+    if em_andamento:
+        # Não abre uma terceira cópia do mesmo objetivo. A sessão existente
+        # continua sendo a fonte de verdade, mesmo depois de uma interrupção.
+        folder, data = p.load(em_andamento)
+        return _resposta_iniciar(folder, data, dict(
+            retomada=True,
+            mensagem=('Existe trabalho preparado ou em execução nesta sessão. '
+                      'Consulte status e diário e continue nela; não criei outra cópia.')))
+    return p.execute('iniciar', args)
 
 
 def execute(operation, args=None, progress=None):
@@ -256,18 +340,36 @@ def execute(operation, args=None, progress=None):
             if operation == 'iniciar':
                 return _iniciar(args)
             if operation == 'listar':
-                result = p.execute('listar', args)
-                for item in result.get('sessoes', []):
+                # Não carrega dezenas de metadados antigos inteiros. Um arquivo
+                # inválido ou gigante vira um item resumido, nunca derruba os demais.
+                p.STORE.mkdir(parents=True, exist_ok=True)
+                sessoes = metadados.listar_sessoes(p.STORE)
+                for item in sessoes:
+                    if item.get('metadados_excedem_limite') or item['estado'] == 'metadados_ilegiveis':
+                        continue
                     try:
                         folder, data = p.load(item['id'])
                         corrigir_estado(folder, data)
                         item['estado'] = data['estado']
                         item['ciclos'] = len(data.get('ciclos', []))
                     except (ValueError, OSError):
-                        pass
-                return result
+                        item['estado'] = 'metadados_ilegiveis'
+                        item['aviso'] = 'Metadados ilegíveis; arquivo preservado.'
+                return dict(ok=True, sessoes=sessoes)
             extra = {}
-            if operation in MUDAM_COPIA | VALIDAM or operation == 'desfazer':
+            folder = data = None
+            if operation == 'status' and not args.get('trabalho'):
+                caminho = p.STORE / args.get('sessao') / 'session.json'
+                if caminho.is_file() and caminho.stat().st_size > metadados.LIMITE_JSON:
+                    resumo = metadados.resumo_sessao(caminho)
+                    return dict(ok=True, sessao=resumo['id'], objetivo=resumo['objetivo'],
+                                projeto=resumo.get('projeto'), estado=resumo['estado'],
+                                revisao_atual=None, testes_aprovados=[], conferencias_visuais=[],
+                                publicacao=None, alterados=[], trabalhos=[], eventos=[],
+                                aplicacao=None, ciclos=[], previa=None,
+                                metadados_excedem_limite=True,
+                                aviso_metadados=resumo['aviso_metadados'])
+            if operation in MUDAM_COPIA | VALIDAM or operation in {'desfazer', 'status', 'publicar', 'replay', 'previa', 'cancelar'}:
                 folder, data = p.load(args.get('sessao'))
                 corrigir_estado(folder, data)
                 if operation == 'desfazer':
@@ -277,7 +379,8 @@ def execute(operation, args=None, progress=None):
                     if anterior_pendente and (not _ciclo_aberto(data) or data.get('estado') == 'desfeito'):
                         _desfazer_ciclo_anterior(folder, data)
                         extra['ciclo_restaurado'] = True
-                elif _ciclo_aberto(data) and (operation in MUDAM_COPIA or _divergiu(folder, data)):
+                elif _ciclo_aberto(data) and (operation in MUDAM_COPIA or
+                                                operation in VALIDAM | {'status', 'publicar'} and _divergiu(folder, data)):
                     extra = reabrir(folder, data, 'mudança depois de aplicar')
                 if operation == 'aplicar':
                     folder, data = p.load(args.get('sessao'))
@@ -289,7 +392,29 @@ def execute(operation, args=None, progress=None):
                             return dict(ok=False, operacao='aplicar', sessao=data['id'],
                                         mensagem='A publicação do ciclo anterior ainda está rodando. '
                                                  'Consulte status em instantes e aplique de novo; a cópia e os testes ficam como estão.')
-            result = p.execute(operation, args, progress=progress)
+            if operation == 'status':
+                # Jobs com ID também precisam da leitura tolerante: o núcleo
+                # antigo exige campos ausentes em recibos de versões anteriores.
+                result = recuperacao.aguardar_status(folder, data, args)
+                if args.get('trabalho'):
+                    result = _recibo_foco(folder, data, result)
+            elif operation == 'testar_mudanca':
+                result = _testar_mudanca(folder, data, args)
+            elif operation == 'replay':
+                result = _replay(folder, data, args)
+            elif operation == 'simular':
+                from programacao_simulacao import simular
+                result = simular(args.get('ferramenta'), args.get('argumentos'), args.get('agora_teste'))
+            elif operation == 'aplicar':
+                result = recuperacao.aplicar(folder, data)
+            elif operation in {'executar', 'android', 'previa', 'publicar', 'desfazer', 'cancelar'}:
+                with recuperacao.compatibilidade_nucleo(folder, data):
+                    result = p.execute(operation, args, progress=progress)
+                if operation == 'cancelar' and result.get('ok'):
+                    result['mensagem'] = ('Cancelamento solicitado; aguarde o estado cancelado '
+                                          'antes de aplicar ou iniciar outra prévia.')
+            else:
+                result = p.execute(operation, args, progress=progress)
             if operation == 'status' and result.get('ok'):
                 folder, data = p.load(args.get('sessao'))
                 result['ciclos'] = [dict(numero=c['numero'], objetivo=str(c.get('objetivo') or '')[:200],
@@ -303,7 +428,9 @@ def execute(operation, args=None, progress=None):
             return result
         except Exception as exc:
             return dict(ok=False, mensagem=str(exc), erro=type(exc).__name__, operacao=operation,
-                        arquivo=args.get('arquivo'), sessao=args.get('sessao'), diagnostico={}, original_alterado=False)
+                        arquivo=args.get('arquivo'), sessao=args.get('sessao'),
+                        diagnostico=getattr(exc, 'diagnostic', {}), original_alterado=False,
+                        **({'simulado': True, 'efeitos_reais': False} if operation == 'simular' else {}))
 
 
 def _definicoes():
@@ -314,6 +441,7 @@ def _definicoes():
         'aplicar': (' Depois de aplicar, a mesma sessão continua: editar/criar abre um ciclo novo sobre o '
                     'código aplicado, sem iniciar outra sessão.'),
         'desfazer': ' Se um ciclo novo já começou e não foi aplicado, desfaz o último ciclo aplicado.',
+        'ambiente': ' Mostra a versão do Node, o Chromium encontrado e se a prévia local responde, sem instalar nada.',
     }
     result = []
     for op, desc, props, required in p.DEFINITIONS:
@@ -321,6 +449,19 @@ def _definicoes():
         if op == 'iniciar':
             props['nova'] = {'type': 'boolean', 'description': 'Força sessão nova em vez de reaproveitar.'}
         result.append((op, desc + extras.get(op, ''), props, required))
+    sid = {'type': 'string', 'description': 'ID da sessão de programação.'}
+    result.extend([
+        ('testar_mudanca', 'Testar esta mudança: seleciona testes Python e JavaScript relacionados; registra na revisão e mostra a primeira falha no status do trabalho. Não roda a suíte inteira. Se a relação não for clara, informe arquivos.',
+         {'sessao': sid, 'arquivos': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Caminhos relativos de testes existentes, para substituir a seleção automática.'},
+          'reexecutar': {'type': 'boolean', 'description': 'Força novo teste na mesma revisão se necessário.'}}, ['sessao']),
+        ('simular', 'Simula uma integração sem chamar a ferramenta real. Agendamento de luz valida ação e horário; Discord e publicação são prévias com dados fictícios, não verificam entrega.',
+         {'ferramenta': {'type': 'string', 'enum': ['agendar_casa', 'mandar_mensagem_discord', 'mandar_dm_discord', 'programacao_publicar']},
+          'argumentos': {'type': 'object', 'additionalProperties': True, 'description': 'Argumentos da ferramenta, com dados de teste.'},
+          'agora_teste': {'type': 'string', 'description': 'Relógio local fictício ISO, ex.: 2026-12-02T20:00:00 (opcional).'}}, ['ferramenta', 'argumentos']),
+        ('replay', 'Reproduz uma verificação na prévia local com Playwright e grava trace.zip apenas na falha. Abra a prévia primeiro. Não usa dados ou navegador reais.',
+         {'sessao': sid, 'tela': {'type': 'string', 'description': 'Tela da Emily, ex.: chat ou config.'},
+          'seletor': {'type': 'string', 'description': 'Seletor que deve estar visível (opcional).'}}, ['sessao']),
+    ])
     return result
 
 

@@ -74,6 +74,9 @@ class Execucao:
     resultado: ferramentas.ResultadoFerramenta
     # A chamada foi barrada porque era idêntica a uma que já rodou neste turno.
     repetida: bool = False
+    # A chamada tentou contornar o bloqueio de UMA rodada criado por uma
+    # repetição anterior. Isso consome o bloqueio, sem renová-lo para sempre.
+    bloqueio_temporario: bool = False
     # A chamada era buscar/abrir_ferramentas: mexeu no catálogo, não no mundo.
     escalonou: bool = False
 
@@ -178,8 +181,16 @@ class Motor:
         self._contexto_execucao = dict(contexto_execucao or {})
 
         self.ja_executadas: Set[Tuple[str, str]] = set()
+        # Nomes temporariamente fora da próxima rodada após repetição sem
+        # progresso. O laço do modelo filtra o catálogo e executar() também
+        # barra a invocação direta, que antes contornava esse filtro pela Mesa.
+        self.bloqueios_temporarios: Set[str] = set()
         self.execucoes: List[Execucao] = []
         self._revisao_navegador = 0
+        self._revisao_mutacoes = 0
+        self._assinaturas_por_id: dict[str, Tuple[str, str]] = {}
+        self._resultados_anteriores: dict[Tuple[str, str], str] = {}
+        self.ciclo_ferramentas: dict[str, dict] = {}
 
     # ── Veredito do turno ─────────────────────────────────────────
 
@@ -259,13 +270,22 @@ class Motor:
                       "programacao_caixa_de_areia"}:
             return None
         argumentos = assinatura_argumentos(c.argumentos)
-        if c.nome == "programacao_executar" or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
+        if c.nome in {"programacao_executar", "programacao_testar_mudanca"} or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
             # Mesmo teste após corrigir a cópia é trabalho novo, não duplicação.
             try:
                 import programacao
                 folder, data = programacao.load(c.args().get("sessao"))
                 argumentos = programacao.revision(folder, data) + ':' + argumentos
             except (OSError, ValueError, TypeError, KeyError):
+                pass
+        elif c.nome == "executar_terminal":
+            # Rerodar verificação depois de uma mutação confirmada é trabalho
+            # novo. A exceção nunca vale para comandos mutáveis/destrutivos.
+            try:
+                import trabalho_codigo
+                if trabalho_codigo.e_verificacao(str(c.args().get("comando") or "")):
+                    argumentos = f"verificacao:{self._revisao_mutacoes}:{argumentos}"
+            except (ImportError, AttributeError, TypeError):
                 pass
         # A mesma leitura em uma página NOVA é uma ação diferente. Antes,
         # navegador_interno_ler({}) era barrado para o resto do turno após a
@@ -280,19 +300,31 @@ class Motor:
         assinatura = (c.nome, argumentos)
         if assinatura not in self.ja_executadas:
             self.ja_executadas.add(assinatura)
+            self._assinaturas_por_id[str(c.id)] = assinatura
             return None
 
         self._log(f"'{c.nome}' com os mesmos argumentos já rodou neste turno, "
                   f"recusando repetição.")
+        anterior = self._resultados_anteriores.get(assinatura, "")
+        detalhe = ("\nResultado anterior: " + anterior[:1600]) if anterior else ""
         return Execucao(
             nome=c.nome, id_chamada=c.id, argumentos=c.args(), repetida=True,
             resultado=ferramentas.ResultadoFerramenta(
                 texto=(f"Essa chamada de '{c.nome}' com esses mesmos argumentos "
-                       f"já foi feita neste pedido. Se ainda falta alguma coisa "
-                       f"do que foi pedido, chame a ferramenta certa pra isso; "
-                       f"se não falta nada, responda agora."),
+                       f"já foi feita neste estado do trabalho. Inspecione o resultado "
+                       f"anterior e faça a correção/inspeção necessária antes de tentar "
+                       f"de novo. Uma verificação só pode ser rerodada depois de nova "
+                       f"mutação confirmada; não use outra ferramenta para contornar "
+                       f"o bloqueio.{detalhe}"),
                 ok=False, mudou=False, erro="repetida"),
         )
+
+    def atualizar_bloqueios_temporarios(self, execucoes: Sequence[Execucao]) -> Set[str]:
+        """Uma duplicada cria bloqueio; tentar contorná-lo o consome uma vez."""
+        self.bloqueios_temporarios = {
+            e.nome for e in execucoes if e.repetida and not e.bloqueio_temporario
+        }
+        return set(self.bloqueios_temporarios)
 
     def _escalonar(self, c) -> Execucao:
         """buscar_ferramentas / abrir_ferramentas: muda a mesa, não o mundo."""
@@ -311,6 +343,23 @@ class Motor:
 
     def _na_mesa(self, nome: str) -> bool:
         return nome in {item.get("function", {}).get("name") for item in self.catalogo}
+
+    def _registrar_ciclo(self, c, estagio: str, resultado=None) -> None:
+        item = self.ciclo_ferramentas.get(str(c.id), {
+            "id": str(c.id), "ferramenta": c.nome,
+            "argumentos": assinatura_argumentos(c.argumentos)[:400],
+        })
+        item["estagio"] = estagio
+        if resultado is not None:
+            item["resultado"] = str(getattr(resultado, "texto", resultado))[:600]
+            item["ok"] = bool(getattr(resultado, "ok", False))
+        self.ciclo_ferramentas[str(c.id)] = item
+        callback = self._contexto_execucao.get("on_tool_lifecycle")
+        if callable(callback):
+            try:
+                callback(dict(item))
+            except Exception as erro:
+                self._log(f"não consegui registrar o ciclo da ferramenta: {erro}")
 
     def _executar_uma(self, c) -> Execucao:
         argumentos = c.args()
@@ -331,8 +380,16 @@ class Motor:
         elif callable(self._contexto_execucao.get("autorizar_pedido")) and not self._na_mesa(c.nome):
             return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
                 resultado=ferramentas.ResultadoFerramenta(texto="Ferramenta fora do catálogo autorizado deste turno. Abra o domínio disponível ou escolha outro meio.", ok=False, mudou=False, erro="fora_do_catalogo"))
-        resultado = ferramentas.executar_estruturado(
-            c.nome, argumentos, contexto=self._contexto_execucao)
+        self._registrar_ciclo(c, "iniciada")
+        try:
+            resultado = ferramentas.executar_estruturado(
+                c.nome, argumentos, contexto=self._contexto_execucao)
+        except BaseException as erro:
+            self._registrar_ciclo(c, "incerta", str(erro))
+            raise
+        self._registrar_ciclo(
+            c, "incerta" if getattr(resultado, "erro", "") == "resultado_incerto"
+            else "concluida", resultado)
         if self._registrar_acao:
             try:
                 self._registrar_acao(c.nome, argumentos, resultado.texto)
@@ -343,6 +400,16 @@ class Motor:
                 self._log(f"não consegui registrar a ação {c.nome}: {e}")
         return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
                         resultado=resultado)
+
+    def _registrar_resultado(self, c, execucao: Execucao) -> None:
+        """Liga uma chamada ao seu resultado e avança a revisão após mutação real."""
+        assinatura = self._assinaturas_por_id.get(str(c.id))
+        if assinatura is not None:
+            self._resultados_anteriores[assinatura] = str(execucao.resultado.texto or "")
+        if execucao.resultado.ok and execucao.resultado.mudou:
+            self._revisao_mutacoes += 1
+            if c.nome in {"navegador_interno_abrir", "navegador_interno_interagir"}:
+                self._revisao_navegador += 1
 
     def executar(
         self,
@@ -380,6 +447,22 @@ class Motor:
                 break
             self._log(f"Ferramenta pedida: {c.nome}({c.argumentos})")
 
+            if c.nome in self.bloqueios_temporarios:
+                self._log(f"'{c.nome}' está bloqueada nesta rodada após repetição; "
+                          f"exigindo uma alternativa.")
+                saida.append(Execucao(
+                    nome=c.nome, id_chamada=c.id, argumentos=c.args(), repetida=True,
+                    bloqueio_temporario=True,
+                    resultado=ferramentas.ResultadoFerramenta(
+                        texto=(f"'{c.nome}' foi temporariamente bloqueada nesta rodada "
+                               f"porque a última chamada idêntica não produziu progresso. "
+                               f"Não contorne o bloqueio chamando-a pelo nome. Escolha "
+                               f"outra ferramenta disponível que avance o objetivo."),
+                        ok=False, mudou=False, erro="repetida"),
+                ))
+                i += 1
+                continue
+
             barrada = self._barrar_repetida(c)
             if barrada is not None:
                 saida.append(barrada)
@@ -391,6 +474,7 @@ class Motor:
                 i += 1
                 continue
 
+            self._registrar_ciclo(c, "solicitada")
             # Junta o trecho de chamadas paralelizáveis que começa aqui. Só
             # vale a pena se houver pelo menos duas: uma sozinha em thread é
             # overhead sem ganho.
@@ -410,7 +494,8 @@ class Motor:
                         antes(x.nome, x.args())
                 with ThreadPoolExecutor(max_workers=min(MAX_PARALELAS, len(bloco))) as pool:
                     resultados = list(pool.map(self._executar_uma, bloco))
-                for exec_ in resultados:
+                for x, exec_ in zip(bloco, resultados):
+                    self._registrar_resultado(x, exec_)
                     if depois:
                         depois(exec_.nome, exec_.resultado)
                 saida.extend(resultados)
@@ -420,9 +505,7 @@ class Motor:
             if antes:
                 antes(c.nome, c.args())
             execucao = self._executar_uma(c)
-            if (execucao.resultado.ok and execucao.resultado.mudou
-                    and c.nome in {"navegador_interno_abrir", "navegador_interno_interagir"}):
-                self._revisao_navegador += 1
+            self._registrar_resultado(c, execucao)
             if depois:
                 depois(execucao.nome, execucao.resultado)
             saida.append(execucao)

@@ -1087,6 +1087,21 @@ class Api:
             return result
         except Exception as exc: return {"ok":False,"error":str(exc)}
 
+    def programacao_teste_botao(self, sessao: str, trabalho: str = '') -> dict:
+        """Atalho explícito do chat: só os testes da cópia, nunca aplica."""
+        if self._demo_ativo():
+            return {'ok': False, 'mensagem': 'O botão não executa testes no modo demo.'}
+        import programacao_sessao
+        import programacao_diario
+        args = {'sessao': sessao}
+        if trabalho:
+            args.update(trabalho=trabalho, aguardar_segundos=4)
+            resultado = programacao_sessao.execute('status', args)
+            return resultado if resultado.get('teste_focado') else {'ok': False, 'mensagem': 'Não encontrei esse teste focado.'}
+        resultado = programacao_sessao.execute('testar_mudanca', args)
+        programacao_diario.registrar('testar_mudanca', args, resultado)
+        return resultado
+
     def programacao_reiniciar(self, sessao: str) -> dict:
         """Botão explicitamente acionado pelo usuário após uma mudança no chat."""
         try:
@@ -5382,6 +5397,18 @@ class JanelaEmily:
                 raw = json.loads(dados.get("resultado") or "{}")
                 dados = dict(dados, programacao={"reiniciar_pc": bool(raw.get("reiniciar_pc")), "sessao": str(raw.get("sessao") or "")})
             except (ValueError, TypeError): pass
+        if fase == 'resultado' and dados.get('ok') and dados.get('nome') in {'programacao_editar', 'programacao_criar', 'programacao_diff', 'programacao_status'}:
+            try:
+                raw = json.loads(dados.get('resultado') or '{}')
+                sid = raw.get('sessao') if isinstance(raw, dict) else None
+                if sid and dados['nome'] == 'programacao_status':
+                    if 'alterados' in raw:
+                        chave = 'teste_focado_sessao' if raw['alterados'] and not raw.get('aplicacao') else 'teste_focado_ocultar'
+                        dados = dict(dados, **{chave: str(sid)})
+                elif sid and (dados['nome'] != 'programacao_diff' or raw.get('diff')):
+                    dados = dict(dados, teste_focado_sessao=str(sid))
+            except (ValueError, TypeError):
+                pass
         if fase in {"ferramenta", "resultado", "reconectando", "erro_conexao"}:
             try:
                 import conversas

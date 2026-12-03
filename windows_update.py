@@ -151,8 +151,11 @@ def verificar_e_instalar(sessao: requests.Session | None = None) -> bool:
         if baixado != tamanho or digest.hexdigest() != esperado:
             raise ValueError("integridade do instalador não confere")
         os.replace(temporario, destino)
+        # O instalador deve substituir a instalação que o chamou. Sem /DIR,
+        # o Inno Setup pode reaproveitar o diretório de um ensaio registrado.
+        instalada = Path(sys.executable).resolve().parent
         subprocess.Popen([str(destino), "/VERYSILENT", "/SUPPRESSMSGBOXES",
-                          "/NORESTART", "/CLOSEAPPLICATIONS"],
+                          "/NORESTART", "/CLOSEAPPLICATIONS", f"/DIR={instalada}"],
                          close_fds=True)
         print(f"[WINDOWS-UPDATE] instalando versão {dados['version']}")
         return True

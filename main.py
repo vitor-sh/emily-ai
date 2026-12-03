@@ -21,6 +21,7 @@ _desktop_backend._configurar_dpi_windows()
 # dos dois. Normalize antes de importar módulos que iniciam processos e grave
 # sempre o mesmo log que a interface consegue abrir.
 import servicos_runtime as _servicos_runtime
+_servicos_runtime.esconder_consoles_windows()
 import emily_logs as _emily_logs
 
 def _aquecer_memoria_no_boot() -> None:
@@ -107,6 +108,10 @@ def _aquecer_provedor_llm_no_boot() -> None:
     def rodar():
         try:
             import llm
+            rota = llm.rota("classificador")
+            if rota.provedor == "openai" and llm._modelo_codex_local(rota.modelo):
+                # O primeiro pedido aciona a geração. Abrir a Emily não usa a cota Codex.
+                return
             # Rota 'classificador': max_tokens=16, temperatura 0 e raciocínio
             # desligado — é a chamada mais barata que existe na Emily. Serve
             # só para estabelecer o socket, o texto não é usado.
@@ -122,6 +127,16 @@ def _aquecer_provedor_llm_no_boot() -> None:
 
 _servicos_runtime.preparar_ambiente()
 _emily_logs.configurar()
+# No Windows o gateway só subia pelo atalho do login; reinstalar ou reabrir
+# deixava a janela sem gateway (sem sincronia de código nem religamento).
+import sys as _sys_gw
+if os.name == "nt" and getattr(_sys_gw, "frozen", False) and os.getenv("EMILY_PUBLIC_MODE") != "1":
+    try:
+        import gateway_windows_entry as _gw_win
+        if _gw_win.garantir_supervisor():
+            print("[GATEWAY] supervisor não estava rodando; iniciei junto com a janela")
+    except Exception as _erro_gw:  # noqa: BLE001 - a janela abre mesmo assim
+        print(f"[GATEWAY] não consegui iniciar o supervisor: {type(_erro_gw).__name__}: {_erro_gw}")
 # Aquece a memória unificada em background: a primeira consulta paga o
 # cold-load do Chroma + embedding do Ollama (10,4s medidos). Em thread, o
 # boot não espera nada.
@@ -166,6 +181,19 @@ import automacao
 import intencoes
 import memoria
 import modelo
+
+if os.name == "nt" and not _SEM_SERVICOS:
+    try:
+        import llm as _llm_omniroute
+        _config_omni = _llm_omniroute.PROVEDORES_CONFIG.get("openai")
+        if (_config_omni and _config_omni.tipo == "omniroute_codex" and
+                _config_omni.base_url.rstrip("/") in {
+                    "http://127.0.0.1:20128/v1", "http://localhost:20128/v1"}):
+            import omniroute_windows as _omniroute_windows
+            _omniroute_windows.iniciar()
+    except Exception as _erro_omni:
+        print(f"[OMNIROUTE] falha ao iniciar: {type(_erro_omni).__name__}: {_erro_omni}")
+
 import orquestrador_voz
 import estilo_vitor
 import navegador
@@ -913,15 +941,31 @@ def _executar_turno_com_ferramentas(texto: str, canal: str) -> str:
     thread_falar = threading.Thread(target=falar, daemon=True)
     thread_gerar.start()
     thread_falar.start()
-    thread_gerar.join()
+
+    def aguardar(thread):
+        """Sem teto no trabalho ativo; 10 s apenas depois de um cancelamento."""
+        cancelado_desde = None
+        while thread.is_alive():
+            if modelo.turno_cancelado.is_set() and cancelado_desde is None:
+                cancelado_desde = time.monotonic()
+            thread.join(timeout=0.25 if cancelado_desde is not None else 1.0)
+            if cancelado_desde is not None and time.monotonic() - cancelado_desde >= 10:
+                return False
+        return True
+
+    geracao_terminou = aguardar(thread_gerar)
 
     resposta_final = respostas[0] if respostas else ""
+    if not geracao_terminou and not resposta_final and not erros:
+        print("[MAIN] geração não respondeu ao cancelamento em 10s; liberando a UI")
+        resposta_final = "_Parei aqui, como você pediu._"
     # Chat escrito: a bolha definitiva entra assim que o texto fica pronto,
     # junto da fala, e não depois que a voz termina (era o "reaparecer" no
     # fim). Na conversa por voz a tela acompanha o áudio, então espera a fala.
     if resposta_final and not erros and canal != "voz":
         janela.progresso_evento("resposta", {"texto": resposta_final})
-    thread_falar.join()
+    if not aguardar(thread_falar):
+        print("[MAIN] TTS não respondeu ao cancelamento em 10s; liberando a UI")
 
     if erros:
         raise erros[0]
@@ -1558,7 +1602,10 @@ if hollow_knight_ponte is not None and not _SEM_SERVICOS:
         print(f"[HOLLOW-KNIGHT] ponte não subiu (Emily segue normal): {_erro_hk_boot}")
 
 # ─── NAVEGADOR (WebSocket extensão Chrome/Brave) ───
-if not _SEM_SERVICOS:
+# No Windows a janela abre antes do gateway e pegava a 8765 primeiro; aí a
+# ponte autenticada do gateway (que a extensão e as ferramentas usam) ficava
+# sem porta. Lá quem segura a porta é sempre o gateway.
+if not _SEM_SERVICOS and not (os.name == "nt" and getattr(_sys_gw, "frozen", False)):
     navegador.iniciar_servidor_websocket()
 
 # ─── ESPIADINHA (comentário espontâneo, bem de vez em quando) ───

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 
+from recuperacao_rede import RecuperacaoRede
+
 PROMPT = """
 Interprete o objetivo completo do usuário com o contexto da conversa, inclusive
 pedidos mistos, referências, negações e mudanças de ideia. Escolha quando conversar,
@@ -56,7 +58,8 @@ bloqueado exige alternativas_esgotadas=true e motivo_parada com impedimento real
 não só uma tentativa que falhou. Se ainda há recuperação viável, use continuar.
 cancelado exige pedido humano para suspender/cancelar. conversa serve para respostas sem
 objetivo de ação pendente, inclusive explicação isolada. Não invente pendências nem exija
-verificações extras. texto é o rascunho corrigido; ele é retido quando desfecho=continuar.
+verificações extras. texto é null se o rascunho já estiver correto ou desfecho=continuar;
+se precisar corrigir a resposta final, devolva a versão corrigida em texto.
 """.strip()
 
 
@@ -75,6 +78,8 @@ def normalizar_revisao(obj):
         state = 'continuar'
     if state == 'aguardando_usuario' and not (obj.get('dependencia_humana') is True and reason):
         state = 'continuar'
+    if state == 'conversa' and pending:
+        state = 'continuar'
     if state == 'bloqueado' and not (obj.get('alternativas_esgotadas') is True and reason):
         state = 'continuar'
     obj = dict(obj, desfecho=state, continuar=state == 'continuar',
@@ -92,7 +97,8 @@ def _texto(resposta):
 
 from diagnostico_execucao import measured as _medir_execucao
 
-def autorizador(pedido: str, historico: list, rota_nome: str, observacoes=None):
+def autorizador(pedido: str, historico: list, rota_nome: str, observacoes=None,
+                cancelamento=None):
     """Valida uma proposta de ação pelo pedido humano e seu contexto.
 
     A autorização vem do pedido humano. Resultados só conferem suas condições. Falha fechada;
@@ -191,7 +197,10 @@ def autorizador(pedido: str, historico: list, rota_nome: str, observacoes=None):
                     "respostas_nos_cartoes": cartoes,
                     "acao_proposta": {"nome": nome, "argumentos": argumentos},
                     "definicao_ferramenta": definicao, "planejamento_nao_e_autorizacao": planejamento, "memoria_contextual": memoria, "observacoes": fatos}, ensure_ascii=False)}],
-                rota_nome=rota_nome, max_tokens=400, temperatura=0, stream=False)
+                rota_nome=rota_nome, max_tokens=400, temperatura=0, stream=False,
+                **({"recuperacao": RecuperacaoRede(
+                    300, cancelamento=cancelamento), "cancelamento": cancelamento}
+                   if cancelamento is not None else {}))
             decision = json.loads(_texto(resposta))
             permitido = decision.get("autorizado") is True
             autorizar.ultimo_diagnostico = {'motivo':str(decision.get('motivo') or 'A proposta não corresponde ao objetivo humano autorizado.')[:1200],
@@ -220,10 +229,30 @@ def explicar_falha(pedido: str, detalhes: str, rota_nome: str) -> str:
         return "Não consegui concluir seu pedido agora. O serviço de IA não conseguiu explicar a falha."
 
 
+def _parametros_revisao(llm, rota_nome: str, limite: int):
+    """Isola o verificador do esforço escolhido para a resposta principal.
+
+    O Kimi K3.1 Pro sempre raciocina. Com o nível máximo herdado da conversa,
+    os limites antigos (800/1600) terminavam em finish_reason=length antes do
+    JSON final. Outros modelos preservam exatamente o comportamento anterior.
+    """
+    try:
+        modelo = str(llm.rota(rota_nome).modelo or "").strip().lower()
+    except Exception:
+        modelo = ""
+    if getattr(llm, "_modelo_codex_local", lambda _: False)(modelo):
+        return limite, llm.RACIOCINIO_MEDIO if limite > 800 else llm.RACIOCINIO_BAIXO
+    if modelo.split(":", 1)[0] in {"moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro"}:
+        return (8192 if limite > 800 else 4096), llm.RACIOCINIO_BAIXO
+    return limite, None
+
+
 @_medir_execucao("review")
-def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_nome: str, limite=800) -> dict:
+def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_nome: str,
+                                limite=800, cancelamento=None) -> dict:
     """Confere evidência e necessidade de continuação pelo contexto, sem léxico."""
     import llm
+    max_tokens, raciocinio = _parametros_revisao(llm, rota_nome, limite)
     dados = {"pedido_humano": pedido, "rascunho": texto,
              "registro": mensagens}
     try:
@@ -239,7 +268,7 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "alterado basta em mudanças simples. Não exija suíte completa, testes redundantes ou "
              "nova inspeção visual se a evidência atual já cobre a mudança e não há risco pendente. "
              "Você revisa um rascunho antes de entregá-lo. "
-             'Responda JSON {"continuar":boolean,"texto":string,"tarefa_encerrada":boolean}. '
+             'Responda JSON {"continuar":boolean,"texto":string|null,"tarefa_encerrada":boolean}. '
              "tarefa_encerrada=true só quando o objetivo inteiro foi verificado ou cancelado; "
              "uma explicação isolada e uma interrupção não encerram o trabalho pendente. "
              "Considere o objetivo autorizado no histórico, não só a última frase. "
@@ -253,7 +282,7 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "Não transforme conversa sem objetivo de ação pendente, explicação explicitamente isolada, hipótese, "
              "negação ou pergunta de esclarecimento em ação. Só as saídas reais de ferramentas "
              "confirmam execução. Se faltar evidência, diga apenas que a ação ainda não foi confirmada; não invente uma incapacidade, indisponibilidade ou motivo para isso. "
-             "Se a resposta está correta, preserve literalmente seu texto. Não invente "
+             "Se a resposta está correta, use texto=null para publicar o rascunho original. Não invente "
              "indisponibilidade, nem conclua que o PC está desligado por uma simples menção. "
              "Se houver falhas reais, preserve causa, resultados parciais e próximo passo. "
              "Referências a ações anteriores comprovadas não exigem nova execução. "
@@ -261,9 +290,19 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              + "\n" + CONCLUSAO_POLICY + "\n" + REVISAO_CONCLUSAO
              + (" A tentativa anterior veio inválida; devolva JSON válido com todos os campos, sem texto fora do objeto." if limite > 800 else "")},
             {"role": "user", "content": json.dumps(dados, ensure_ascii=False, default=str)}],
-            rota_nome=rota_nome, max_tokens=limite, temperatura=0, stream=False)
+            rota_nome=rota_nome, max_tokens=max_tokens, temperatura=0,
+            raciocinio=raciocinio, stream=False,
+            **({"recuperacao": RecuperacaoRede(
+                300, cancelamento=cancelamento), "cancelamento": cancelamento}
+               if cancelamento is not None else {}))
         obj = normalizar_revisao(json.loads(_texto(resposta)))
         corrigido = obj.get("texto")
+        if "texto" in obj and corrigido is None:
+            if obj.get("continuar") is True:
+                return {"continuar": True, "texto": texto, "desfecho": "continuar",
+                        "tarefa_encerrada": False, "pendencias": obj.get("pendencias", []),
+                        "motivo_parada": obj.get("motivo_parada", "")}
+            corrigido = texto
         if not isinstance(corrigido, str) or not corrigido.strip():
             raise ValueError("revisão sem texto")
         result = {"continuar": obj.get("continuar") is True, "texto": corrigido.strip()}
@@ -272,15 +311,22 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
         if isinstance(obj.get("tarefa_encerrada"), bool):
             result["tarefa_encerrada"] = obj["tarefa_encerrada"]
         return result
-    except Exception:
-        # Não entregar um sucesso que não conseguimos conferir.
+    except Exception as e:
+        # Não entregar um sucesso que não conseguimos conferir. Registrar a
+        # causa evita que um JSON vazio/malformado vire uma falha misteriosa.
+        print(f"[REVISAO] validação indisponível ({type(e).__name__}): {str(e)[:500]}")
         return {"continuar": False, "tarefa_encerrada": False, "revisao_indisponivel": True, "texto": "Não consegui validar minha resposta agora. O resultado deste pedido ainda não está confirmado; preservei a tarefa pendente."}
 
 
-def revisar_resposta(pedido: str, texto: str, mensagens: list, rota_nome: str) -> dict:
-    result = _revisar_resposta_tentativa(pedido, texto, mensagens, rota_nome)
-    if result.get("revisao_indisponivel"):
-        result = _revisar_resposta_tentativa(pedido, texto, mensagens, rota_nome, limite=1600)
+def revisar_resposta(pedido: str, texto: str, mensagens: list, rota_nome: str,
+                     cancelamento=None) -> dict:
+    result = _revisar_resposta_tentativa(
+        pedido, texto, mensagens, rota_nome, cancelamento=cancelamento)
+    if result.get("revisao_indisponivel") and not (
+            cancelamento is not None and cancelamento.is_set()):
+        result = _revisar_resposta_tentativa(
+            pedido, texto, mensagens, rota_nome, limite=1600,
+            cancelamento=cancelamento)
     return result
 
 
@@ -336,7 +382,16 @@ _PENDENCIA = re.compile(
     re.IGNORECASE)
 
 
-def precisa_revisar(texto: str, execucoes=(), pendente: bool = False) -> bool:
+def rascunho_operacional_pendente(texto: str) -> bool:
+    """Identifica narração de ação futura em rascunhos de tarefas de código."""
+    return bool(re.search(
+        r"\b(?:falta(?:m)?|resta(?:m)?|ainda preciso|preciso (?:agora )?\w+|"
+        r"pr[oó]xim[oa]s? (?:passos?|etapas?)|vou (?:agora )?\w+)\b",
+        texto or "", re.IGNORECASE))
+
+
+def precisa_revisar(texto: str, execucoes=(), pendente: bool = False,
+                    pendencias_deterministicas=()) -> bool:
     """
     Vale pagar a revisão por LLM antes de entregar esta resposta?
 
@@ -346,7 +401,7 @@ def precisa_revisar(texto: str, execucoes=(), pendente: bool = False) -> bool:
     ferramenta que falhou neste turno, ou tarefa retomada de um turno anterior.
     Resposta comum depois de ações que deram certo é entregue direto.
     """
-    if pendente or not (texto or "").strip():
+    if pendencias_deterministicas or pendente or not (texto or "").strip():
         return True
     for e in execucoes or ():
         if getattr(e, "repetida", False) or getattr(e, "escalonou", False):
@@ -356,17 +411,36 @@ def precisa_revisar(texto: str, execucoes=(), pendente: bool = False) -> bool:
     return "?" in texto or bool(_PENDENCIA.search(texto))
 
 
-def revisar_se_preciso(pedido, texto, mensagens, rota_nome, execucoes=(), pendente=False):
-    """revisar_apos_ferramentas só quando precisa_revisar; senão o rascunho vale."""
+def revisar_se_preciso(pedido, texto, mensagens, rota_nome, execucoes=(), pendente=False,
+                       pendencias_deterministicas=(), cancelamento=None):
+    """Revisa pendências objetivas e mantém o caminho rápido quando não há trabalho aberto."""
+    faltas = [str(p).strip() for p in (pendencias_deterministicas or []) if str(p).strip()]
+    if faltas:
+        mensagens = list(mensagens) + [{"role": "system", "content": (
+            "PENDÊNCIAS DETERMINÍSTICAS DO EXECUTOR: " + " | ".join(faltas)
+            + ". Elas só deixam de existir por evidência de ferramenta; texto otimista "
+            "não as conclui. Um desfecho concluído/conversa é inválido enquanto restarem."
+        )}]
+        return revisar_apos_ferramentas(
+            pedido, texto, mensagens, rota_nome, faltas, cancelamento)
     if not precisa_revisar(texto, execucoes, pendente):
-        return {"continuar": False, "texto": texto}
-    return revisar_apos_ferramentas(pedido, texto, mensagens, rota_nome)
+        return {
+            "continuar": False, "texto": texto,
+            "desfecho": "concluido" if execucoes else "conversa",
+            "pendencias": [], "tarefa_encerrada": bool(execucoes),
+        }
+    return revisar_apos_ferramentas(
+        pedido, texto, mensagens, rota_nome, (), cancelamento)
 
 
-def revisar_apos_ferramentas(pedido, texto, mensagens, rota_nome):
-    """Preferência do usuário: conversa comum não paga outra chamada de IA."""
+def revisar_apos_ferramentas(pedido, texto, mensagens, rota_nome,
+                             pendencias_deterministicas=(), cancelamento=None):
+    """Conversa comum não paga outra chamada; promessa pendente sempre revisa."""
     from tarefa_pendente import MARKER
-    if not any(m.get("role") == "tool" or (m.get("role") == "system" and
-               str(m.get("content", "")).startswith(MARKER)) for m in mensagens):
-        return {"continuar": False, "texto": texto}
-    return revisar_resposta(pedido, texto, mensagens, rota_nome)
+    tem_acao = any(m.get("role") == "tool" or (m.get("role") == "system" and
+               str(m.get("content", "")).startswith(MARKER)) for m in mensagens)
+    if (not pendencias_deterministicas and not tem_acao
+            and not _PENDENCIA.search(texto or "")):
+        return {"continuar": False, "texto": texto, "desfecho": "conversa",
+                "pendencias": [], "tarefa_encerrada": False}
+    return revisar_resposta(pedido, texto, mensagens, rota_nome, cancelamento)

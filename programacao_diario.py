@@ -14,6 +14,8 @@ import re
 import threading
 import time
 
+import programacao_metadados as metadados
+
 _LOCK = threading.RLock()
 LIMITE_TEXTO = 2000
 LIMITE_RASCUNHO = 20000
@@ -21,7 +23,7 @@ MAX_RASCUNHOS = 200
 # Operações que valem registro. Leituras/buscas ficam de fora para o diário
 # continuar legível.
 REGISTRAVEIS = {'iniciar', 'editar', 'criar', 'executar', 'aplicar', 'desfazer',
-                'atualizar', 'resolver', 'publicar', 'comentar', 'cancelar'}
+                'atualizar', 'resolver', 'publicar', 'comentar', 'cancelar', 'testar_mudanca'}
 
 
 def _store():
@@ -49,15 +51,7 @@ def _anexar(caminho, entrada):
 
 
 def _ler_jsonl(caminho):
-    if not caminho.is_file():
-        return []
-    itens = []
-    for linha in caminho.read_text(encoding='utf-8').splitlines():
-        try:
-            itens.append(json.loads(linha))
-        except ValueError:
-            continue
-    return itens
+    return metadados.ler_jsonl(caminho)
 
 
 def _quando(ts):
@@ -79,6 +73,9 @@ def _resumo(op, args, resultado):
         return f"{'Editado' if op == 'editar' else 'Criado'} {args.get('arquivo')}" + ('' if ok else f" (falhou: {_corta(resultado.get('mensagem'), 200)})")
     if op == 'executar':
         return f"[{args.get('finalidade')}] {_corta(args.get('comando'), 300)} -> trabalho {resultado.get('trabalho')} {resultado.get('estado', '')}".strip()
+    if op == 'testar_mudanca' and resultado.get('teste_focado'):
+        t = resultado['teste_focado']
+        return f"[teste focado] {_corta(', '.join(t['arquivos']), 300)} -> trabalho {t['trabalho']} {t['estado']}"
     if op == 'aplicar':
         return ('Aplicado: ' + ', '.join(resultado.get('arquivos') or [])) if ok else f"Aplicação recusada: {_corta(resultado.get('mensagem'), 300)}"
     if op == 'comentar':
@@ -117,7 +114,7 @@ def anotar(sid, texto, tipo='nota'):
 
 def diario(sid, ultimas=60):
     pasta = _pasta_sessao(sid)
-    sessao = json.loads((pasta / 'session.json').read_text())
+    sessao = metadados.resumo_sessao(pasta / 'session.json')
     entradas = _ler_jsonl(pasta / 'diario.jsonl')
     pendentes = []
     for e in entradas:
@@ -126,10 +123,12 @@ def diario(sid, ultimas=60):
         elif e.get('operacao') == 'resolvido':
             pendentes = [p for p in pendentes if p.lower() not in e['resumo'].lower()
                          and e['resumo'].lower() not in p.lower()]
-    testes = [e['resumo'] for e in entradas if e.get('operacao') == 'executar']
+    testes = [e['resumo'] for e in entradas if e.get('operacao') in {'executar', 'testar_mudanca'}]
     ultimas = max(1, min(int(ultimas or 60), 300))
     return {'ok': True, 'sessao': sid, 'objetivo': sessao.get('objetivo'),
             'estado': sessao.get('estado'),
+            'metadados_excedem_limite': bool(sessao.get('metadados_excedem_limite')),
+            'aviso_metadados': sessao.get('aviso_metadados', ''),
             'aplicada': bool(sessao.get('aplicacao')),
             'pendencias': pendentes,
             'ultimos_testes': testes[-5:],
@@ -140,9 +139,9 @@ def diario(sid, ultimas=60):
 # ── histórico global de aplicações ─────────────────────────────────────────
 
 def _registrar_aplicacao(pasta, sid, resultado, agora):
-    sessao = json.loads((pasta / 'session.json').read_text())
+    sessao = metadados.resumo_sessao(pasta / 'session.json')
     testes = [e['resumo'] for e in _ler_jsonl(pasta / 'diario.jsonl')
-              if e.get('operacao') == 'executar' and e.get('ok')]
+              if e.get('operacao') in {'executar', 'testar_mudanca'} and e.get('ok')]
     _anexar(_store() / 'historico.jsonl', {
         'instante': agora, 'sessao': sid, 'projeto': sessao.get('projeto'),
         'objetivo': _corta(sessao.get('objetivo'), 600),
@@ -173,9 +172,9 @@ def _ler_rascunhos():
     if not caminho.is_file():
         return {}
     try:
-        dados = json.loads(caminho.read_text(encoding='utf-8'))
+        dados = metadados.ler_json(caminho, limite=4 * 1024 * 1024)
         return dados if isinstance(dados, dict) else {}
-    except ValueError:
+    except (ValueError, OSError):
         return {}
 
 

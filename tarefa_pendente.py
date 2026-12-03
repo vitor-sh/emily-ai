@@ -94,7 +94,8 @@ def restore(key, history):
             if count > len(history) or _hash(history[:count]) != data['anchor']:
                 return None  # edição/regeneração não retoma o ramo abandonado
             lista = data.pop('acoes', None) or []
-            return {'role': 'system', 'content': MARKER + json.dumps(data, ensure_ascii=False) + _orientacao(data.get('meta') or {}) +
+            return {'role': 'system', 'meta': data.get('meta') or {},
+                    'content': MARKER + json.dumps(data, ensure_ascii=False) + _orientacao(data.get('meta') or {}) +
                     _resumo_acoes(lista) +
                     '\nSão observações de uma execução incompleta. Confira o pedido humano no histórico. '
                     'Use contexto_recuperar com archive para consultar o registro completo. '
@@ -102,6 +103,20 @@ def restore(key, history):
                     'Não retome se o usuário cancelou, mudou o objetivo ou pediu apenas explicação.'}
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+
+def meta_do_registro(registro):
+    """Extrai o objeto JSON sem transformar a orientação textual em instrução."""
+    if not isinstance(registro, dict):
+        return {}
+    try:
+        if isinstance(registro.get('meta'), dict):
+            return registro['meta']
+        dados = json.loads(str(registro.get('content') or '').split(MARKER, 1)[1].split(
+            '\nSessão de programação em uso:', 1)[0].split('\nAções já executadas', 1)[0])
+        return dados.get('meta') if isinstance(dados.get('meta'), dict) else {}
+    except (ValueError, TypeError, KeyError):
+        return {}
 
 
 def _orientacao(meta):

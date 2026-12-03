@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 RAIZ = Path(__file__).resolve().parent
 PASTAS_DADOS = ("web", "static", "img", "assets", "extensao_emily",
@@ -78,6 +79,7 @@ def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[st
             "--python-option=X utf8_mode=1",
             "--hidden-import=webview.platforms.edgechromium",
             "--hidden-import=mss.windows",
+            "--collect-data=certifi",
             "--hidden-import=pynput._util.win32",
             "--hidden-import=pynput.keyboard._win32",
             "--hidden-import=pynput.mouse._win32"]
@@ -108,6 +110,28 @@ def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[st
     if browsers.is_dir():
         args.append(f"--add-data={browsers}{os.pathsep}playwright-browsers")
     return args
+
+
+def validar_perfil_publico(exe: Path, ambiente: dict[str, str]) -> None:
+    with TemporaryDirectory(prefix="emily-public-preflight-") as pasta:
+        config = Path(pasta) / "provedor.env"
+        config.write_text(
+            "# >>> provedor: publico\n"
+            "EMILY_PROVEDOR_PUBLICO_NOME=Compatível com OpenAI\n"
+            "EMILY_PROVEDOR_PUBLICO_BASE=http://127.0.0.1:20128/v1\n"
+            "EMILY_PROVEDOR_PUBLICO_CHAVE=EMILY_PUBLIC_LLM_KEY\n"
+            "EMILY_PROVEDOR_PUBLICO_MODELO=modelo-de-teste\n"
+            "EMILY_PROVEDOR_PUBLICO_TIPO=openai\n"
+            "# <<< provedor: publico\n",
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in ambiente.items() if not k.startswith("EMILY_")}
+        env.update(EMILY_PUBLIC_MODE="1", EMILY_CONFIG_FILE=str(config),
+                   EMILY_PUBLIC_HOME=pasta, EMILY_DATA_DIR=str(Path(pasta) / "dados"),
+                   EMILY_PUBLIC_LLM_KEY="teste-local", EMILY_PROVEDOR_LLM="publico",
+                   PYTHON_DOTENV_DISABLED="1")
+        subprocess.run([str(exe), "--public-preflight"], cwd=pasta, env=env,
+                       timeout=60, check=True)
 
 
 def main() -> int:
@@ -151,7 +175,7 @@ def main() -> int:
         raise RuntimeError("PyInstaller não gerou Emily.exe")
     for obrigatorio in ("emilyimage.png", "web/index.html", "web/acesso.html",
                         "web/acesso.js", "web/acesso.css", "installer/emily.ico",
-                        "acesso-privado.json"):
+                        "acesso-privado.json", "certifi/cacert.pem"):
         if not (exe.parent / "_internal" / obrigatorio).is_file():
             raise RuntimeError(f"arquivo da interface/acesso não entrou no pacote: {obrigatorio}")
     if (exe.parent / "_internal" / ".env").exists():
@@ -164,6 +188,7 @@ def main() -> int:
         raise RuntimeError("as credenciais abertas apareceram no pacote")
     subprocess.run([str(exe)], cwd=RAIZ, env={**ambiente, "EMILY_PREFLIGHT": "1"},
                    timeout=180, check=True)
+    validar_perfil_publico(exe, ambiente)
     subprocess.run([str(exe), "--gateway-preflight"], cwd=RAIZ,
                    env={**ambiente, "EMILY_BROWSER_PERMANENTE": "0",
                         "EMILY_HK_PERMANENTE": "0"}, timeout=60, check=True)

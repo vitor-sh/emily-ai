@@ -22,24 +22,29 @@ def agent(monkeypatch, tmp_path):
     m.historico.clear()
     requests=[]
     real_review = p.revisar_apos_ferramentas
-    def run(sequence, reviews, pedido='Corrija, teste e aplique a mudança.', structured=False):
+    def run(sequence, reviews, pedido='Corrija, teste e aplique a mudança.', structured=False, canal='web'):
         seq=iter(sequence); rev=iter(reviews)
         class Flow:
             def __init__(self, step):
                 self.step=step;self.preambulo='';self.chamadas=[]
                 if isinstance(step,int):
                     self.chamadas=[llm.ChamadaFerramenta(id=str(len(requests)),nome=tool.nome,argumentos=json.dumps({'indice':step}))]
-            def quer_ferramenta(self): return isinstance(self.step,int)
+                elif isinstance(step,tuple):
+                    nome,args=step
+                    self.chamadas=[llm.ChamadaFerramenta(id=str(len(requests)),nome=nome,argumentos=json.dumps(args))]
+            def quer_ferramenta(self): return self.step is None or isinstance(self.step,(int,tuple))
             def texto(self): return iter([self.step if isinstance(self.step,str) else ''])
         def request(messages, **kw):
+            request.kwargs.append(kw.copy())
             requests.append(messages.copy());return Flow(next(seq))
+        request.kwargs = []
         monkeypatch.setattr(llm,'chamar_com_ferramentas',request)
         if structured:
             monkeypatch.setattr(p,'revisar_apos_ferramentas',real_review)
             monkeypatch.setattr(llm,'chamar',lambda *a,**kw:json.dumps(next(rev)))
         else:
             monkeypatch.setattr(p,'revisar_apos_ferramentas',lambda pedido,texto,*a:dict(next(rev),texto=texto))
-        return m.conversar_com_ferramentas(pedido,canal='web')
+        return m.conversar_com_ferramentas(pedido,canal=canal)
     yield run,m,t,requests
     m.historico[:]=old
 
@@ -57,21 +62,59 @@ def test_muitas_correcoes_com_progresso_nao_encerram_tarefa(agent):
     assert t.restore(':conversa-teste',m.historico) is None
 
 
-def test_repetir_resposta_sem_avanco_interrompe_com_estado_pendente(agent):
+def test_rascunhos_repetidos_nao_substituem_a_acao_nem_exigem_novo_turno(agent):
     run,m,t,requests=agent
-    result=run([0]+['Vou continuar.']*4,[{'continuar':True}]*4)
-    # A pendência fica guardada, mas nenhum aviso do sistema é colado no fim
-    # da fala: no chat ele parecia erro e cobria o final da resposta.
-    assert 'interrompida' not in result and 'continua pendente' not in result
-    assert result.strip().endswith('Vou continuar.')
-    assert t.restore(':conversa-teste',m.historico) is not None
-    assert len(requests)==5
-    # Um turno novo recebe a evidência de ferramentas mesmo antes de usar outra.
-    assert run([1,'Agora testei e apliquei.'],[{'continuar':False,'tarefa_encerrada':True}],
-               'Ué, por que parou antes de terminar?')=='Agora testei e apliquei.'
-    assert any(msg.get('content','').startswith(t.MARKER) for msg in requests[-2]
-               if isinstance(msg.get('content'),str))
+    result=run(
+        [0]+['Vou continuar.']*4+[1,'Agora testei e apliquei.'],
+        [{'continuar':True}]*4+[{'continuar':False,'tarefa_encerrada':True}],
+    )
+    assert result=='Agora testei e apliquei.'
+    assert 'Vou continuar.' not in result
+    assert len(requests)==7
     assert t.restore(':conversa-teste',m.historico) is None
+
+
+def test_pendencia_deterministica_impede_sucesso_prematuro_e_perda_do_checkpoint(agent, monkeypatch):
+    run,m,t,requests=agent
+    import ferramentas as f
+    import trabalho_codigo as tc
+    liberado={'valor':False}
+    tool=f.CATALOGO['teste_etapa_continuacao']
+    executar=tool.executar
+    def executar_e_liberar(indice=0):
+        if indice==1:
+            liberado['valor']=True
+        return executar(indice=indice)
+    monkeypatch.setattr(tool,'executar',executar_e_liberar)
+    monkeypatch.setattr(tc,'pendencias',lambda _ident: [] if liberado['valor'] else ['verificação ainda pendente'])
+    result=run(
+        [0]+['Tudo concluído.']*4+[1,'Tudo concluído.'],
+        [{'continuar':True}]*4+[{'continuar':False,'tarefa_encerrada':True}],
+    )
+    assert result=='Tudo concluído.'
+    assert 'Ainda não verificado' not in result
+    assert len(requests)==7
+    assert t.restore(':conversa-teste',m.historico) is None
+
+
+def test_tool_call_incompleta_tenta_nova_decisao_sem_executar_fragmento(agent):
+    run,m,t,requests=agent
+    result=run([None,0,'Concluído e verificado.'],[
+        {'continuar':False,'tarefa_encerrada':True},
+    ])
+    assert result=='Concluído e verificado.'
+    assert len(requests)==3
+    assert t.restore(':conversa-teste',m.historico) is None
+
+
+def test_emily_code_preserva_checkpoint_na_conversa_propria(agent, monkeypatch):
+    run,m,t,requests=agent
+    import emily_code
+    monkeypatch.setattr(emily_code,'code_conversa_atual',lambda:'code-1')
+    result=run([0,None,None,None],[],canal='emily_code')
+    assert 'três decisões incompletas' in result
+    assert t.restore(':code:code-1',m.historico) is not None
+    t.clear(':code:code-1')
 
 
 def test_registro_nao_vaza_conversas_nem_ramos(monkeypatch,tmp_path):
@@ -104,7 +147,9 @@ def test_revisao_retomada_usa_objetivo_antigo_e_evidencia(monkeypatch):
 
 def test_explica_sem_executar_e_preserva_pendencia_ate_cancelamento(agent):
     run,m,t,requests=agent
-    run([0]+['Falta aplicar.']*4,[{'continuar':True}]*4)
+    m.historico[:]=[{'role':'user','content':'Corrija, teste e aplique a mudança.'}]
+    t.save(':conversa-teste',m.historico,
+           m.historico+[{'role':'tool','content':'teste passou; falta aplicar'}])
     result=run(['Vou explicar o motivo.'],[{'continuar':False,'tarefa_encerrada':False}],
                'Só explique, não continue agora.')
     assert result=='Vou explicar o motivo.'
@@ -140,7 +185,7 @@ def test_consultas_iguais_ao_teste_ativo_nao_impedem_aplicacao(agent, monkeypatc
     tool=f.CATALOGO['teste_etapa_continuacao']
     monkeypatch.setattr(tool,'nome','programacao_status')
     monkeypatch.setitem(f.CATALOGO,'programacao_status',tool)
-    monkeypatch.setattr(tool,'executar',lambda indice=0: json.dumps(dict(ok=True,trabalho='job',estado='executando' if indice==0 else 'concluido')))
+    monkeypatch.setattr(tool,'executar',lambda indice=0,**_kw: json.dumps(dict(ok=True,trabalho='job',estado='executando' if indice==0 else 'concluido')))
     assert run([0]*40+[1, 'Teste terminou e mudança aplicada.'],[{'continuar':False,'tarefa_encerrada':True}]) == 'Teste terminou e mudança aplicada.'
     assert len(requests)==42
 
@@ -183,3 +228,94 @@ def test_stopping_condition_is_required(value,continues):
 def test_bare_false_is_not_valid_completion():
     import politica_agente as p
     with pytest.raises(ValueError):p.normalizar_revisao({'continuar':False,'texto':'Parei.'})
+
+
+def test_kimi_continuacao_usa_baixo_so_ate_primeira_acao(agent, monkeypatch):
+    run, m, _t, _requests = agent
+    import llm
+    rota = llm.Rota(
+        provedor='moonshot', modelo='moonshotai/kimi-k3.1-pro',
+        max_tokens=4096, raciocinio='maximo', temperatura=0.85, rpm=36,
+    )
+    monkeypatch.setattr(m.llm, 'rota', lambda _nome: rota)
+
+    resposta = run(
+        ['Vou concluir a validação.', 0, 'Validação concluída.'],
+        [{'continuar': True}, {'continuar': False, 'tarefa_encerrada': True}],
+    )
+
+    chamadas = m.llm.chamar_com_ferramentas.kwargs
+    assert resposta == 'Validação concluída.'
+    assert 'raciocinio' not in chamadas[0]
+    assert chamadas[1]['raciocinio'] == 'baixo'
+    assert 'raciocinio' not in chamadas[2]
+    assert rota.raciocinio == 'maximo'
+
+
+def test_chamada_duplicada_exige_alternativa_e_depois_restaura(agent, monkeypatch):
+    run, m, _t, _requests = agent
+    import ferramentas as f
+    original = f.CATALOGO['teste_etapa_continuacao']
+    executar_original = original.executar
+    chamadas_a=[]
+    chamadas_b=[]
+    def executar_a(indice=0):
+        chamadas_a.append(indice)
+        return executar_original(indice=indice)
+    monkeypatch.setattr(original, 'executar', executar_a)
+    alternativa = f.Ferramenta(
+        nome='teste_etapa_alternativa', descricao='Alternativa local de teste',
+        propriedades={'indice': {'type': 'integer'}}, obrigatorios=[], somente_leitura=True,
+        executar=lambda indice=0: chamadas_b.append(indice) or 'alternativa verificada')
+    monkeypatch.setitem(f.CATALOGO, alternativa.nome, alternativa)
+    esquemas = [
+        {'type':'function','function':{'name':original.nome,'parameters':{
+            'type':'object','properties':{'indice':{'type':'integer'}}}}},
+        {'type':'function','function':{'name':alternativa.nome,'parameters':{
+            'type':'object','properties':{'indice':{'type':'integer'}}}}},
+    ]
+    monkeypatch.setattr(f, 'esquemas_com_dominios', lambda *a, **k: esquemas)
+
+    resposta = run([
+        0,                                      # A executa pela primeira vez
+        0,                                      # repetição idêntica é rejeitada
+        (original.nome, {'indice': 1}),          # invocação direta não contorna
+        (alternativa.nome, {'indice': 2}),       # alternativa libera o bloqueio
+        (original.nome, {'indice': 1}),          # novos argumentos voltam a funcionar
+        'Validação concluída com a alternativa.',
+    ], [{'continuar': False, 'tarefa_encerrada': True}])
+
+    assert resposta == 'Validação concluída com a alternativa.'
+    assert 'Ainda não verificado' not in resposta
+    assert chamadas_a == [0, 1]
+    assert chamadas_b == [2]
+    catalogos = m.llm.chamar_com_ferramentas.kwargs
+    nomes = lambda i: {tool['function']['name'] for tool in catalogos[i]['ferramentas']}
+    assert original.nome not in nomes(2) and alternativa.nome in nomes(2)
+    assert original.nome in nomes(3) and alternativa.nome in nomes(3)
+    assert original.nome in nomes(4) and alternativa.nome in nomes(4)
+    assert original.nome in nomes(5) and alternativa.nome in nomes(5)
+    assert any(msg.get('role') == 'system' and 'ANTI-LOOP' in msg.get('content', '')
+               for msg in _requests[2])
+
+
+def test_revisao_falha_em_rascunho_parcial_e_tarefa_avanca(agent):
+    run, _, _, requests = agent
+    resposta = run(
+        [0, "Verifiquei um arquivo e preciso executar os testes.", 1, "Testado e aplicado."],
+        [
+            {"continuar": False, "revisao_indisponivel": True},
+            {"continuar": False, "tarefa_encerrada": True},
+        ],
+    )
+    assert resposta == "Testado e aplicado."
+    assert len(requests) == 4
+
+
+def test_teto_cobre_ciclo_com_resultados_sempre_diferentes(agent, monkeypatch):
+    run, modelo, tarefa, requests = agent
+    monkeypatch.setattr(modelo, "LIMITE_VOLTAS_CODIGO", 5)
+    resposta = run(range(100), [])
+    assert "limite de segurança" in resposta
+    assert len(requests) == 5
+    assert tarefa.restore(":conversa-teste", modelo.historico) is not None

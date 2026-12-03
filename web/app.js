@@ -2514,6 +2514,42 @@ function emilyFecha() {
    fala PERDE as quebras de linha e as cercas de código (```), então bloco de
    código chegava numa linha só e sem realce. O cru preserva tudo — aqui a
    bolha é reescrita com ele, com markdown e código colorido de verdade. */
+function _botaoTestarMudanca(sessao) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.className = 'btn pequeno';
+  button.textContent = 'Testar esta mudança';
+  button.onclick = async event => {
+    event.stopPropagation();
+    if (button.disabled) return;
+    button.disabled = true; button.textContent = 'Testando…';
+    try {
+      let r = await api('programacao_teste_botao', sessao, { __teto: 30000 });
+      while (button.isConnected && r?.trabalho && ['iniciando', 'executando'].includes(r.estado)) {
+        r = await api('programacao_teste_botao', sessao, r.trabalho, { __teto: 15000 });
+      }
+      const t = r?.teste_focado;
+      const cobertura = t?.sem_cobertura?.length ? ` Sem teste associado para ${t.sem_cobertura.length} alteração(ões).` : '';
+      const mensagem = !t ? (r?.mensagem || 'Não consegui iniciar os testes.')
+        : !t.revisao_atual ? 'O resultado é de uma revisão anterior.'
+        : r.estado === 'concluido' ? `Passou: ${t.arquivos.length} arquivo(s) de teste selecionado(s).${cobertura}`
+        : (t.primeira_falha || `Teste ${r.estado}.`);
+      if (button.isConnected) {
+        button.parentElement.querySelector('.teste-focado-resultado')?.remove();
+        const status = document.createElement('small');
+        status.className = 'teste-focado-resultado';
+        status.setAttribute('role', 'status');
+        status.textContent = mensagem;
+        button.after(status);
+      }
+    } catch (_) {
+      toast('Perdi a conexão com o teste; confira a sessão antes de repetir.', 'erro');
+    } finally {
+      button.disabled = false; button.textContent = 'Testar esta mudança';
+    }
+  };
+  return button;
+}
+
 function emilyRespostaFinal(texto, fontes = []) {
   digitando(false);
   _recolherAtividade();
@@ -2532,6 +2568,11 @@ function emilyRespostaFinal(texto, fontes = []) {
     const actions = document.createElement('div'); actions.className = 'task-result-actions';
     ESTADO.acoesFimTarefa.forEach(button => actions.appendChild(button));
     bolha.appendChild(actions); ESTADO.acoesFimTarefa = [];
+  }
+  if (bolha && /^[a-f0-9]{32}$/.test(ESTADO.sessaoTesteFocado || '') && !ESTADO.remoto) {
+    const barra = document.createElement('div'); barra.className = 'task-result-actions';
+    barra.appendChild(_botaoTestarMudanca(ESTADO.sessaoTesteFocado));
+    bolha.appendChild(barra);
   }
   digitando(false);
   ESTADO.respostaFinalTexto = t;
@@ -2643,6 +2684,9 @@ const _NOME_BONITO = {
   'programacao_editar': { rotulo: "Editando código", ico: ICO.lapis },
   'programacao_criar': { rotulo: "Criando arquivo", ico: ICO.lapis },
   'programacao_executar': { rotulo: "Executando no ambiente de testes", ico: ICO.terminal },
+  'programacao_testar_mudanca': { rotulo: 'Rodando testes focados', ico: ICO.terminal },
+  'programacao_replay': { rotulo: 'Reproduzindo na prévia', ico: ICO.codigo },
+  'programacao_simular': { rotulo: 'Simulando sem efeitos reais', ico: ICO.codigo },
   'programacao_status': { rotulo: "Conferindo execução", ico: ICO.teste },
   'programacao_cancelar': { rotulo: "Encerrando processo de teste", ico: ICO.x },
   'programacao_diff': { rotulo: "Revisando alterações", ico: ICO.codigo },
@@ -2975,10 +3019,10 @@ const _CATEGORIAS_PROGRESSO = {
            'programacao_criar', 'programacao_atualizar', 'programacao_resolver',
            'code_editar_arquivo', 'code_criar_arquivo', 'github_escrever_arquivo'],
   terminal: ['executar_terminal', 'processo_ler', 'cancelar_terminal', 'descobrir_comando',
-             'programacao_executar', 'programacao_cancelar', 'programacao_ambiente',
+             'programacao_executar', 'programacao_cancelar', 'programacao_ambiente', 'programacao_testar_mudanca',
              'programacao_android', 'code_executar_terminal'],
   pesquisa: ['pesquisar_internet', 'buscar_na_web'],
-  tela: ['ver_tela', 'programacao_ver_imagem', 'programacao_previa', 'capturar_tela',
+  tela: ['ver_tela', 'programacao_ver_imagem', 'programacao_previa', 'programacao_replay', 'capturar_tela',
          'traduzir_tela', 'ler_instrucoes_da_tela'],
   aplicacao: ['programacao_aplicar', 'programacao_publicar'],
 };
@@ -3219,7 +3263,7 @@ function progresso(fase, dados = {}) {
     return;
   }
 
-  if (fase === 'inicio') { definirOcupada(true); ESTADO.acoesFimTarefa = []; ESTADO.respostaFinalTexto = ''; emilyFecha(); ESTADO.emilyBolhaDoTurno = null; restaurarAberturaAutomaticaNavegador(); }
+  if (fase === 'inicio') { definirOcupada(true); ESTADO.acoesFimTarefa = []; ESTADO.sessaoTesteFocado = ''; ESTADO.respostaFinalTexto = ''; emilyFecha(); ESTADO.emilyBolhaDoTurno = null; restaurarAberturaAutomaticaNavegador(); }
   if (fase === 'fim') {
     digitando(false);
     if (ESTADO.progresso) _finalizarProgresso(ESTADO.progresso);
@@ -3233,6 +3277,11 @@ function progresso(fase, dados = {}) {
   if (fase === 'resultado' && !(ESTADO.progresso?.isConnected)) {
     const anterior = _passoPendente(null, dados.nome || '');
     if (anterior) { _concluirPassoEmTrechoAnterior(anterior, anterior.closest('.progresso'), dados); return; }
+  }
+  if (fase === 'resultado' && dados.ok) {
+    const sid = dados.teste_focado_sessao;
+    if (/^[a-f0-9]{32}$/.test(sid || '')) ESTADO.sessaoTesteFocado = sid;
+    if (dados.teste_focado_ocultar === ESTADO.sessaoTesteFocado || dados.nome === 'programacao_aplicar') ESTADO.sessaoTesteFocado = '';
   }
   if (!ESTADO.progresso || !ESTADO.progresso.isConnected) {
     if (!_criarProgresso()) return;

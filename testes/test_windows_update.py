@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 import windows_update
 
@@ -51,6 +52,7 @@ def test_instalador_so_inicia_apos_integridade(monkeypatch, tmp_path):
     assert windows_update.verificar_e_instalar(Sessao(metadados, pacote)) is True
     assert (tmp_path / "updates" / "Emily-Setup-1.1.0.exe").read_bytes() == pacote
     assert comandos[0][0].endswith("Emily-Setup-1.1.0.exe")
+    assert f"/DIR={Path(windows_update.sys.executable).resolve().parent}" in comandos[0]
 
     metadados["sha256"] = "0" * 64
     comandos.clear()
