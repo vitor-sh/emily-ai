@@ -186,16 +186,18 @@ IGNORAR_ARGS = ["--enable-automation"]
 
 def _user_agent_limpo(executavel: str) -> str | None:
     """UA do Chrome real da mesma versão, sem a palavra Headless."""
-    import subprocess
-    try:
-        saida = subprocess.run([executavel, "--version"], capture_output=True,
-                               text=True, timeout=5).stdout
-    except Exception:
-        saida = ""
-    versao = re.search(r"(\d+)\.\d+\.\d+\.\d+", saida or "")
+    versao = None
+    if os.name != "nt":
+        import subprocess
+        try:
+            saida = subprocess.run([executavel, "--version"], capture_output=True,
+                                   text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            saida = ""
+        versao = re.search(r"(\d+)\.\d+\.\d+\.\d+", saida or "")
     if not versao:
-        # No Windows o chrome.exe --version não imprime nada (é app de janela);
-        # a versão fica ao lado do executável: "<versão>.manifest" ou a pasta dela.
+        # No Windows, chrome.exe --version pode abrir uma janela em vez de
+        # imprimir a versão. Leia o manifesto ou diretório ao lado do exe.
         try:
             for item in os.listdir(os.path.dirname(executavel)):
                 versao = re.fullmatch(r"(\d+)\.\d+\.\d+\.\d+(?:\.manifest)?", item)

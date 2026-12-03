@@ -59,6 +59,23 @@ def test_user_agent_limpo_tira_headless():
     assert ".0.0.0 Safari" in ua
 
 
+def test_windows_le_versao_sem_abrir_chrome(monkeypatch, tmp_path):
+    import os
+    import subprocess
+    from types import SimpleNamespace
+
+    import navegador_interno
+
+    monkeypatch.setattr(navegador_interno, "os", SimpleNamespace(name="nt", listdir=os.listdir,
+                                                               path=os.path))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("chrome.exe foi executado"))
+    executavel = str(tmp_path / "chrome.exe")
+    assert navegador_interno._user_agent_limpo(executavel) is None
+    (tmp_path / "149.0.7827.70.manifest").touch()
+    ua = navegador_interno._user_agent_limpo(executavel)
+    assert "Windows NT 10.0" in ua and "Chrome/149.0.0.0" in ua
+
+
 def test_reserva_quando_chromium_completo_falha(monkeypatch):
     import navegador_interno
 
