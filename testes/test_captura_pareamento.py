@@ -37,6 +37,7 @@ def test_captura_janela_coberta_sem_mudar_foco():
     alvo.configure(background="#ba262b")
     tk.Label(alvo, text="Janela da captura").pack()
     frente = tk.Toplevel(alvo, background="#1938d1")
+    frente.title("Emily janela de cobertura")
     frente.geometry("360x260+100+100")
     frente.attributes("-topmost", True)
     frente.lift()
