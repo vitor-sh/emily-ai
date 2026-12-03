@@ -3,6 +3,7 @@
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,8 +63,6 @@ def test_user_agent_limpo_tira_headless():
 def test_windows_le_versao_sem_abrir_chrome(monkeypatch, tmp_path):
     import os
     import subprocess
-    from types import SimpleNamespace
-
     import navegador_interno
 
     monkeypatch.setattr(navegador_interno, "os", SimpleNamespace(name="nt", listdir=os.listdir,
@@ -111,7 +110,8 @@ def test_acha_chromium_completo_no_cache_quando_pacote_so_tem_shell(tmp_path, mo
     import navegador_interno
 
     monkeypatch.setattr(navegador_interno.Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(navegador_interno.os, "name", "posix")
+    monkeypatch.setattr(navegador_interno, "os", SimpleNamespace(
+        name="posix", path=navegador_interno.os.path))
     chrome = tmp_path / ".cache/ms-playwright/chromium-1223/chrome-linux64/chrome"
     chrome.parent.mkdir(parents=True)
     chrome.write_text("")

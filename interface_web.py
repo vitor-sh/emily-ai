@@ -5640,6 +5640,7 @@ class JanelaEmily:
                     itens.append(pystray.MenuItem("Entrar no espaço privado", self._tray_trocar_perfil))
                 elif os.getenv("EMILY_ACESSO_PRIVADO") == "1":
                     itens.append(pystray.MenuItem("Continuar sem senha", self._tray_trocar_perfil))
+            itens.append(pystray.MenuItem("Reiniciar", self._tray_reiniciar))
             itens.append(pystray.MenuItem("Sair de verdade", self._tray_sair))
             menu = pystray.Menu(*itens)
             self._tray = pystray.Icon("Emily", icone, "Emily", menu)
@@ -5674,8 +5675,19 @@ class JanelaEmily:
         self._tray_mostrar()
         self._push("editor_pedir_saida", {"encerrar": encerrar})
 
+    def _tray_reiniciar(self, icon=None, item=None) -> None:
+        if self._sair_de_verdade:
+            return
+        resultado = self._editor_api.reiniciar_emily()
+        if not resultado.get("ok"):
+            self._tray_mostrar()
+            self._push("toast", {"texto": resultado.get("error", "Não consegui reiniciar."),
+                                 "tipo": "erro"})
+
     def _tray_sair(self, icon=None, item=None) -> None:
         """Saída REAL, pedida pelo menu da bandeja."""
+        if self._sair_de_verdade:
+            return
         if self._pedir_saida_editor_android("exit"):return
         if getattr(self, "_editor_dirty", False) and not getattr(self, "_editor_close_authorized", False):
             self._pedir_saida_editor(True)
@@ -5698,13 +5710,8 @@ class JanelaEmily:
                 self._tray.stop()
         except Exception:
             pass
-        try:
-            if self._janela is not None:
-                self._janela.destroy()
-        except Exception:
-            pass
-        # Rede de segurança: o destroy acorda o webview.start(), que faz
-        # os._exit(0). Se por qualquer razão não acordar, sai aqui.
+        self._encerrar()
+        # Se a WebView não acordar após destroy(), a limpeza já foi feita.
         threading.Timer(3.0, lambda: os._exit(0)).start()
 
     def toggle_visible(self) -> None:
@@ -5839,8 +5846,14 @@ class JanelaEmily:
             _log(f"_titular: erro no push: {e}")
 
     def _encerrar(self) -> None:
-        """Fecha a janela. O atexit do main.py cuida do resto do desligamento."""
+        """Fecha os recursos da janela antes de terminar o processo."""
         demo_estava_ativo = False
+        if os.name == "nt" and getattr(sys, "frozen", False):
+            try:
+                import gateway_windows_entry
+                gateway_windows_entry.encerrar_com_janela()
+            except Exception as e:
+                _log(f"gateway: falha ao fechar ({e})")
         try:
             import navegador_interno
             navegador_interno.encerrar()

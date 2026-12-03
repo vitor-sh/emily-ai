@@ -31,6 +31,14 @@ def _arquivo_pausa() -> Path:
     return pasta_estado() / "gateway.pausado"
 
 
+def _arquivo_saida() -> Path:
+    return pasta_estado() / "gateway.encerrar"
+
+
+def _arquivo_supervisor() -> Path:
+    return pasta_estado() / "gateway.supervisor.pid"
+
+
 def _comando_filho() -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "--gateway-filho"]
@@ -94,33 +102,79 @@ def iniciar_gateway() -> bool:
     return True
 
 
+def iniciar_da_janela() -> None:
+    """Religa o gateway após uma saída completa do aplicativo."""
+    import subprocess
+
+    if not _arquivo_saida().exists():
+        return
+    _arquivo_saida().unlink(missing_ok=True)
+    subprocess.Popen([sys.executable, "--gateway"],
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def encerrar_com_janela() -> None:
+    """Solicita o encerramento do supervisor e aguarda o filho parar."""
+    import time
+
+    _arquivo_saida().touch()
+    limite = time.monotonic() + 5
+    while _arquivo_supervisor().exists() and time.monotonic() < limite:
+        time.sleep(0.1)
+
+
+def _aguardar_filho(processo, saida: Path) -> int:
+    import subprocess
+
+    while not saida.exists():
+        try:
+            return processo.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+    if processo.poll() is None:
+        processo.terminate()
+    return processo.wait(timeout=3)
+
+
 def supervisionar(*, popen=None, dormir=None, voltas: int | None = None) -> int:
     """Mantém o gateway vivo. ``voltas`` limita o laço (só para testes)."""
     import subprocess
     import time
     popen = popen or subprocess.Popen
     dormir = dormir or time.sleep
-    if voltas is None and _pegar_mutex() is None:
-        print("[GATEWAY] supervisor já está rodando nesta sessão")
-        return 0
+    mutex = None
+    saida = _arquivo_saida()
     if voltas is None:
-        try:
-            import codigo_windows
-            codigo_windows.iniciar_em_segundo_plano()
-        except Exception as erro:
-            print(f"[CODIGO] sincronia do código não iniciou: {type(erro).__name__}")
-    feitas = 0
-    while voltas is None or feitas < voltas:
-        feitas += 1
-        if _arquivo_pausa().exists():
-            dormir(1.0)
-            continue
-        processo = popen(_comando_filho(),
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        _arquivo_pid().write_text(str(processo.pid), encoding="utf-8")
-        codigo = processo.wait()
-        print(f"[GATEWAY] processo saiu com código {codigo}; religando em {ESPERA_REINICIO:.0f} s")
-        dormir(ESPERA_REINICIO)
+        mutex = _pegar_mutex()
+        if mutex is None:
+            print("[GATEWAY] supervisor já está rodando nesta sessão")
+            return 0
+    try:
+        if mutex:
+            _arquivo_supervisor().write_text(str(os.getpid()), encoding="utf-8")
+            try:
+                import codigo_windows
+                codigo_windows.iniciar_em_segundo_plano()
+            except Exception as erro:
+                print(f"[CODIGO] sincronia do código não iniciou: {type(erro).__name__}")
+        feitas = 0
+        while not saida.exists() and (voltas is None or feitas < voltas):
+            feitas += 1
+            if _arquivo_pausa().exists():
+                dormir(1.0)
+                continue
+            processo = popen(_comando_filho(),
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            _arquivo_pid().write_text(str(processo.pid), encoding="utf-8")
+            codigo = _aguardar_filho(processo, saida) if mutex else processo.wait()
+            if saida.exists():
+                break
+            print(f"[GATEWAY] processo saiu com código {codigo}; religando em {ESPERA_REINICIO:.0f} s")
+            dormir(ESPERA_REINICIO)
+    finally:
+        if mutex:
+            _arquivo_pid().unlink(missing_ok=True)
+            _arquivo_supervisor().unlink(missing_ok=True)
     return 0
 
 

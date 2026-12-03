@@ -183,6 +183,12 @@ import memoria
 import modelo
 
 if os.name == "nt" and not _SEM_SERVICOS:
+    if getattr(_sys, "frozen", False):
+        try:
+            import gateway_windows_entry as _gateway_janela
+            _gateway_janela.iniciar_da_janela()
+        except Exception as _erro_gateway:
+            print(f"[GATEWAY] falha ao iniciar: {type(_erro_gateway).__name__}")
     try:
         import llm as _llm_omniroute
         _config_omni = _llm_omniroute.PROVEDORES_CONFIG.get("openai")

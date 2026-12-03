@@ -29,6 +29,7 @@ _thread: threading.Thread | None = None
 _lock = threading.Lock()
 _condicao = threading.Condition(_lock)
 _encerrando = False
+_falha_inicio = (0.0, "")
 _usuario_ativo = False
 _revisao_usuario = 0
 SOMENTE_LEITURA = {"estado", "ler", "abas", "info"}
@@ -279,7 +280,7 @@ def validar_empacotamento() -> None:
 
 
 def _trabalhar() -> None:
-    global _thread
+    global _thread, _falha_inicio
     contexto = None
     pagina = None
     erro_inicio = None
@@ -704,10 +705,11 @@ def _trabalhar() -> None:
                         futuro.set_result({"ok": False, "erro": str(exc)[:500]})
     except Exception as exc:
         erro_inicio = str(exc)[:500]
-        print(f"[NAVEGADOR] Não consegui iniciar o Chromium: {erro_inicio}")
+        print(f"[NAVEGADOR] Não consegui iniciar o Chromium: {str(exc)[:16000]}")
     finally:
         if erro_inicio:
             with _condicao:
+                _falha_inicio = (time.monotonic(), erro_inicio)
                 while True:
                     try:
                         _, _, futuro, _ = _fila.get_nowait()
@@ -727,6 +729,9 @@ def comando(operacao: str, *parametros, timeout: float = 30,
             origem: str = "agente") -> dict:
     global _thread, _revisao_usuario
     with _condicao:
+        quando_falhou, erro_inicio = _falha_inicio
+        if erro_inicio and time.monotonic() - quando_falhou < 5:
+            return {"ok": False, "erro": erro_inicio}
         revisao_ao_pedir = _revisao_usuario
         while origem == "agente" and _usuario_ativo and not _encerrando:
             _condicao.wait()

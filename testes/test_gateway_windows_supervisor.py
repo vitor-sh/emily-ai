@@ -61,3 +61,35 @@ def test_sem_pid_valido_nao_mata_nada(monkeypatch, tmp_path):
     (g.pasta_estado() / "gateway.pid").write_text("lixo")
     assert g._matar_filho() is False
     assert g.gateway_ativo() is False
+
+
+def test_saida_completa_impede_religar_o_gateway(monkeypatch, tmp_path):
+    _isolar(monkeypatch, tmp_path)
+    g.encerrar_com_janela()
+    chamadas = []
+    g.supervisionar(popen=lambda *a, **k: chamadas.append(a), voltas=1)
+    assert chamadas == []
+
+
+def test_supervisor_termina_so_o_proprio_filho_ao_sair(monkeypatch, tmp_path):
+    import subprocess
+
+    _isolar(monkeypatch, tmp_path)
+    encerrados = []
+
+    class Filho:
+        def wait(self, timeout):
+            if not encerrados:
+                g._arquivo_saida().touch()
+                raise subprocess.TimeoutExpired("gateway", timeout)
+            return 0
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            encerrados.append(self)
+
+    filho = Filho()
+    assert g._aguardar_filho(filho, g._arquivo_saida()) == 0
+    assert encerrados == [filho]
