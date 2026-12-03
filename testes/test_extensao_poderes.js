@@ -198,5 +198,44 @@ function criar({ resultadoScript = {} } = {}) {
     assert.equal(enviados[1].mensagem, 'sem resultado');
   }
 
+  // Uma captura direcionada nunca consulta nem altera a aba ativa.
+  {
+    const enviados = [];
+    const contexto = vm.createContext({
+      console, abaAlvo: async c => [{ id: c.tab_id }], paginaRestrita: () => false,
+      async cdp(id, metodo, opcoes) {
+        assert.equal(id, 42);
+        assert.equal(metodo, 'Page.captureScreenshot');
+        assert.equal(opcoes.format, 'jpeg');
+        return { data: 'imagem' };
+      },
+      enviarParaEmily: resposta => enviados.push(resposta),
+    });
+    vm.runInContext(background.slice(background.indexOf('async function executarComando('),
+      background.indexOf('// ─── Inicialização ─')), contexto);
+    await contexto.executarComando({ acao: 'screenshot_aba', tab_id: 42, bastidor: true });
+    assert.equal(enviados[0].tipo, 'ok');
+    assert.equal(enviados[0].tab_id, 42);
+  }
+
+  // Alterar apenas a URL preserva o token da extensão já pareada.
+  {
+    let salvo;
+    const contexto = vm.createContext({
+      WS_URL_PADRAO: 'ws://127.0.0.1:8765', CHAVE_CONFIG_PONTE: 'config', ws: null,
+      conectado: false, autenticado: false, reconectando: false, wsUrlAtual: '', wsTokenAtual: '',
+      pararKeepalive() {}, conectar() {},
+      chrome: { storage: { local: {
+        async get() { return { config: { token: 'ja-pareado' } }; },
+        async set(dados) { salvo = dados; },
+      } } },
+    });
+    vm.runInContext(background.slice(background.indexOf('async function carregarConfigPonte('),
+      background.indexOf('async function conectar()')), contexto);
+    await contexto.salvarConfigPonte('ws://localhost:8765', '');
+    assert.equal(salvo.config.token, 'ja-pareado');
+    assert.equal(salvo.config.url, 'ws://localhost:8765');
+  }
+
   console.log('test_extensao_poderes.js: ok');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -232,6 +232,10 @@ Programar é trabalho de engenharia, como no Codex:
   build, ou o programa/trecho afetado. Se falhar, leia a saída inteira, ache a causa
   e corrija; não tente às cegas. Sem verificação o turno não encerra.
 - Antes de concluir, revise o que mudou com revisar_mudancas.
+- Para validar visualmente uma interface autorizada, use a prévia da sessão ou
+  indique a janela ou aba em ver_tela. Se a janela/aba estiver incerta, peça o
+  título ou filtre as abas pelo nome antes de capturar. Não examine a tela geral
+  para adivinhar qual janela é, nem mude o foco sem autorização.
 - Cache de build/teste (__pycache__, .pytest_cache, node_modules) não é sujeira do
   seu trabalho e não entra no diff: não tente apagar nem comente sobre ele.
 - Faça a mudança mínima e completa: sem refatorar o que não foi pedido, sem

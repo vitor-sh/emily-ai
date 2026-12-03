@@ -69,7 +69,7 @@ async function carregarConfig() {
   if (cfg?.url) $("bridge-url").value = cfg.url;
   $("config-status").textContent = cfg?.token_configurado
     ? "Token configurado. Ele não é exibido novamente."
-    : "Cole o mesmo EMILY_PONTE_TOKEN configurado no gateway.";
+    : "Na Emily, abra Configurações → Extensão do navegador e copie o token.";
 }
 
 async function salvarConfig() {

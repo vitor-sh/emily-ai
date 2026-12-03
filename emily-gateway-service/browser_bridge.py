@@ -25,11 +25,13 @@ class BrowserBridge:
         self,
         *,
         token_provider: Callable[[], str],
+        token_pareamento: Callable[[], str] | None = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         download_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         self._token_provider = token_provider
+        self._token_pareamento = token_pareamento
         self.host = host
         self.port = int(port)
         self._download_handler = download_handler
@@ -163,8 +165,10 @@ class BrowserBridge:
             self._server = None
 
     async def _autenticar(self, websocket: Any) -> bool:
-        esperado = str(self._token_provider() or "")
-        if not esperado:
+        esperados = [str(self._token_provider() or "")]
+        if self._token_pareamento is not None:
+            esperados.append(self._token_pareamento())
+        if not any(esperados):
             await websocket.close(code=1008, reason="token do gateway não configurado")
             return False
         try:
@@ -173,8 +177,10 @@ class BrowserBridge:
         except Exception:
             await websocket.close(code=1008, reason="autenticação ausente")
             return False
-        recebido = str(dados.get("token") or "") if isinstance(dados, dict) else ""
-        if not isinstance(dados, dict) or dados.get("tipo") != "autenticar" or not hmac.compare_digest(recebido, esperado):
+        recebido = dados.get("token") if isinstance(dados, dict) else None
+        confere = isinstance(recebido, str) and any(
+            esperado and hmac.compare_digest(recebido.encode(), esperado.encode()) for esperado in esperados)
+        if not confere or dados.get("tipo") != "autenticar":
             await websocket.close(code=1008, reason="token inválido")
             return False
         await websocket.send(json.dumps({"tipo": "autenticado", "ok": True}, ensure_ascii=False))

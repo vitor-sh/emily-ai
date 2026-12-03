@@ -3089,6 +3089,20 @@ class Api:
             _log(f"xadrez: {type(exc).__name__}")
             return {"ok": False, "erro": "Não consegui salvar ou atualizar a partida. Tente novamente."}
 
+    def navegador_extensao_pareamento(self, copiar: bool = False) -> dict:
+        disponivel = (os.name == "nt" and not self._demo_ativo()
+                      and os.getenv("EMILY_PUBLIC_MODE") != "1")
+        if not copiar or not disponivel:
+            return {"ok": disponivel}
+        try:
+            import pareamento_navegador
+            import pyperclip
+            pyperclip.copy(pareamento_navegador.obter_ou_criar())
+            return {"ok": True}
+        except Exception as exc:
+            _log(f"pareamento da extensão indisponível ({type(exc).__name__})")
+            return {"ok": False, "erro": "Não consegui copiar o token da extensão."}
+
     def navegador_interno_acao(self, acao: str, dados: dict = None) -> dict:
         """Ponte da tela dedicada; nunca toca mouse/teclado do sistema."""
         import navegador_interno

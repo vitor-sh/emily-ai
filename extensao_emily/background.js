@@ -189,12 +189,16 @@ async function salvarConfigPonte(url, token) {
   if (!/^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(limpa)) {
     throw new Error("A ponte do navegador precisa usar localhost/127.0.0.1");
   }
-  await chrome.storage.local.set({
-    [CHAVE_CONFIG_PONTE]: { url: limpa, token: String(token || "").trim() },
-  });
+  await carregarConfigPonte();
+  const chave = String(token || "").trim() || wsTokenAtual;
+  if (!chave) throw new Error("Copie o token da extensão nas configurações da Emily e cole aqui.");
+  await chrome.storage.local.set({ [CHAVE_CONFIG_PONTE]: { url: limpa, token: chave } });
   wsUrlAtual = limpa;
-  wsTokenAtual = String(token || "").trim();
-  if (ws) try { ws.close(1000, "configuração alterada"); } catch (_) {}
+  wsTokenAtual = chave;
+  const anterior = ws;
+  ws = null;
+  if (anterior) try { anterior.close(1000, "configuração alterada"); } catch (_) {}
+  pararKeepalive();
   conectado = false;
   autenticado = false;
   reconectando = false;
@@ -202,7 +206,7 @@ async function salvarConfigPonte(url, token) {
 }
 
 async function conectar() {
-  if (reconectando) return;
+  if (reconectando || conectado) return;
   reconectando = true;
   await carregarConfigPonte();
 
@@ -215,23 +219,26 @@ async function conectar() {
     return;
   }
 
-  ws.onopen = async () => {
+  const cliente = ws;
+  cliente.onopen = async () => {
+    if (ws !== cliente) return;
     console.log("[Emily] Socket aberto em", wsUrlAtual, "— autenticando");
     conectado = false;
     autenticado = false;
-    reconectando = false;
     notificarStatus(false);
     iniciarKeepalive();
-    ws.send(JSON.stringify({ tipo: "autenticar", token: wsTokenAtual }));
+    cliente.send(JSON.stringify({ tipo: "autenticar", token: wsTokenAtual }));
   };
 
-  ws.onmessage = (event) => {
+  cliente.onmessage = (event) => {
+    if (ws !== cliente) return;
     try {
       const comando = JSON.parse(event.data);
       console.log("[Emily] Comando recebido:", comando);
       if (comando.tipo === "autenticado" && comando.ok === true) {
         autenticado = true;
         conectado = true;
+        reconectando = false;
         notificarStatus(true);
         enviarParaEmily({ tipo: "extensao_conectada", versao: EXTENSION_VERSION });
         reconciliarDownloadsEmily();
@@ -248,11 +255,12 @@ async function conectar() {
     }
   };
 
-  ws.onerror = (err) => {
+  cliente.onerror = (err) => {
     console.warn("[Emily] Erro no WebSocket:", err);
   };
 
-  ws.onclose = () => {
+  cliente.onclose = () => {
+    if (ws !== cliente) return;
     console.warn("[Emily] WebSocket desconectado. Reconectando em", RECONNECT_DELAY_MS, "ms...");
     conectado = false;
     autenticado = false;
@@ -1316,6 +1324,19 @@ async function executarComando(comando) {
 
       // ── Screenshot da aba como base64 ──
       case "screenshot_aba": {
+        if (typeof comando.tab_id === "number") {
+          const [aba] = await abaAlvo(comando);
+          if (paginaRestrita(aba)) throw new Error(mensagemPaginaRestrita(aba));
+          if (aba.discarded) throw new Error("Essa aba foi suspensa pelo navegador. Abra-a antes de capturar.");
+          const captura = await cdp(aba.id, "Page.captureScreenshot", {
+            format: "jpeg", quality: 76, captureBeyondViewport: false,
+          });
+          if (!captura?.data || captura.data.length > 3_900_000) {
+            throw new Error("O navegador não retornou uma captura de tamanho utilizável para a aba.");
+          }
+          responder({ tipo: "ok", acao, imagem: captura.data, tab_id: aba.id });
+          break;
+        }
         if (comando.bastidor) {
           responder({ tipo: "erro", acao, mensagem:
             "Não dá pra tirar print da janela de bastidor (ela está escondida). "
@@ -1616,10 +1637,13 @@ async function executarComando(comando) {
       // ── Lista as abas abertas (só quando a Emily pedir explicitamente) ──
       case "listar_abas": {
         const abas = await chrome.tabs.query({});
+        const filtro = String(comando.filtro || "").trim().toLowerCase();
+        const selecionadas = filtro ? abas.filter(aba => [aba.title, aba.url]
+          .some(valor => String(valor || "").toLowerCase().includes(filtro))) : abas;
         responder({
           tipo: "ok",
           acao,
-          abas: abas.slice(0, 50).map(t => ({
+          abas: selecionadas.slice(0, 50).map(t => ({
             id: t.id,
             titulo: (t.title || "").substring(0, 120),
             url: (t.url || "").substring(0, 200),

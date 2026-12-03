@@ -4768,6 +4768,7 @@ const CONFIG_GRUPOS = [
     { id: 'sistema', titulo: 'Este computador', ico: 'chip', tom: 'oliva', sobre: 'Uso do processador e da memória', busca: 'processador memória uso sistema' },
   ] },
   { nome: 'Aplicativo', paginas: [
+    { id: 'extensao', titulo: 'Extensão do navegador', ico: 'globo', tom: 'oliva', sobre: 'Conexão local com Chrome e Brave', busca: 'parear token aba' },
     { id: 'atualizacao', titulo: 'Atualização', ico: 'baixar', tom: 'oliva', sobre: 'Versão e atualizações da Emily', busca: 'versão instalar recursos' },
   ] },
 ];
@@ -5229,13 +5230,13 @@ async function montarConfig() {
      controle de Discord agora é "Acompanhar o Discord", na Automação.
      "Abrir rápido" e as opções de downloads saíram a pedido do Vitor —
      desatualizadas; as ferramentas de download continuam no chat. */
-  const [autom, fatos, sis, pessoas, vol, discordMod, pttTecla, gateway, visualMod, perms, provedor] = await Promise.all([
+  const [autom, fatos, sis, pessoas, vol, discordMod, pttTecla, gateway, visualMod, perms, provedor, extensao] = await Promise.all([
     tenta('estado_automacao'),
     tenta('listar_memoria'), tenta('sistema'),
     tenta('listar_pessoas_discord'),
     tenta('volume_voz'), tenta('discord_modelo'), tenta('ptt_tecla_estado'),
     tenta('gateway_endpoint_estado'), tenta('visual_modelo_estado'),
-    tenta('permissoes_estado'), tenta('provedor_publico_estado'),
+    tenta('permissoes_estado'), tenta('provedor_publico_estado'), tenta('navegador_extensao_pareamento'),
   ]);
   /* As TVs são leitura de arquivo local (tvs_salvas.json): barata e não
      depende de rede. Vai em chamada separada pra a tela não esperar nada. */
@@ -5417,12 +5418,17 @@ async function montarConfig() {
       </div>`) : `<p class="secao-nota">Essa conexão é administrada no computador Fedora que hospeda o gateway.</p>`,
       gateway?.modo === 'oracle' ? 'A conexão do PC é automática. Gere um código e informe no celular; ele vale por 10 minutos e pode ser usado uma vez.' : 'Troque o endereço quando mudar a conta ou o domínio no ngrok. O Cloud Endpoint precisa encaminhar para https://default.internal.', '', 'gateway') +
     secao('Perfil e entrada', `<div class="lista"><div class="item">${svg(ICO.pessoa, 'item-ico')}<div class="item-txt"><strong>Trocar de perfil</strong><small>Volta à escolha entre perfil privado e espaço sem senha. Conversas, memórias e configurações não são apagadas.</small></div><button class="btn-linha" id="cfg-sair-perfil" type="button">Sair</button></div><p class="secao-nota" id="cfg-sair-status" role="status" hidden></p></div>`, 'Na próxima abertura, a Emily entra direto no último perfil escolhido. Sair limpa somente essa entrada automática.', '', 'entrada') +
+    secao('Extensão do navegador', `<button class="btn-linha destaque" id="cfg-extensao-copiar" type="button">Copiar token da extensão</button>
+      <p class="secao-nota" id="cfg-extensao-status" role="status"></p>`,
+      'Cole o token no painel da extensão e clique em Salvar e reconectar. Ele é o mesmo a cada abertura neste PC.', '', 'extensao') +
     secao('Atualização',
       `<div id="cfg-atualizacao"><p class="secao-nota">Verificando…</p></div>`,
       'O código e os recursos da Emily são atualizados direto da pasta do projeto. Bibliotecas nativas novas ainda podem exigir recompilação.', '', 'atualizacao');
 
   $('[data-cfg-abrir="provedor"]').hidden = !provedor?.disponivel;
   if (ESTADO.cfgPagina === 'provedor' && !provedor?.disponivel) ESTADO.cfgPagina = 'aparencia';
+  $('[data-cfg-abrir="extensao"]').hidden = !extensao?.ok;
+  if (ESTADO.cfgPagina === 'extensao' && !extensao?.ok) ESTADO.cfgPagina = 'aparencia';
   selecionarConfig(ESTADO.cfgPagina, { rolar: false });
   ligarProvedorPublico(provedor || {});
   ligarPersonalizacaoPublica(provedor || {});
@@ -6472,6 +6478,14 @@ function atualizarGatewayEndpoint(dados) {
 function ligarConfig() {
   ligarTemas();
   ligarPermissoes();
+  const copiarExtensao = $('#cfg-extensao-copiar');
+  if (copiarExtensao) copiarExtensao.onclick = async () => {
+    copiarExtensao.disabled = true;
+    const r = await tenta('navegador_extensao_pareamento', true);
+    $('#cfg-extensao-status').textContent = r?.ok ? 'Token copiado. Cole-o no painel da extensão.'
+      : (r?.erro || 'Não consegui copiar o token.');
+    copiarExtensao.disabled = false;
+  };
   const sairPerfil = $('#cfg-sair-perfil');
   if (sairPerfil) sairPerfil.onclick = async () => {
     if (!confirm('Sair para escolher outro perfil? Suas conversas e memórias serão preservadas.')) return;

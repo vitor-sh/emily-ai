@@ -108,7 +108,13 @@ jobs:
         env:
           EMILY_TESTES_ISOLAR: "1"
           EMILY_PROVEDOR_LLM: claude
-        run: python -m pytest -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_tarefa_continuacao.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py testes/test_pesquisa_comando_windows.py testes/test_gateway_windows_supervisor.py testes/test_navegador_interno_discreto.py testes/test_windows_update.py -k "not test_lancamento_sem_marcas_de_automacao and not test_user_agent_limpo_tira_headless"
+        run: python -m pytest -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_tarefa_continuacao.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py testes/test_pesquisa_comando_windows.py testes/test_gateway_windows_supervisor.py testes/test_navegador_interno_discreto.py testes/test_windows_update.py testes/test_captura_pareamento.py -k "not test_lancamento_sem_marcas_de_automacao and not test_user_agent_limpo_tira_headless"
+      - name: Testes da extensão de navegador
+        shell: pwsh
+        run: |
+          node testes/test_extensao_poderes.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node testes/test_extensao_cloud_downloads.js
       - name: Credenciais somente na etapa de build
         shell: pwsh
         env:
@@ -150,7 +156,7 @@ jobs:
           $tag = "windows-v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
-          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "A Emily consulta novas versões no GitHub Releases, sem depender da Oracle. Escolha Atualizar e reiniciar ou Mais tarde. A versão instalada verifica o tamanho e o SHA-256 do instalador antes de fechar e aplicar a atualização."
+          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Captura direcionada de janelas do Windows e abas do Chrome/Brave. Para parear a extensão 2.4.3, copie o token em Configurações > Extensão do navegador; o mesmo token é reutilizado neste PC."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
       - name: Resumo do build

@@ -148,6 +148,13 @@ def _cfg(nome: str, padrao: str = "") -> str:
     return _ler_env().get(nome) or os.getenv(nome, padrao)
 
 
+def _token_extensao_windows() -> str:
+    if os.name != "nt":
+        return ""
+    from pareamento_navegador import ler
+    return ler()
+
+
 def _iniciar_controle_pc_permanente() -> None:
     """Sobe executor e WebSocket da extensão no mesmo processo permanente."""
     global _pc_controller, _browser_bridge
@@ -167,6 +174,7 @@ def _iniciar_controle_pc_permanente() -> None:
     try:
         _browser_bridge = BrowserBridge(
             token_provider=lambda: _cfg("EMILY_PONTE_TOKEN"),
+            token_pareamento=_token_extensao_windows,
             host="127.0.0.1",
             port=int(_cfg("EMILY_BROWSER_PORTA", "8765")),
             download_handler=guardar_download_da_extensao,
@@ -198,6 +206,7 @@ def _religar_ponte_depois() -> None:
             try:
                 ponte = BrowserBridge(
                     token_provider=lambda: _cfg("EMILY_PONTE_TOKEN"),
+                    token_pareamento=_token_extensao_windows,
                     host="127.0.0.1",
                     port=int(_cfg("EMILY_BROWSER_PORTA", "8765")),
                     download_handler=guardar_download_da_extensao,

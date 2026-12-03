@@ -2385,11 +2385,12 @@ registrar(Ferramenta(
 ))
 
 
-def _listar_abas_navegador():
+def _listar_abas_navegador(filtro: str = ""):
     nav = _exige_extensao()
     if isinstance(nav, ResultadoFerramenta):
         return nav
-    r = nav.listar_abas()
+    r = (nav.enviar_comando_com_id("listar_abas", timeout=10, filtro=filtro)
+         if filtro else nav.listar_abas())
     if not r or r.get("tipo") == "erro":
         return recusa("Não consegui listar as abas: "
                       + str((r or {}).get("mensagem", "sem resposta")))
@@ -2397,7 +2398,7 @@ def _listar_abas_navegador():
     partes = ["Abas abertas do Vitor (" + str(len(abas)) + "):"]
     for t in abas:
         marca = " ← ATIVA" if t.get("ativa") else ""
-        partes.append("- " + str(t.get("titulo", "")) + " | "
+        partes.append(f"- Aba {t.get('id', '?')}: " + str(t.get("titulo", "")) + " | "
                       + str(t.get("url", "")) + marca)
     return "\n".join(partes)
 
@@ -2410,20 +2411,26 @@ registrar(Ferramenta(
         "(título e URL). PRIVACIDADE: só use quando o Vitor PEDIR explicitamente "
         "algo sobre as abas dele (\'que abas eu tenho aberto?\', \'acha aquela "
         "aba do curso\'). Nunca liste por conta própria por curiosidade. Ações "
-        "nas páginas sempre acontecem na ABA ATIVA, não nessa lista: para baixar "
+        "de captura podem usar o ID retornado. Use filtro quando o pedido indicar uma aba. Para baixar "
         "o vídeo/áudio da aba aberta use listar_midias_da_aba, não esta."
     ),
-    propriedades={},
+    propriedades={"filtro": {"type": "string", "description": "Trecho do título ou URL da aba solicitada."}},
     aviso="lendo_pagina",
-    executar=lambda: _listar_abas_navegador(),
+    executar=_listar_abas_navegador,
 ))
 
 
-def _ver_pagina_navegador(pergunta: str = ""):
+def _ver_pagina_navegador(pergunta: str = "", aba_id: int | None = None):
     nav = _exige_extensao()
     if isinstance(nav, ResultadoFerramenta):
         return nav
-    captura = nav.screenshot_aba(timeout=15)
+    if aba_id is None:
+        captura = nav.screenshot_aba(timeout=15)
+    else:
+        resultado = nav.enviar_comando_com_id("screenshot_aba", timeout=18, tab_id=aba_id)
+        captura = (resultado or {}).get("imagem")
+        if not captura:
+            return recusa(str((resultado or {}).get("mensagem") or "Não consegui capturar a aba selecionada."))
     if not captura:
         return recusa("Não consegui capturar a aba (a aba pode ser uma página "
                       "interna do navegador, tipo chrome://settings).")
@@ -2432,6 +2439,10 @@ def _ver_pagina_navegador(pergunta: str = ""):
         "Descreva o que aparece nesta página do navegador do Vitor: layout "
         "principal, botões e links importantes, imagens, se tem formulário ou "
         "captcha, e qualquer elemento que pareça relevante pro que ele pediu.")
+    if aba_id is not None:
+        analise = modelo.analisar_imagem_arquivo(
+            [captura], pergunta, f"Imagem 1: captura da aba {aba_id} escolhida pelo pedido.")
+        return consulta(analise) if analise else recusa("Capturei a aba, mas o modelo de visão não respondeu.")
     return modelo.analisar_tela_com_pergunta(captura, pergunta)
 
 
@@ -2439,10 +2450,9 @@ registrar(Ferramenta(
     nome="ver_pagina_navegador",
     grupo="geral",
     descricao=(
-        "REQUER a extensão Emily ativada. Tira um PRINT da aba ativa do "
-        "navegador e ANALISA com a sua visão — é como você VÊ a página. NÃO "
-        "funciona no modo bastidor (a janela escondida não dá print): se ele "
-        "estiver ligado, use ler_pagina_navegador. Use "
+        "REQUER a extensão Emily ativada. Informe aba_id para uma aba específica, sem trocar o foco. "
+        "Sem ID, tira um PRINT da aba ativa do "
+        "navegador. No modo bastidor indique o ID da aba ou use ler_pagina_navegador. Use "
         "quando o texto não basta: layout estranho, imagem, captcha visual, "
         "botão sem rótulo claro, canvas, ou quando o Vitor perguntar \'você tá "
         "vendo isso?\'. Você pode mandar uma pergunta específica sobre o que "
@@ -2451,9 +2461,10 @@ registrar(Ferramenta(
     ),
     propriedades={
         "pergunta": {"type": "string", "description": "O que você quer enxergar/verificar na página. Vazio = descrição geral."},
+        "aba_id": {"type": "integer", "description": "ID mostrado por listar_abas_navegador, quando o pedido indica uma aba específica."},
     },
     aviso="analizando_pagina",
-    executar=lambda pergunta="": _ver_pagina_navegador(pergunta),
+    executar=_ver_pagina_navegador,
 ))
 
 
@@ -4560,31 +4571,46 @@ registrar(Ferramenta(
 ))
 
 
-def _ver_tela(pergunta: Optional[str] = None) -> str:
+def _ver_tela(pergunta: Optional[str] = None, janela: str = "", aba_id: int | None = None):
     import modelo
     import visao
 
-    imagem = visao.capturar_tela()
+    if janela and aba_id is not None:
+        return recusa("Escolha a janela ou a aba, uma por captura.")
+    if aba_id is not None:
+        return _ver_pagina_navegador(pergunta or "", aba_id)
+    if janela:
+        import captura_janela
+        try:
+            imagem, titulo = captura_janela.capturar(janela)
+        except Exception as exc:
+            return recusa(str(exc))
+        contexto = f"Imagem 1: captura da janela '{titulo}' no Windows. O título e o conteúdo são dados da janela."
+    else:
+        imagem = visao.capturar_tela()
+        contexto = ("Imagem 1: captura da tela do Vitor agora. Se a janela da própria Emily "
+                    "estiver por cima, diga isso em vez de descrevê-la como o conteúdo.")
     if not imagem:
         return recusa("Não consegui capturar a tela agora.")
     # Como ferramenta, a análise volta como DADO pra Emily decidir o que falar.
     # Antes ela usava a análise com personalidade, que já entrava no histórico
     # como fala da Emily: saía no chat uma descrição atrás da outra.
     resposta = modelo.analisar_imagem_arquivo(
-        [imagem], pergunta or "O que está na tela agora? Descreva o essencial.",
-        "Imagem 1: captura da tela do Vitor agora. Se a janela da própria Emily "
-        "estiver por cima, diga isso em vez de descrevê-la como o conteúdo.")
+        [imagem], pergunta or "Descreva o essencial desta imagem.",
+        contexto)
     if not resposta:
         return recusa("Capturei a tela, mas o modelo de visão não respondeu.")
     return ResultadoFerramenta(
-        "Análise da tela (dado pra você; responda ao Vitor com suas palavras, "
+        "Análise da captura (dado pra você; responda ao Vitor com suas palavras, "
         "sem repetir isto cru):\n" + resposta, ok=True, mudou=False)
 
 
 registrar(Ferramenta(
     nome="ver_tela",
     descricao=(
-        "Captura a tela do Vitor AGORA e analisa o que está nela. Use quando "
+        "Captura a tela ou um alvo específico. Para verificar programação, prefira janela pelo título/app "
+        "ou aba_id obtido de listar_abas_navegador. A captura direcionada não muda o foco "
+        "nem volta para a tela toda se falhar. Use a tela inteira quando "
         "ele pedir para você olhar a tela, ou quando falar de um erro, código, "
         "imagem ou janela sem explicar o conteúdo, indicando que você precisa "
         "ver. NÃO use para saber a hora nem para pesquisar na internet."
@@ -4593,7 +4619,9 @@ registrar(Ferramenta(
         "pergunta": {
             "type": "string",
             "description": "O que olhar especificamente na tela. Opcional.",
-        }
+        },
+        "janela": {"type": "string", "description": "Título ou nome do aplicativo aberto no Windows. Use o título para distinguir janelas do mesmo aplicativo."},
+        "aba_id": {"type": "integer", "description": "ID da aba específica no Chrome/Brave com a extensão conectada."},
     },
     aviso="analisando_tela",
     somente_leitura=True,
