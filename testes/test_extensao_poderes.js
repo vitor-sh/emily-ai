@@ -169,5 +169,34 @@ function criar({ resultadoScript = {} } = {}) {
     assert.equal((await P.baixar_blob({ url: 'https://x' })).tipo, 'erro');
   }
 
+  // Formulários usam a aba e o frame selecionados e reportam falhas reais.
+  {
+    const enviados = [];
+    const alvos = [];
+    let resultado = [{ frameId: 3, result: [{ seletor: '#nome', ok: true }] }];
+    const contexto = vm.createContext({
+      console, enviados, paginaRestrita: () => false,
+      abaAlvo: async comando => [{ id: comando.tab_id }],
+      enviarParaEmily: resposta => enviados.push(resposta),
+      chrome: { scripting: { async executeScript({ target }) {
+        alvos.push(target);
+        return resultado;
+      } } },
+    });
+    vm.runInContext(background.slice(background.indexOf('async function executarComando('),
+      background.indexOf('// ─── Inicialização ─')), contexto);
+    const comando = { acao: 'preencher_formulario', tab_id: 42, request_id: 'teste',
+      campos_json: JSON.stringify([{ seletor: '#nome', valor: 'Emily', frame_id: 3 }]) };
+    await contexto.executarComando(comando);
+    assert.equal(alvos[0].tabId, 42);
+    assert.equal(alvos[0].frameIds[0], 3);
+    assert.equal(enviados[0].request_id, 'teste');
+    assert.equal(enviados[0].preenchidos, 1);
+    resultado = [];
+    await contexto.executarComando(comando);
+    assert.equal(enviados[1].tipo, 'erro');
+    assert.equal(enviados[1].mensagem, 'sem resultado');
+  }
+
   console.log('test_extensao_poderes.js: ok');
 })().catch(e => { console.error(e); process.exit(1); });

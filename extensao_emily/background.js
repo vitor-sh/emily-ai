@@ -1272,7 +1272,11 @@ async function executarComando(comando) {
               responder({ tipo: "erro", acao, mensagem: String(msg).slice(0, 1500) });
               return;
             }
-            const v = r.result || {};
+            if (!r.result || typeof r.result !== "object") {
+              responder({ tipo: "erro", acao, mensagem: "O navegador não confirmou a execução do comando" });
+              return;
+            }
+            const v = r.result;
             const valor = ("value" in v) ? v.value : (v.description ?? null);
             responder({ tipo: "ok", acao, resultado: valor === undefined ? null : valor,
                         frame_id: 0, via: "cdp" });
@@ -1301,8 +1305,9 @@ async function executarComando(comando) {
         const uteis = (resultados || []).filter(r => r.result !== undefined && r.result !== null);
         const principal = uteis.find(r => r.frameId === 0) || uteis[0] || resultados?.[0];
         responder({
-          tipo: "ok", acao,
-          resultado: principal?.result,
+          tipo: principal ? "ok" : "erro", acao,
+          ...(principal ? {} : { mensagem: "O navegador não retornou uma execução para o frame solicitado" }),
+          resultado: principal?.result ?? null,
           frame_id: principal?.frameId,
           resultados_frames: uteis.map(r => ({ frame_id: r.frameId, resultado: r.result })).slice(0, 30),
         });
@@ -1327,8 +1332,7 @@ async function executarComando(comando) {
 
       // ── Lê TODOS os formulários e campos visíveis da página ──
       case "ler_formularios": {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (comando.bastidor) { const __aba = await abaBastidor(); if (__aba) { tabs.length = 0; tabs.push(__aba); } }
+        const tabs = await abaAlvo(comando);
         if (tabs.length === 0) { responder({ tipo: "erro", acao, mensagem: "Nenhuma aba ativa" }); return; }
         const resultados = await executarTodosFrames(tabs[0].id,
           () => {
@@ -1445,8 +1449,7 @@ async function executarComando(comando) {
 
       // ── Preenche uma LISTA de campos de uma vez ──
       case "preencher_formulario": {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (comando.bastidor) { const __aba = await abaBastidor(); if (__aba) { tabs.length = 0; tabs.push(__aba); } }
+        const tabs = await abaAlvo(comando);
         if (tabs.length === 0) { responder({ tipo: "erro", acao, mensagem: "Nenhuma aba ativa" }); return; }
         let campos = [];
         try { campos = JSON.parse(comando.campos_json || "[]"); }
@@ -1535,14 +1538,17 @@ async function executarComando(comando) {
             preenchidos.push({ seletor, ok: false, motivo: String(e), frame_id: frameId });
           }
         }
-        responder({ tipo: "ok", acao, resultados: preenchidos });
+        const confirmados = preenchidos.filter(c => c.ok).length;
+        responder({ tipo: confirmados ? "ok" : "erro", acao, resultados: preenchidos,
+                    preenchidos: confirmados, ...(confirmados ? {} : {
+                      mensagem: preenchidos[0]?.motivo || "Nenhum campo foi preenchido",
+                    }) });
         break;
       }
 
       // ── Envia (submit) um formulário da página ──
       case "submeter_formulario": {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (comando.bastidor) { const __aba = await abaBastidor(); if (__aba) { tabs.length = 0; tabs.push(__aba); } }
+        const tabs = await abaAlvo(comando);
         if (tabs.length === 0) { responder({ tipo: "erro", acao, mensagem: "Nenhuma aba ativa" }); return; }
         const indice = (typeof comando.indice === "number") ? comando.indice : null;
         const executarSubmit = (indice) => {

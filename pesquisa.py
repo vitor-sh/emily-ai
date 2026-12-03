@@ -904,7 +904,7 @@ def _tarefas_gratis(query: str, perfil: dict, foco: str) -> dict:
     import fontes_extras as fx
     nome = perfil["nome"]
     tarefas = {"wikipedia": lambda: fx.wikipedia(query, limite=1 if nome == "rápida" else 2)}
-    if foco in ("noticias", "tendencias") or nome == "profunda":
+    if not BRAVE_API_KEY or foco in ("noticias", "tendencias") or nome == "profunda":
         tarefas["noticias"] = lambda: fx.noticias_google(query, limite=8, dias=7 if foco == "noticias" else 0)
     if foco == "tendencias":
         tarefas["tendencias"] = lambda: fx.tendencias_google("BR", limite=20)

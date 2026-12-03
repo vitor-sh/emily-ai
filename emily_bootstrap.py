@@ -33,6 +33,33 @@ def _carregar_ambiente() -> None:
             load_dotenv(dotenv_path=caminho, override=False)
 
 
+def carregar_chave_busca_local() -> None:
+    """Carrega somente as chaves de busca do perfil selecionado."""
+    if os.name != "nt":
+        return
+    nomes = ("BRAVE_API_KEY", "YOUTUBE_API_KEY")
+    publico = os.getenv("EMILY_PUBLIC_MODE") == "1"
+    if publico:
+        for nome in nomes:
+            os.environ.pop(nome, None)
+    from dotenv import dotenv_values
+    from emily_paths import arquivo_dados
+
+    caminho = arquivo_dados("busca.env")
+    if publico:
+        from emily_primeiro_inicio import pasta_perfil
+        caminho = pasta_perfil() / "dados" / "busca.env"
+    try:
+        valores = dotenv_values(caminho, interpolate=False) if caminho.is_file() else {}
+    except (OSError, UnicodeError) as exc:
+        print(f"[PESQUISA] Não consegui ler busca.env ({type(exc).__name__})")
+        return
+    for nome in nomes:
+        chave = str(valores.get(nome) or "").strip()
+        if chave:
+            os.environ[nome] = chave
+
+
 def _validar_configuracao_privada() -> None:
     ausentes = [nome for nome in ("GROQ_API_KEY", "FISH_AUDIO_KEY", "EMILY_PONTE_TOKEN")
                 if not os.getenv(nome)]
@@ -42,10 +69,14 @@ def _validar_configuracao_privada() -> None:
 
 def _preparar_runtime() -> None:
     """Log e PATH precisam existir antes de qualquer import da aplicação."""
+    carregar_chave_busca_local()
     try:
         import servicos_runtime
 
         servicos_runtime.preparar_ambiente()
+        if getattr(sys, "frozen", False):
+            from navegador_interno import configurar_chromium_empacotado
+            configurar_chromium_empacotado()
     except Exception as e:  # noqa: BLE001
         print(f"[BOOTSTRAP] não normalizei o ambiente: {e}")
     try:

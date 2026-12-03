@@ -38,6 +38,7 @@ function criarVida(storage, downloads, enviados) {
   };
   const contexto = {
     chrome, console, Map, Promise, Object, Number, structuredClone,
+    WS_URL_PADRAO: 'ws://127.0.0.1:8765',
     enviarParaEmily(dados) { enviados.push(structuredClone(dados)); return true; },
   };
   vm.createContext(contexto);

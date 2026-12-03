@@ -31,6 +31,10 @@ def _preflight_privado() -> None:
 
 
 def iniciar() -> None:
+    if "--browser-preflight" in sys.argv:
+        import navegador_interno
+        navegador_interno.validar_empacotamento()
+        return
     import acesso_windows
     if (os.name == "nt" and getattr(sys, "frozen", False)
             and not ({"--config-preflight", "--gateway-preflight"} & set(sys.argv))

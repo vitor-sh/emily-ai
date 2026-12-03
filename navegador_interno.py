@@ -252,16 +252,39 @@ def _lancar_contexto(playwright, perfil: Path):
         str(perfil), headless=True, **comum)
 
 
+def configurar_chromium_empacotado() -> None:
+    raiz = getattr(sys, "_MEIPASS", None)
+    if raiz and (empacotado := Path(raiz) / "playwright-browsers").is_dir():
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(empacotado)
+
+
+def validar_empacotamento() -> None:
+    from tempfile import TemporaryDirectory
+
+    configurar_chromium_empacotado()
+    from playwright.sync_api import sync_playwright
+
+    with TemporaryDirectory(prefix="emily-chromium-") as perfil, sync_playwright() as p:
+        contexto = _lancar_contexto(p, Path(perfil))
+        try:
+            pagina = contexto.pages[0] if contexto.pages else contexto.new_page()
+            pagina.set_content("<title>Emily Chromium</title><input id='teste'>")
+            pagina.locator("#teste").fill("ok")
+            if pagina.locator("#teste").input_value() != "ok" or not pagina.screenshot():
+                raise RuntimeError("Chromium não conseguiu renderizar e interagir com a página de teste")
+        finally:
+            contexto.close()
+
+
 def _trabalhar() -> None:
+    global _thread
     contexto = None
     pagina = None
     erro_inicio = None
     ultimo_download = ""
     downloads_pendentes = []
     try:
-        empacotado = Path(getattr(sys, "_MEIPASS", "")) / "playwright-browsers"
-        if empacotado.is_dir():
-            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(empacotado)
+        configurar_chromium_empacotado()
         from playwright.sync_api import sync_playwright
         with sync_playwright() as playwright:
             # Cookies não podem morar no diretório do build/override no Fedora.
@@ -679,15 +702,18 @@ def _trabalhar() -> None:
                         futuro.set_result({"ok": False, "erro": str(exc)[:500]})
     except Exception as exc:
         erro_inicio = str(exc)[:500]
+        print(f"[NAVEGADOR] Não consegui iniciar o Chromium: {erro_inicio}")
     finally:
         if erro_inicio:
-            while True:
-                try:
-                    _, _, futuro, _ = _fila.get_nowait()
-                except queue.Empty:
-                    break
-                if not futuro.done():
-                    futuro.set_result({"ok": False, "erro": erro_inicio})
+            with _condicao:
+                while True:
+                    try:
+                        _, _, futuro, _ = _fila.get_nowait()
+                    except queue.Empty:
+                        break
+                    if not futuro.done():
+                        futuro.set_result({"ok": False, "erro": erro_inicio})
+                _thread = None
         if contexto:
             try:
                 contexto.close()
@@ -711,11 +737,11 @@ def comando(operacao: str, *parametros, timeout: float = 30,
                 "atual antes de agir, para não clicar no lugar errado.")}
         if origem == "usuario" and operacao not in SOMENTE_LEITURA | {"cursor", "cancelar_upload"}:
             _revisao_usuario += 1
+        futuro: Future = Future()
+        _fila.put((operacao, parametros, futuro, origem))
         if _thread is None or not _thread.is_alive():
             _thread = threading.Thread(target=_trabalhar, name="emily-browser", daemon=True)
             _thread.start()
-        futuro: Future = Future()
-        _fila.put((operacao, parametros, futuro, origem))
     try:
         return futuro.result(timeout=timeout)
     except TimeoutError:

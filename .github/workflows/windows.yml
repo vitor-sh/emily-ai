@@ -108,7 +108,7 @@ jobs:
         env:
           EMILY_TESTES_ISOLAR: "1"
           EMILY_PROVEDOR_LLM: claude
-        run: python -m pytest -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_tarefa_continuacao.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py
+        run: python -m pytest -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_tarefa_continuacao.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py testes/test_pesquisa_comando_windows.py
       - name: Credenciais somente na etapa de build
         shell: pwsh
         env:
@@ -150,7 +150,7 @@ jobs:
           $tag = "windows-v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
-          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Economia de tokens e retomada resiliente de tarefas; correções Oracle 210 para sessões, simulação e testes focados. OpenAI via OmniRoute local no perfil privado configurado. O perfil sem senha mantém provedores próprios, incluindo endpoints compatíveis com OpenAI e Ollama. O instalador inclui os recursos HTTPS e o perfil privado cifrado."
+          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Chromium do navegador interno testado no executável empacotado. Extensão 2.4.2 corrige o alvo dos formulários e informa quando o navegador não confirma um comando. A busca aceita chaves locais por perfil no arquivo busca.env e usa fontes públicas quando não há chave da Brave."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
       - name: Resumo do build

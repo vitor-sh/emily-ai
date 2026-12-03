@@ -173,6 +173,8 @@ def main() -> int:
     exe = RAIZ / "dist" / "Emily" / "Emily.exe"
     if not exe.is_file():
         raise RuntimeError("PyInstaller não gerou Emily.exe")
+    if not (exe.parent / "_internal" / "playwright-browsers").is_dir():
+        raise RuntimeError("Chromium do Playwright não entrou no pacote")
     for obrigatorio in ("emilyimage.png", "web/index.html", "web/acesso.html",
                         "web/acesso.js", "web/acesso.css", "installer/emily.ico",
                         "acesso-privado.json", "certifi/cacert.pem"):
@@ -189,6 +191,8 @@ def main() -> int:
     subprocess.run([str(exe)], cwd=RAIZ, env={**ambiente, "EMILY_PREFLIGHT": "1"},
                    timeout=180, check=True)
     validar_perfil_publico(exe, ambiente)
+    subprocess.run([str(exe), "--browser-preflight"], cwd=RAIZ, env=ambiente,
+                   timeout=90, check=True)
     subprocess.run([str(exe), "--gateway-preflight"], cwd=RAIZ,
                    env={**ambiente, "EMILY_BROWSER_PERMANENTE": "0",
                         "EMILY_HK_PERMANENTE": "0"}, timeout=60, check=True)
