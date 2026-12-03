@@ -81,7 +81,7 @@ def consultar_github(abrir=urlopen) -> dict:
     return estado
 
 
-def baixar_github(abrir=urlopen) -> Path | None:
+def baixar_github(abrir=urlopen, progresso=None) -> Path | None:
     """Prepara um instalador verificável sem iniciar nem fechar a Emily."""
     release = _release_windows(abrir)
     atual = str(_metadados_pacote().get("version") or "")
@@ -90,10 +90,22 @@ def baixar_github(abrir=urlopen) -> Path | None:
     _, asset = release
     destino = arquivo_dados("updates") / asset["nome"]
     destino.parent.mkdir(parents=True, exist_ok=True)
+    emitir = progresso or (lambda **estado: None)
+    total = asset["tamanho"]
+    try:
+        if destino.stat().st_size == total:
+            emitir(etapa="verificando_cache", baixado=total, total=total)
+            with destino.open("rb") as cache:
+                if hashlib.file_digest(cache, "sha256").hexdigest() == asset["sha256"]:
+                    return destino
+    except OSError:
+        pass
     temporario = None
     try:
         digest = hashlib.sha256()
         baixado = 0
+        emitir(etapa="baixando", baixado=0, total=total)
+        pct_anterior = 0
         with abrir(asset["url"], timeout=60) as remoto:
             with tempfile.NamedTemporaryFile(dir=destino.parent, suffix=".download", delete=False) as saida:
                 temporario = Path(saida.name)
@@ -103,6 +115,11 @@ def baixar_github(abrir=urlopen) -> Path | None:
                         raise ValueError("O download excedeu o tamanho publicado.")
                     digest.update(bloco)
                     saida.write(bloco)
+                    pct = baixado * 100 // total
+                    if pct != pct_anterior:
+                        emitir(etapa="baixando", baixado=baixado, total=total)
+                        pct_anterior = pct
+        emitir(etapa="verificando", baixado=baixado, total=total)
         if baixado != asset["tamanho"] or digest.hexdigest() != asset["sha256"]:
             raise ValueError("O instalador baixado não passou na verificação de integridade.")
         os.replace(temporario, destino)
@@ -112,28 +129,77 @@ def baixar_github(abrir=urlopen) -> Path | None:
             temporario.unlink(missing_ok=True)
 
 
-def instalar_ao_fechar(instalador: Path) -> None:
-    """O setup começa após a saída do app e reabre a instalação atual."""
-    def ps(valor: str) -> str:
-        return "'" + valor.replace("'", "''") + "'"
+def _ps(valor) -> str:
+    return "'" + str(valor).replace("'", "''") + "'"
 
-    instalada = Path(sys.executable).resolve().parent
-    argumentos = subprocess.list2cmdline([
-        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-        f"/DIR={instalada}", f"/LOG={instalador.with_suffix('.log')}",
-    ])
-    script = (f"if (Get-Process -Id {os.getpid()} -ErrorAction SilentlyContinue) {{ "
-              f"Wait-Process -Id {os.getpid()} -Timeout 45 -ErrorAction Stop }}; "
-              f"Start-Process -FilePath {ps(str(instalador))} -ArgumentList {ps(argumentos)} -WindowStyle Hidden")
-    comando = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+
+def _ambiente_windows_limpo() -> dict:
     nomes = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "TEMP", "TMP",
              "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE",
              "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
              "USERNAME", "USERDOMAIN", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"}
-    ambiente = {k: v for k, v in os.environ.items() if k.upper() in nomes}
+    return {k: v for k, v in os.environ.items() if k.upper() in nomes}
+
+
+def _lancador_ao_fechar(executavel: Path, corpo: str, log: Path, *, termino_pid=None,
+                       argumentos=()):
+    log.parent.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid() if termino_pid is None else termino_pid
+    reabrir = f"Start-Process -FilePath {_ps(executavel)} -WorkingDirectory {_ps(executavel.parent)}"
+    if argumentos:
+        reabrir += " -ArgumentList " + _ps(subprocess.list2cmdline(argumentos))
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$log = {_ps(log)}
+$fechou = $false
+try {{
+    $anterior = Get-Process -Id {pid} -ErrorAction SilentlyContinue
+    if ($anterior) {{ Wait-Process -InputObject $anterior -Timeout 60 }}
+    $fechou = $true
+    {corpo}
+    {reabrir}
+    try {{ [IO.File]::AppendAllText($log, "Processo da Emily iniciado.`r`n") }} catch {{}}
+}} catch {{
+    $mensagem = $_.Exception.Message
+    try {{ [IO.File]::AppendAllText($log, $mensagem + "`r`n") }} catch {{}}
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show($mensagem + "`r`n`r`nLog: " + $log,
+        'Emily', [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Error)
+    if ($fechou -and (Test-Path -LiteralPath {_ps(executavel)})) {{
+        try {{ {reabrir} }} catch {{ [IO.File]::AppendAllText($log, $_.Exception.Message + "`r`n") }}
+    }}
+}}
+"""
+    comando = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", comando],
-                     env=ambiente, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    ambiente = _ambiente_windows_limpo()
+    ambiente["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    ambiente["EMILY_INICIAR_OCULTA"] = "0"
+    return subprocess.Popen(
+        [str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", comando],
+        env=ambiente, cwd=log.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def reiniciar_ao_fechar() -> None:
+    _lancador_ao_fechar(Path(sys.executable).resolve(), "",
+                       arquivo_dados("updates") / "reinicio.log")
+
+
+def instalar_ao_fechar(instalador: Path) -> None:
+    """Mostra a instalação, confere o código de saída e reabre a Emily."""
+    executavel = Path(sys.executable).resolve()
+    log_setup = instalador.with_suffix(".log")
+    argumentos = subprocess.list2cmdline([
+        "/SP-", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS", "/EMILYUPDATE=1",
+        f"/DIR={executavel.parent}", f"/LOG={log_setup}",
+    ])
+    corpo = (f"$setup = Start-Process -FilePath {_ps(instalador)} -ArgumentList {_ps(argumentos)} "
+             f"-WorkingDirectory {_ps(instalador.parent)} -Wait -PassThru\n"
+             f"    if ($setup.ExitCode -ne 0) {{ throw ('A instalação da Emily falhou (código ' + "
+             f"$setup.ExitCode + '). Detalhes: ' + {_ps(log_setup)}) }}\n"
+             "    $env:EMILY_ATUALIZACAO_CONCLUIDA = '1'")
+    _lancador_ao_fechar(executavel, corpo, instalador.with_suffix(".atualizacao.log"))
 
 
 def _config() -> dict:

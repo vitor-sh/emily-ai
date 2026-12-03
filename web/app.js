@@ -4652,6 +4652,7 @@ window.Emily = {
         if (d.cid !== ESTADO.atual || ESTADO.tela !== 'chat') return;
       }
       switch (evento) {
+        case 'atualizacao_progresso': pintarProgressoAtualizacao(d); break;
         case 'turno_ao_vivo_fim': {
           const eraAqui = d.cid === ESTADO.atual && ESTADO.tela === 'chat';
           ESTADO.turnoCid = null;
@@ -5797,6 +5798,30 @@ async function tvEvento(d) {
 
 let versaoWindowsAvisada = '';
 
+function pintarProgressoAtualizacao(estado) {
+  const barra = $('#atualizacao-barra');
+  if (!barra || $('#atualizacao-fundo').hidden) return;
+  const texto = $('#atualizacao-texto');
+  const total = Number(estado.total || 0);
+  if (estado.etapa === 'baixando' && total > 0) {
+    const pct = Math.max(0, Math.min(100, Math.floor(estado.baixado * 100 / total)));
+    barra.classList.add('conhecido');
+    barra.style.setProperty('--percentual', `${pct}%`);
+    barra.setAttribute('aria-valuenow', pct);
+    const mib = n => (n / 1048576).toFixed(1).replace('.', ',');
+    texto.textContent = `Baixando • ${pct}% · ${mib(estado.baixado)} de ${mib(total)} MiB`;
+    return;
+  }
+  barra.classList.remove('conhecido');
+  barra.removeAttribute('aria-valuenow');
+  const rotulos = {
+    verificando_cache: 'Conferindo o instalador já baixado…',
+    verificando: 'Verificando o tamanho e a integridade do download…',
+    fechando: 'Instalador verificado. Fechando a Emily para instalar…',
+  };
+  if (rotulos[estado.etapa]) texto.textContent = rotulos[estado.etapa];
+}
+
 function mostrarAtualizacaoWindows(estado) {
   const fundo = $('#atualizacao-fundo');
   if (!fundo || !fundo.hidden) return;
@@ -5821,6 +5846,7 @@ function mostrarAtualizacaoWindows(estado) {
     fechar.hidden = true;
     fundo.classList.remove('aguardando');
     titulo.textContent = 'Atualizando a Emily';
+    pintarProgressoAtualizacao({ etapa: 'preparando' });
     texto.textContent = 'Baixando e verificando o instalador. Depois, a Emily vai fechar e reabrir.';
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const resposta = await api('emily_atualizar_aplicar', { teto: 1800000 })
@@ -5851,6 +5877,7 @@ async function checarAtualizacaoAoAbrir() {
     return;
   }
   if (estado?.modo_windows) {
+    if (estado.atualizacao_concluida) toast(`Emily ${estado.versao} atualizada.`, 'ok');
     if (estado.verificar) mostrarAtualizacaoWindows(estado);
     // Cada instalação consulta o mesmo feed também enquanto fica na bandeja.
     setInterval(async () => {

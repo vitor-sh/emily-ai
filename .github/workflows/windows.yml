@@ -144,6 +144,28 @@ jobs:
         run: |
           python build_emily_windows.py --version "1.1.${{ github.run_number }}" --gateway-url "${{ vars.EMILY_SYNC_URL }}" *>&1 | Tee-Object build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Ensaiar instalação gerenciada pelo atualizador
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          VERSION: 1.1.${{ github.run_number }}
+        run: |
+          $setup = (Get-Item "dist/installer/Emily-Setup-$env:VERSION.exe").FullName
+          $destino = Join-Path $env:RUNNER_TEMP 'Emily teste atualizacao'
+          $log = Join-Path $env:RUNNER_TEMP 'emily-setup-teste.log'
+          $argumentos = @('/SP-', '/VERYSILENT', '/NORESTART', '/EMILYUPDATE=1', ('/DIR="{0}"' -f $destino), ('/LOG="{0}"' -f $log))
+          $processo = Start-Process -FilePath $setup -ArgumentList $argumentos -PassThru -Wait
+          if ($processo.ExitCode -ne 0) {
+            Get-Content -LiteralPath $log -Tail 35 -ErrorAction SilentlyContinue
+            throw "Instalador encerrou com código $($processo.ExitCode)."
+          }
+          $exe = Join-Path $destino 'Emily.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'A instalação de teste ficou sem o executável.' }
+          $metadados = Get-Content -LiteralPath (Join-Path $destino '_internal/windows-release.json') -Raw | ConvertFrom-Json
+          if ($metadados.version -ne $env:VERSION) { throw 'O instalador não aplicou a versão publicada.' }
+          if (Get-Process Emily -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
+            throw 'O instalador gerenciado abriu uma segunda instância por conta própria.'
+          }
       - name: Publicar instalador para download
         if: success()
         shell: pwsh
@@ -156,7 +178,7 @@ jobs:
           $tag = "windows-v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
-          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Captura direcionada de janelas do Windows e abas do Chrome/Brave. Para parear a extensão 2.4.3, copie o token em Configurações > Extensão do navegador; o mesmo token é reutilizado neste PC."
+          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Atualizações mostram progresso de download e instalação, reaproveitam o instalador verificado e reabrem a Emily após a conclusão. A ação Reiniciar usa o mesmo lançador do Windows."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
       - name: Resumo do build

@@ -1132,7 +1132,7 @@ class Api:
 
     def editor_ai_reiniciar(self, _clique_direto: bool = False) -> dict:
         try:
-            import subprocess, sys, shutil
+            import subprocess, sys
             assistant=self._editor_assistente()
             if not self._editor_ai_restart_pending: return {"ok":False,"error":"Não há alteração Python aguardando reinício."}
             if (assistant.state().get('job') or {}).get('running'): return {"ok":False,"error":"Espere a tarefa do editor terminar."}
@@ -1146,7 +1146,10 @@ class Api:
             if getattr(self._j, '_editor_dirty', False): return {"ok":False,"error":"Salve as alterações visuais antes de reiniciar."}
             env=os.environ.copy(); env['EMILY_INICIAR_OCULTA']='0';env['PYINSTALLER_RESET_ENVIRONMENT']='1'
             argv=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(assistant.root/'main.py')]
-            if os.name=='nt':
+            if os.name == 'nt' and getattr(sys, 'frozen', False):
+                import windows_update
+                windows_update.reiniciar_ao_fechar()
+            elif os.name=='nt':
                 import base64
                 def quoted(t): return "'"+str(t).replace("'","''")+"'"
                 script=f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Process -FilePath {quoted(argv[0])} -WorkingDirectory {quoted(os.getcwd())}"
@@ -1590,6 +1593,8 @@ class Api:
             return {"verificar": False}
         self._atualizacao_auto_consultada = True
         estado = self.emily_atualizacao_estado()
+        if estado.get("modo_windows"):
+            estado["atualizacao_concluida"] = os.environ.pop("EMILY_ATUALIZACAO_CONCLUIDA", "") == "1"
         estado["verificar"] = bool(estado.get("em_pacote")
                                    and estado.get("origem_ok")
                                    and estado.get("quantos", 0) > 0)
@@ -1630,12 +1635,14 @@ class Api:
                 import windows_update
                 if impedimento := self._impedimento_atualizacao_windows():
                     return impedimento
-                instalador = windows_update.baixar_github()
+                instalador = windows_update.baixar_github(
+                    progresso=lambda **dados: self._j._push("atualizacao_progresso", dados))
                 if instalador is None:
                     return "Nenhuma versão nova verificável foi encontrada no GitHub."
                 if impedimento := self._impedimento_atualizacao_windows():
                     return impedimento
                 windows_update.instalar_ao_fechar(instalador)
+                self._j._push("atualizacao_progresso", {"etapa": "fechando"})
                 threading.Timer(0.5, self._j._tray_sair).start()
                 return "OK Atualização iniciada. A Emily reabrirá depois de instalar."
             import atualizador_emily

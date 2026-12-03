@@ -59,9 +59,9 @@ Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/si
 ; runasoriginaluser: se o instalador for aberto como administrador, a Emily
 ; ainda abre como o usuário normal. Senão as pastas de dados nascem com dono
 ; administrador e depois a Emily comum não consegue gravar nelas.
-Filename: "{app}\Emily.exe"; Parameters: "--gateway"; Flags: nowait runasoriginaluser
-Filename: "{app}\Emily.exe"; Description: "Abrir Emily"; Flags: postinstall nowait skipifsilent runasoriginaluser
-Filename: "{app}\Emily.exe"; Flags: nowait skipifnotsilent runasoriginaluser
+Filename: "{app}\Emily.exe"; Parameters: "--gateway"; Flags: nowait runasoriginaluser; Check: DeveAbrirEmily
+Filename: "{app}\Emily.exe"; Description: "Abrir Emily"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: DeveAbrirEmily
+Filename: "{app}\Emily.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: DeveAbrirEmily
 
 [Code]
 var
@@ -71,6 +71,11 @@ function DeveCriarAtalhoDesktop: Boolean;
 begin
   Result := WizardIsTaskSelected('desktopicon') or
     FileExists(ExpandConstant('{autodesktop}\Emily.lnk'));
+end;
+
+function DeveAbrirEmily: Boolean;
+begin
+  Result := ExpandConstant('{param:EMILYUPDATE|0}') <> '1';
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -95,4 +100,6 @@ begin
     WizardForm.StatusLabel.Caption := 'Instalando os recursos da Emily...'
   else
     WizardForm.StatusLabel.Caption := 'Finalizando os atalhos e integrações...';
+  WizardForm.StatusLabel.Caption := WizardForm.StatusLabel.Caption + ' ' +
+    IntToStr(Round(100.0 * CurProgress / MaxProgress)) + '%';
 end;

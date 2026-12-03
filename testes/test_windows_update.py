@@ -6,6 +6,10 @@ import hashlib
 import base64
 import io
 import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -108,6 +112,10 @@ def test_github_publico_sem_token_e_sem_instalar_ao_consultar(monkeypatch, tmp_p
     assert len(chamadas) == 1 and list(tmp_path.iterdir()) == []
     destino = windows_update.baixar_github(abrir)
     assert destino.read_bytes() == pacote
+    chamadas.clear()
+    etapas = []
+    assert windows_update.baixar_github(abrir, progresso=lambda **e: etapas.append(e)) == destino
+    assert len(chamadas) == 1 and etapas[0]["etapa"] == "verificando_cache"
     dados[-1]["assets"][0]["digest"] = "sha256:" + "0" * 64
     with pytest.raises(ValueError, match="integridade"):
         windows_update.baixar_github(abrir)
@@ -131,5 +139,39 @@ def test_instalacao_espera_saida_e_nao_herda_chaves(monkeypatch, tmp_path):
     cmd, kw = execucoes[0]
     script = base64.b64decode(cmd[-1]).decode("utf-16le")
     assert script.index("Wait-Process") < script.index("Start-Process")
-    assert "/VERYSILENT" in script and "/DIR=" in script
+    assert "/SILENT" in script and "/DIR=" in script and "/EMILYUPDATE=1" in script
+    assert "-Wait -PassThru" in script and "$setup.ExitCode" in script
     assert "EMILY_PONTE_TOKEN" not in kw["env"] and "BRAVE_API_KEY" not in kw["env"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Executa Windows PowerShell")
+def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path):
+    pasta = tmp_path / "Emily com espaços e apóstrofo '"
+    pasta.mkdir()
+    concluido = pasta / "reiniciou.txt"
+    script = pasta / "abrir jane la.py"
+    script.write_text("from pathlib import Path\nimport sys\nPath(sys.argv[1]).write_text('ok')\n",
+                      encoding="utf-8")
+    log = pasta / "reinicio.log"
+    pai = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+    helper = None
+    try:
+        helper = windows_update._lancador_ao_fechar(
+            Path(sys.executable), "", log, termino_pid=pai.pid,
+            argumentos=[str(script), str(concluido)])
+        time.sleep(0.6)
+        assert not concluido.exists()
+        pai.terminate()
+        pai.wait(timeout=5)
+        assert helper.wait(timeout=20) == 0
+        limite = time.monotonic() + 5
+        while not concluido.is_file() and time.monotonic() < limite:
+            time.sleep(0.05)
+        assert concluido.read_text() == "ok"
+    finally:
+        if pai.poll() is None:
+            pai.kill()
+            pai.wait()
+        if helper is not None and helper.poll() is None:
+            helper.kill()
+            helper.wait()

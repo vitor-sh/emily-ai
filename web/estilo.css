@@ -121,6 +121,7 @@ body.carregando { opacity: 0; }
   display: block; width: 35%; height: 100%; border-radius: inherit;
   background: var(--acento); animation: atualizacao-andar 1.2s ease-in-out infinite alternate;
 }
+.atualizacao-progresso.conhecido span { width: var(--percentual, 0%); animation: none; transition: width .18s ease; }
 .atualizacao-cartao strong { display: block; font-size: 15px; font-weight: 600; }
 .atualizacao-cartao p { margin-top: 7px; font-size: 12px; color: var(--txt-2); overflow-wrap: anywhere; }
 .atualizacao-fundo.falha .atualizacao-simbolo { color: var(--aviso); }
