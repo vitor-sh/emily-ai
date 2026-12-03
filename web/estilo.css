@@ -124,6 +124,8 @@ body.carregando { opacity: 0; }
 .atualizacao-cartao strong { display: block; font-size: 15px; font-weight: 600; }
 .atualizacao-cartao p { margin-top: 7px; font-size: 12px; color: var(--txt-2); overflow-wrap: anywhere; }
 .atualizacao-fundo.falha .atualizacao-simbolo { color: var(--aviso); }
+.atualizacao-fundo.aguardando .atualizacao-progresso { visibility: hidden; }
+.atualizacao-fundo.aguardando .atualizacao-simbolo svg { animation: none; }
 .atualizacao-fundo.falha .atualizacao-simbolo svg,
 .atualizacao-fundo.falha .atualizacao-progresso span { animation: none; }
 .atualizacao-fechar {

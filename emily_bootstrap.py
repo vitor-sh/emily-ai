@@ -127,14 +127,6 @@ def iniciar() -> None:
 
         raise SystemExit(atualizador_emily.rodar_preflight())
 
-    if os.name == "nt" and getattr(sys, "frozen", False) and os.getenv("EMILY_PUBLIC_MODE") != "1":
-        try:
-            import windows_update
-            if windows_update.verificar_e_instalar():
-                return
-        except Exception as exc:
-            print(f"[BOOTSTRAP] atualização Windows adiada: {exc}")
-
     # Import intencional: todo o boot da aplicação ainda vive no main.py.
     # No pacote, o runtime hook dá prioridade ao main.py solto em _internal.
     __import__("main")

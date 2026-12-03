@@ -90,13 +90,6 @@ def iniciar() -> None:
     if os.getenv("EMILY_PREFLIGHT"):
         import atualizador_emily
         raise SystemExit(atualizador_emily.rodar_preflight())
-    if os.name == "nt" and getattr(sys, "frozen", False) and os.getenv("EMILY_PUBLIC_MODE") != "1":
-        try:
-            import windows_update
-            if windows_update.verificar_e_instalar():
-                return
-        except Exception as exc:
-            print(f"[BOOTSTRAP] atualização Windows adiada: {exc}")
     import main  # noqa: F401 — mantém o ponto de entrada original
 
 

@@ -8,14 +8,14 @@ interface, Playwright Chromium, `ffmpeg.exe` e o instalador offline do WebView2.
 Cria atalhos e inicia o gateway do Android no login do usuário. Memória, agenda,
 perfil Discord, TV e dados da memória unificada ficam em `%LOCALAPPDATA%\Emily`.
 
-Ao abrir, o app consulta `/windows/update` no gateway Fedora. Se existir versão
-maior, baixa o instalador inteiro, confere tamanho e SHA-256, instala e reabre.
-Depois da ativação única descrita abaixo, também consulta `/windows/code-update`:
-mudanças nos módulos Python e nos recursos da interface vêm em um ZIP menor,
-validado por SHA-256 e por um ensaio do próprio `Emily.exe`, sem refazer o setup.
-O script de ativação não é repetido: após uma versão de código ser aprovada e
-publicada no gateway Fedora, o Windows confere o feed ao abrir, aplica a versão
-e reabre automaticamente. Não há verificação durante uma conversa em andamento.
+Ao abrir e periodicamente, o app consulta os Releases públicos do repositório `vitor-sh/emily-ai`
+no GitHub. Quando há uma versão Windows superior, oferece **Atualizar e
+reiniciar** ou **Mais tarde**. A seção **Configurações → Atualização** permite
+voltar à decisão. O app baixa o instalador após confirmação, valida tamanho e
+SHA-256 publicado pelo GitHub, fecha a instalação atual e aplica o setup nela.
+Esse fluxo atende os perfis privado e público sem token ou gateway. Instalações
+anteriores que só conhecem o feed do gateway precisam receber uma vez um
+instalador com esse mecanismo.
 Chats, fatos do `memoria.json`, foto de perfil e preferências fazem sincronização
 bidirecional a cada 30 s
 com o mesmo gateway usado pelo Android. Quando a janela Windows fecha, o
@@ -80,7 +80,7 @@ ficam preservados.
 
 ## Publicar uma versão posterior
 
-### Mudanças de código e interface sem recompilar
+### Feed legado para instalações antigas
 
 O instalador 1.0.2 já contém o runtime hook que aceita módulos Python soltos
 em `_internal`. A versão instalada originalmente só sabe consultar instaladores;

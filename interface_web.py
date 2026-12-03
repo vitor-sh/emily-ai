@@ -1577,7 +1577,7 @@ class Api:
         try:
             if os.name == "nt" and getattr(sys, "frozen", False):
                 import windows_update
-                return windows_update.consultar()
+                return windows_update.consultar_github()
             import atualizador_emily
             return atualizador_emily.estado_atualizacao()
         except Exception as e:  # noqa: BLE001
@@ -1589,13 +1589,37 @@ class Api:
         if self._atualizacao_auto_consultada:
             return {"verificar": False}
         self._atualizacao_auto_consultada = True
-        if os.name == "nt" and getattr(sys, "frozen", False):
-            return {"verificar": False}
         estado = self.emily_atualizacao_estado()
         estado["verificar"] = bool(estado.get("em_pacote")
                                    and estado.get("origem_ok")
                                    and estado.get("quantos", 0) > 0)
         return estado
+
+    def _impedimento_atualizacao_windows(self) -> str:
+        import agente_ui
+
+        if self._demo_ativo():
+            return "Saia do Modo Demo para atualizar."
+        if self._j._sair_de_verdade:
+            return "A Emily já está encerrando."
+        android = getattr(self, "_android_editor", None)
+        if getattr(self._j, "_editor_dirty", False) or (android and android.open):
+            return "Salve e feche as alterações do editor antes de atualizar."
+        editor = getattr(self, "_editor_ai", None)
+        ocupado = getattr(self._j, "_ultimo_status", ("aguardando",))[0]
+        if (ocupado in {"ocupada", "pensando", "falando", "ouvindo", "gravando"}
+                or agente_ui.estado_agente_ui().get("ativo")
+                or (editor and (editor.state().get("job") or {}).get("running"))):
+            return "Espere a Emily terminar a tarefa em andamento antes de atualizar."
+        return ""
+
+    def emily_atualizacao_aviso_windows(self) -> dict:
+        """Adia o aviso periódico enquanto houver trabalho ativo na janela."""
+        if os.name != "nt" or not getattr(sys, "frozen", False):
+            return {}
+        if self._impedimento_atualizacao_windows():
+            return {}
+        return self.emily_atualizacao_estado()
 
     def emily_atualizar_aplicar(self) -> str:
         """Valida e aplica o código da pasta do projeto; reinicia em seguida."""
@@ -1604,12 +1628,16 @@ class Api:
         try:
             if os.name == "nt" and getattr(sys, "frozen", False):
                 import windows_update
-                if windows_update.verificar_e_instalar():
-                    # O setup substitui Emily.exe e _internal; liberar a janela
-                    # antes da cópia evita arquivo em uso e processo duplicado.
-                    threading.Timer(0.5, self._j._tray_sair).start()
-                    return "OK Atualização iniciada; a Emily reabrirá após atualizar."
-                return "Nenhuma versão nova disponível ou download indisponível."
+                if impedimento := self._impedimento_atualizacao_windows():
+                    return impedimento
+                instalador = windows_update.baixar_github()
+                if instalador is None:
+                    return "Nenhuma versão nova verificável foi encontrada no GitHub."
+                if impedimento := self._impedimento_atualizacao_windows():
+                    return impedimento
+                windows_update.instalar_ao_fechar(instalador)
+                threading.Timer(0.5, self._j._tray_sair).start()
+                return "OK Atualização iniciada. A Emily reabrirá depois de instalar."
             import atualizador_emily
             return atualizador_emily.aplicar_atualizacao()
         except Exception as e:  # noqa: BLE001

@@ -2,24 +2,144 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import requests
 
 from emily_paths import arquivo_dados
 
+_REPOSITORIO = "vitor-sh/emily-ai"
+_RELEASES = f"https://api.github.com/repos/{_REPOSITORIO}/releases"
+_TAG_WINDOWS = re.compile(r"windows-v(\d+\.\d+\.\d+)")
+_TAMANHO_MAXIMO = 2 * 1024 ** 3
+
+
+def _metadados_pacote() -> dict:
+    raiz = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    try:
+        dados = json.loads((raiz / "windows-release.json").read_text(encoding="utf-8"))
+        return dados if isinstance(dados, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _release_windows(abrir) -> tuple[str, dict] | None:
+    url = _RELEASES + "?" + urlencode({"per_page": 30})
+    pedido = Request(url, headers={"Accept": "application/vnd.github+json"})
+    with abrir(pedido, timeout=18) as resposta:
+        releases = json.load(resposta)
+    if not isinstance(releases, list):
+        raise ValueError("lista de versões inválida")
+    candidatas = []
+    for release in releases:
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        tag = str(release.get("tag_name") or "")
+        if not (achado := _TAG_WINDOWS.fullmatch(tag)):
+            continue
+        versao = achado.group(1)
+        nome = f"Emily-Setup-{versao}.exe"
+        url = f"https://github.com/{_REPOSITORIO}/releases/download/{tag}/{nome}"
+        for asset in release.get("assets", []):
+            if asset.get("name") != nome or asset.get("state") != "uploaded":
+                continue
+            if asset.get("browser_download_url") != url:
+                raise ValueError("endereço inesperado do instalador")
+            digest = str(asset.get("digest") or "")
+            tamanho = asset.get("size")
+            if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                    or type(tamanho) is not int or not 0 < tamanho <= _TAMANHO_MAXIMO):
+                continue
+            candidatas.append((versao, {"nome": nome, "url": url,
+                                         "tamanho": tamanho, "sha256": digest[7:]}))
+    return max(candidatas, key=lambda item: _versao(item[0]), default=None)
+
+
+def consultar_github(abrir=urlopen) -> dict:
+    atual = str(_metadados_pacote().get("version") or "")
+    estado = {"em_pacote": True, "modo_windows": True, "origem_ok": False,
+              "versao": atual, "versao_publicada": "", "quantos": 0}
+    try:
+        release = _release_windows(abrir)
+        if release is None:
+            raise ValueError("nenhum instalador Windows verificável")
+        publicada, _ = release
+        estado.update(origem_ok=True, versao_publicada=publicada,
+                      quantos=int(_versao(publicada) > _versao(atual)))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        estado["erro"] = f"Não consegui consultar as versões do GitHub ({type(exc).__name__})."
+    return estado
+
+
+def baixar_github(abrir=urlopen) -> Path | None:
+    """Prepara um instalador verificável sem iniciar nem fechar a Emily."""
+    release = _release_windows(abrir)
+    atual = str(_metadados_pacote().get("version") or "")
+    if release is None or _versao(release[0]) <= _versao(atual):
+        return None
+    _, asset = release
+    destino = arquivo_dados("updates") / asset["nome"]
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    temporario = None
+    try:
+        digest = hashlib.sha256()
+        baixado = 0
+        with abrir(asset["url"], timeout=60) as remoto:
+            with tempfile.NamedTemporaryFile(dir=destino.parent, suffix=".download", delete=False) as saida:
+                temporario = Path(saida.name)
+                for bloco in iter(lambda: remoto.read(1024 * 1024), b""):
+                    baixado += len(bloco)
+                    if baixado > asset["tamanho"]:
+                        raise ValueError("O download excedeu o tamanho publicado.")
+                    digest.update(bloco)
+                    saida.write(bloco)
+        if baixado != asset["tamanho"] or digest.hexdigest() != asset["sha256"]:
+            raise ValueError("O instalador baixado não passou na verificação de integridade.")
+        os.replace(temporario, destino)
+        return destino
+    finally:
+        if temporario is not None:
+            temporario.unlink(missing_ok=True)
+
+
+def instalar_ao_fechar(instalador: Path) -> None:
+    """O setup começa após a saída do app e reabre a instalação atual."""
+    def ps(valor: str) -> str:
+        return "'" + valor.replace("'", "''") + "'"
+
+    instalada = Path(sys.executable).resolve().parent
+    argumentos = subprocess.list2cmdline([
+        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+        f"/DIR={instalada}", f"/LOG={instalador.with_suffix('.log')}",
+    ])
+    script = (f"if (Get-Process -Id {os.getpid()} -ErrorAction SilentlyContinue) {{ "
+              f"Wait-Process -Id {os.getpid()} -Timeout 45 -ErrorAction Stop }}; "
+              f"Start-Process -FilePath {ps(str(instalador))} -ArgumentList {ps(argumentos)} -WindowStyle Hidden")
+    comando = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    nomes = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "TEMP", "TMP",
+             "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE",
+             "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+             "USERNAME", "USERDOMAIN", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"}
+    ambiente = {k: v for k, v in os.environ.items() if k.upper() in nomes}
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", comando],
+                     env=ambiente, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
 
 def _config() -> dict:
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    caminho = base / "windows-release.json"
+    dados = _metadados_pacote()
     try:
-        dados = json.loads(caminho.read_text(encoding="utf-8"))
-        if os.name == "nt":
+        if dados and os.name == "nt":
             # A Oracle fica sempre ligada e guarda instalador e código do
             # Windows; o gateway do Fedora só serve de reserva quando a Oracle
             # não está configurada (com o Fedora desligado ele nem responde).

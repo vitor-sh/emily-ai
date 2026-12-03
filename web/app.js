@@ -5789,6 +5789,51 @@ async function tvEvento(d) {
    num preflight e só então aplica e reinicia. No modo fonte, a seção
    mostra que as mudanças já valem ao reiniciar. */
 
+let versaoWindowsAvisada = '';
+
+function mostrarAtualizacaoWindows(estado) {
+  const fundo = $('#atualizacao-fundo');
+  if (!fundo || !fundo.hidden) return;
+  versaoWindowsAvisada = estado.versao_publicada;
+  const titulo = $('#atualizacao-titulo');
+  const texto = $('#atualizacao-texto');
+  const aplicar = $('#atualizacao-aplicar');
+  const fechar = $('#atualizacao-fechar');
+  fundo.classList.remove('falha');
+  fundo.classList.add('aguardando');
+  titulo.textContent = `Emily ${estado.versao_publicada} disponível`;
+  texto.textContent = 'Atualize agora ou volte depois em Configurações → Atualização.';
+  aplicar.hidden = false;
+  fechar.hidden = false;
+  fechar.textContent = 'Mais tarde';
+  fechar.onclick = () => {
+    fundo.hidden = true;
+    aplicar.hidden = true;
+  };
+  aplicar.onclick = async () => {
+    aplicar.hidden = true;
+    fechar.hidden = true;
+    fundo.classList.remove('aguardando');
+    titulo.textContent = 'Atualizando a Emily';
+    texto.textContent = 'Baixando e verificando o instalador. Depois, a Emily vai fechar e reabrir.';
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const resposta = await api('emily_atualizar_aplicar', { teto: 1800000 })
+      .catch(e => `Falha ao atualizar: ${e.message || e}`);
+    if (String(resposta || '').startsWith('OK')) {
+      titulo.textContent = 'Instalador verificado';
+      texto.textContent = 'Fechando a Emily para instalar a atualização…';
+      return;
+    }
+    fundo.classList.add('falha');
+    titulo.textContent = 'Atualização adiada';
+    texto.textContent = String(resposta || 'Não consegui atualizar.').slice(0, 400);
+    fechar.textContent = 'Continuar usando a Emily';
+    fechar.hidden = false;
+  };
+  fundo.hidden = false;
+  aplicar.focus();
+}
+
 async function checarAtualizacaoAoAbrir() {
   // A API reserva esta checagem ao primeiro carregamento completo do processo.
   // Reabrir pela bandeja ou recarregar a WebView não deve repetir o ensaio.
@@ -5797,6 +5842,17 @@ async function checarAtualizacaoAoAbrir() {
     estado = await api('emily_atualizacao_inicio', { teto: 30000 });
   } catch (e) {
     console.warn('[emily] checagem de atualização indisponível:', e);
+    return;
+  }
+  if (estado?.modo_windows) {
+    if (estado.verificar) mostrarAtualizacaoWindows(estado);
+    // Cada instalação consulta o mesmo feed também enquanto fica na bandeja.
+    setInterval(async () => {
+      const atual = await tenta('emily_atualizacao_aviso_windows');
+      if (atual?.quantos && atual.versao_publicada !== versaoWindowsAvisada) {
+        mostrarAtualizacaoWindows(atual);
+      }
+    }, 30 * 60 * 1000);
     return;
   }
   if (!estado?.verificar) return;
@@ -5842,16 +5898,9 @@ async function desenharAtualizacao() {
     const publicada = st.versao_publicada ? ` · publicada: ${esc(st.versao_publicada)}` : '';
     box.innerHTML = `<p class="secao-nota">Versão instalada: ${esc(st.versao || 'desconhecida')}${publicada}. A Emily verifica novas versões ao abrir.</p>` +
       (st.erro ? `<p class="secao-nota">${esc(st.erro)}</p>` : '') +
-      (st.quantos ? '<button class="btn-linha destaque" id="att-windows">Instalar versão nova</button>' : '');
+      (st.quantos ? '<button class="btn-linha destaque" id="att-windows">Ver atualização</button>' : '');
     const instalar = $('#att-windows');
-    if (instalar) instalar.onclick = async () => {
-      instalar.disabled = true;
-      instalar.textContent = 'Baixando e conferindo…';
-      const resposta = await api('emily_atualizar_aplicar', { teto: 240000 })
-        .catch(e => `Falhou: ${e.message || e}`);
-      toast(String(resposta || '').slice(0, 180), String(resposta || '').startsWith('OK') ? undefined : 'erro');
-      if (!String(resposta || '').startsWith('OK')) desenharAtualizacao();
-    };
+    if (instalar) instalar.onclick = () => mostrarAtualizacaoWindows(st);
     return;
   }
 
