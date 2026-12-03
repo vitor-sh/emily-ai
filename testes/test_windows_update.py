@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import base64
 import io
 import json
 import os
@@ -134,17 +133,18 @@ def test_instalacao_espera_saida_e_nao_herda_chaves(monkeypatch, tmp_path):
     execucoes = []
     monkeypatch.setenv("EMILY_PONTE_TOKEN", "segredo")
     monkeypatch.setenv("BRAVE_API_KEY", "segredo")
-    monkeypatch.setattr(windows_update.subprocess, "Popen", lambda cmd, **kw: execucoes.append((cmd, kw)))
+    monkeypatch.setattr(windows_update, "_lancador_ao_fechar", lambda *a, **kw: execucoes.append((a, kw)))
     windows_update.instalar_ao_fechar(tmp_path / "Emily-Setup-1.2.0.exe")
-    cmd, kw = execucoes[0]
-    script = base64.b64decode(cmd[-1]).decode("utf-16le")
-    assert script.index("$anterior.WaitForExit") < script.index("$setup = Iniciar-Processo")
-    assert "/SILENT" in script and "/DIR=" in script and "/EMILYUPDATE=1" in script
-    assert "$setup.WaitForExit()" in script and "$setup.ExitCode" in script
-    assert "EMILY_PONTE_TOKEN" not in kw["env"] and "BRAVE_API_KEY" not in kw["env"]
+    args, kw = execucoes[0]
+    setup = kw["argumentos_setup"]
+    assert "/SILENT" in setup and "/EMILYUPDATE=1" in setup
+    assert f"/DIR={args[0].parent}" in setup
+    assert kw["instalador"] == tmp_path / "Emily-Setup-1.2.0.exe"
+    ambiente = windows_update._ambiente_windows_limpo()
+    assert "EMILY_PONTE_TOKEN" not in ambiente and "BRAVE_API_KEY" not in ambiente
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Executa Windows PowerShell")
+@pytest.mark.skipif(os.name != "nt", reason="Executa o lançador nativo do Windows")
 def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path, monkeypatch):
     if perfil_real := os.getenv("EMILY_HOME_REAL"):
         monkeypatch.setenv("USERPROFILE", perfil_real)
@@ -152,6 +152,11 @@ def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path, monkeypat
         monkeypatch.setenv("LOCALAPPDATA", str(Path(perfil_real) / "AppData" / "Local"))
     pasta = tmp_path / "Emily com espaços e apóstrofo '"
     pasta.mkdir()
+    helper_exe = pasta / "EmilyUpdateHelper.exe"
+    csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    fonte = Path(__file__).resolve().parents[1] / "installer" / "EmilyUpdateHelper.cs"
+    subprocess.run([str(csc), "/nologo", "/codepage:65001", "/target:winexe", "/reference:System.Windows.Forms.dll",
+                    f"/out:{helper_exe}", str(fonte)], check=True, timeout=20)
     concluido = pasta / "reiniciou.txt"
     script = pasta / "abrir jane la.py"
     script.write_text("from pathlib import Path\nimport sys\nPath(sys.argv[1]).write_text('ok')\n",
@@ -161,7 +166,7 @@ def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path, monkeypat
     helper = None
     try:
         helper = windows_update._lancador_ao_fechar(
-            Path(sys.executable), "", log, termino_pid=pai.pid,
+            Path(sys.executable), log, termino_pid=pai.pid, helper=helper_exe,
             argumentos=[str(script), str(concluido)], mostrar_erros=False)
         time.sleep(0.6)
         assert not concluido.exists()

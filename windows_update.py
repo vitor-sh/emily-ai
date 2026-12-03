@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -129,10 +129,6 @@ def baixar_github(abrir=urlopen, progresso=None) -> Path | None:
             temporario.unlink(missing_ok=True)
 
 
-def _ps(valor) -> str:
-    return "'" + str(valor).replace("'", "''") + "'"
-
-
 def _ambiente_windows_limpo() -> dict:
     nomes = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "TEMP", "TMP",
              "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE",
@@ -141,80 +137,45 @@ def _ambiente_windows_limpo() -> dict:
     return {k: v for k, v in os.environ.items() if k.upper() in nomes}
 
 
-def _lancador_ao_fechar(executavel: Path, corpo: str, log: Path, *, termino_pid=None,
-                       argumentos=(), mostrar_erros=True):
+def _lancador_ao_fechar(executavel: Path, log: Path, *, instalador: Path | None = None,
+                       argumentos_setup=(), log_setup=None, termino_pid=None,
+                       argumentos=(), mostrar_erros=True, helper: Path | None = None):
     log.parent.mkdir(parents=True, exist_ok=True)
-    pid = os.getpid() if termino_pid is None else termino_pid
-    reabrir = (f"[void](Iniciar-Processo {_ps(executavel)} {_ps(executavel.parent)} "
-               f"{_ps(subprocess.list2cmdline(argumentos))})")
-    alerta = """Add-Type -AssemblyName System.Windows.Forms
-    [void][System.Windows.Forms.MessageBox]::Show($mensagem + "`r`n`r`nLog: " + $log,
-        'Emily', [System.Windows.Forms.MessageBoxButtons]::OK,
-        [System.Windows.Forms.MessageBoxIcon]::Error)""" if mostrar_erros else ""
-    script = f"""
-$ErrorActionPreference = 'Stop'
-$log = {_ps(log)}
-$fechou = $false
-function Iniciar-Processo([string]$arquivo, [string]$pasta, [string]$argumentos) {{
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = $arquivo
-    $info.WorkingDirectory = $pasta
-    $info.Arguments = $argumentos
-    $info.UseShellExecute = $false
-    [System.Diagnostics.Process]::Start($info)
-}}
-try {{
-    $anterior = Get-Process -Id {pid} -ErrorAction SilentlyContinue
-    if ($anterior) {{
-        try {{
-            if (-not $anterior.WaitForExit(60000)) {{ throw 'A Emily não terminou de fechar.' }}
-        }} catch {{
-            if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ throw }}
-        }} finally {{ $anterior.Dispose() }}
-    }}
-    $fechou = $true
-    {corpo}
-    {reabrir}
-    try {{ [IO.File]::AppendAllText($log, "Processo da Emily iniciado.`r`n") }} catch {{}}
-}} catch {{
-    $mensagem = $_.Exception.Message
-    try {{ [IO.File]::AppendAllText($log, $mensagem + "`r`n") }} catch {{}}
-    {alerta}
-    if ($fechou -and (Test-Path -LiteralPath {_ps(executavel)})) {{
-        try {{ {reabrir} }} catch {{ [IO.File]::AppendAllText($log, $_.Exception.Message + "`r`n") }}
-    }}
-    exit 1
-}}
-"""
-    comando = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    if helper is None:
+        raiz = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent / "windows-build"))
+        origem = raiz / "EmilyUpdateHelper.exe"
+        if not origem.is_file():
+            raise FileNotFoundError("O lançador de atualização não entrou na instalação.")
+        # O instalador substitui _internal. O lançador precisa rodar fora dela.
+        pasta = Path(tempfile.mkdtemp(prefix="emily-update-"))
+        helper = pasta / origem.name
+        shutil.copyfile(origem, helper)
     ambiente = _ambiente_windows_limpo()
     ambiente["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     ambiente["EMILY_INICIAR_OCULTA"] = "0"
-    return subprocess.Popen(
-        [str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", comando],
-        env=ambiente, cwd=log.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    comando = [
+        str(helper), str(os.getpid() if termino_pid is None else termino_pid),
+        str(executavel), subprocess.list2cmdline(argumentos), str(log),
+        str(instalador) if instalador else "", subprocess.list2cmdline(argumentos_setup),
+        str(log_setup) if log_setup else "", "1" if mostrar_erros else "0",
+    ]
+    return subprocess.Popen(comando, env=ambiente, cwd=helper.parent, close_fds=True)
 
 
 def reiniciar_ao_fechar() -> None:
-    _lancador_ao_fechar(Path(sys.executable).resolve(), "",
-                       arquivo_dados("updates") / "reinicio.log")
+    _lancador_ao_fechar(Path(sys.executable).resolve(), arquivo_dados("updates") / "reinicio.log")
 
 
 def instalar_ao_fechar(instalador: Path) -> None:
     """Mostra a instalação, confere o código de saída e reabre a Emily."""
     executavel = Path(sys.executable).resolve()
     log_setup = instalador.with_suffix(".log")
-    argumentos = subprocess.list2cmdline([
+    argumentos = [
         "/SP-", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS", "/EMILYUPDATE=1",
         f"/DIR={executavel.parent}", f"/LOG={log_setup}",
-    ])
-    corpo = (f"$setup = Iniciar-Processo {_ps(instalador)} {_ps(instalador.parent)} {_ps(argumentos)}\n"
-             "    $setup.WaitForExit()\n"
-             f"    if ($setup.ExitCode -ne 0) {{ throw ('A instalação da Emily falhou (código ' + "
-             f"$setup.ExitCode + '). Detalhes: ' + {_ps(log_setup)}) }}\n"
-             "    $env:EMILY_ATUALIZACAO_CONCLUIDA = '1'")
-    _lancador_ao_fechar(executavel, corpo, instalador.with_suffix(".atualizacao.log"))
+    ]
+    _lancador_ao_fechar(executavel, instalador.with_suffix(".atualizacao.log"),
+                        instalador=instalador, argumentos_setup=argumentos, log_setup=log_setup)
 
 
 def _config() -> dict:

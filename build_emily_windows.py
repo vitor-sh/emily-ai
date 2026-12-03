@@ -48,6 +48,15 @@ def modulos_raiz() -> list[str]:
             and p.stem not in ignorar]
 
 
+def compilar_lancador() -> Path:
+    destino = RAIZ / "windows-build" / "EmilyUpdateHelper.exe"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([str(csc), "/nologo", "/codepage:65001", "/target:winexe", "/reference:System.Windows.Forms.dll",
+                    f"/out:{destino}", str(RAIZ / "installer" / "EmilyUpdateHelper.cs")], check=True)
+    return destino
+
+
 def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[str]:
     from acesso_windows import empacotar_privado
     from windows_update import _versao
@@ -100,6 +109,7 @@ def preparar_argumentos(versao: str, gateway_url: str, privado: bool) -> list[st
             args.append(f"--add-data={caminho}{os.pathsep}{destino}")
     args.append(f"--add-data={metadados}{os.pathsep}.")
     args.append(f"--add-data={acesso}{os.pathsep}.")
+    args.append(f"--add-data={RAIZ / 'windows-build' / 'EmilyUpdateHelper.exe'}{os.pathsep}.")
     # Todo instalador oferece as duas entradas. Nem a senha nem o .env aberto
     # entram no pacote, mesmo quando o build é feito para uso pessoal.
     ffmpeg = shutil.which("ffmpeg")
@@ -167,6 +177,7 @@ def main() -> int:
     subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
                    cwd=RAIZ, env={**ambiente, "PLAYWRIGHT_BROWSERS_PATH": str(browsers)},
                    check=True)
+    compilar_lancador()
     args = preparar_argumentos(op.version, op.gateway_url, op.include_private_env)
     subprocess.run([sys.executable, "-m", "PyInstaller", *args], cwd=RAIZ,
                    env=ambiente, check=True)
@@ -177,7 +188,7 @@ def main() -> int:
         raise RuntimeError("Chromium do Playwright não entrou no pacote")
     for obrigatorio in ("emilyimage.png", "web/index.html", "web/acesso.html",
                         "web/acesso.js", "web/acesso.css", "installer/emily.ico",
-                        "acesso-privado.json", "certifi/cacert.pem"):
+                        "acesso-privado.json", "certifi/cacert.pem", "EmilyUpdateHelper.exe"):
         if not (exe.parent / "_internal" / obrigatorio).is_file():
             raise RuntimeError(f"arquivo da interface/acesso não entrou no pacote: {obrigatorio}")
     if (exe.parent / "_internal" / ".env").exists():
