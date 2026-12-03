@@ -145,7 +145,11 @@ def test_instalacao_espera_saida_e_nao_herda_chaves(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Executa Windows PowerShell")
-def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path):
+def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path, monkeypatch):
+    if perfil_real := os.getenv("EMILY_HOME_REAL"):
+        monkeypatch.setenv("USERPROFILE", perfil_real)
+        monkeypatch.setenv("APPDATA", str(Path(perfil_real) / "AppData" / "Roaming"))
+        monkeypatch.setenv("LOCALAPPDATA", str(Path(perfil_real) / "AppData" / "Local"))
     pasta = tmp_path / "Emily com espaços e apóstrofo '"
     pasta.mkdir()
     concluido = pasta / "reiniciou.txt"
@@ -163,7 +167,8 @@ def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path):
         assert not concluido.exists()
         pai.terminate()
         pai.wait(timeout=5)
-        assert helper.wait(timeout=20) == 0, log.read_text(encoding="utf-8")
+        assert helper.wait(timeout=20) == 0, (
+            log.read_text(encoding="utf-8") if log.exists() else "O lançador nem chegou a gravar o log.")
         limite = time.monotonic() + 5
         while not concluido.is_file() and time.monotonic() < limite:
             time.sleep(0.05)
