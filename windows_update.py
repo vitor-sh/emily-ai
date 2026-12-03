@@ -142,19 +142,36 @@ def _ambiente_windows_limpo() -> dict:
 
 
 def _lancador_ao_fechar(executavel: Path, corpo: str, log: Path, *, termino_pid=None,
-                       argumentos=()):
+                       argumentos=(), mostrar_erros=True):
     log.parent.mkdir(parents=True, exist_ok=True)
     pid = os.getpid() if termino_pid is None else termino_pid
-    reabrir = f"Start-Process -FilePath {_ps(executavel)} -WorkingDirectory {_ps(executavel.parent)}"
-    if argumentos:
-        reabrir += " -ArgumentList " + _ps(subprocess.list2cmdline(argumentos))
+    reabrir = (f"[void](Iniciar-Processo {_ps(executavel)} {_ps(executavel.parent)} "
+               f"{_ps(subprocess.list2cmdline(argumentos))})")
+    alerta = """Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show($mensagem + "`r`n`r`nLog: " + $log,
+        'Emily', [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Error)""" if mostrar_erros else ""
     script = f"""
 $ErrorActionPreference = 'Stop'
 $log = {_ps(log)}
 $fechou = $false
+function Iniciar-Processo([string]$arquivo, [string]$pasta, [string]$argumentos) {{
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $arquivo
+    $info.WorkingDirectory = $pasta
+    $info.Arguments = $argumentos
+    $info.UseShellExecute = $false
+    [System.Diagnostics.Process]::Start($info)
+}}
 try {{
     $anterior = Get-Process -Id {pid} -ErrorAction SilentlyContinue
-    if ($anterior) {{ Wait-Process -InputObject $anterior -Timeout 60 }}
+    if ($anterior) {{
+        try {{
+            if (-not $anterior.WaitForExit(60000)) {{ throw 'A Emily não terminou de fechar.' }}
+        }} catch {{
+            if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ throw }}
+        }} finally {{ $anterior.Dispose() }}
+    }}
     $fechou = $true
     {corpo}
     {reabrir}
@@ -162,13 +179,11 @@ try {{
 }} catch {{
     $mensagem = $_.Exception.Message
     try {{ [IO.File]::AppendAllText($log, $mensagem + "`r`n") }} catch {{}}
-    Add-Type -AssemblyName System.Windows.Forms
-    [void][System.Windows.Forms.MessageBox]::Show($mensagem + "`r`n`r`nLog: " + $log,
-        'Emily', [System.Windows.Forms.MessageBoxButtons]::OK,
-        [System.Windows.Forms.MessageBoxIcon]::Error)
+    {alerta}
     if ($fechou -and (Test-Path -LiteralPath {_ps(executavel)})) {{
         try {{ {reabrir} }} catch {{ [IO.File]::AppendAllText($log, $_.Exception.Message + "`r`n") }}
     }}
+    exit 1
 }}
 """
     comando = base64.b64encode(script.encode("utf-16le")).decode("ascii")
@@ -194,8 +209,8 @@ def instalar_ao_fechar(instalador: Path) -> None:
         "/SP-", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS", "/EMILYUPDATE=1",
         f"/DIR={executavel.parent}", f"/LOG={log_setup}",
     ])
-    corpo = (f"$setup = Start-Process -FilePath {_ps(instalador)} -ArgumentList {_ps(argumentos)} "
-             f"-WorkingDirectory {_ps(instalador.parent)} -Wait -PassThru\n"
+    corpo = (f"$setup = Iniciar-Processo {_ps(instalador)} {_ps(instalador.parent)} {_ps(argumentos)}\n"
+             "    $setup.WaitForExit()\n"
              f"    if ($setup.ExitCode -ne 0) {{ throw ('A instalação da Emily falhou (código ' + "
              f"$setup.ExitCode + '). Detalhes: ' + {_ps(log_setup)}) }}\n"
              "    $env:EMILY_ATUALIZACAO_CONCLUIDA = '1'")

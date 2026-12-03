@@ -138,9 +138,9 @@ def test_instalacao_espera_saida_e_nao_herda_chaves(monkeypatch, tmp_path):
     windows_update.instalar_ao_fechar(tmp_path / "Emily-Setup-1.2.0.exe")
     cmd, kw = execucoes[0]
     script = base64.b64decode(cmd[-1]).decode("utf-16le")
-    assert script.index("Wait-Process") < script.index("Start-Process")
+    assert script.index("$anterior.WaitForExit") < script.index("$setup = Iniciar-Processo")
     assert "/SILENT" in script and "/DIR=" in script and "/EMILYUPDATE=1" in script
-    assert "-Wait -PassThru" in script and "$setup.ExitCode" in script
+    assert "$setup.WaitForExit()" in script and "$setup.ExitCode" in script
     assert "EMILY_PONTE_TOKEN" not in kw["env"] and "BRAVE_API_KEY" not in kw["env"]
 
 
@@ -158,12 +158,12 @@ def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path):
     try:
         helper = windows_update._lancador_ao_fechar(
             Path(sys.executable), "", log, termino_pid=pai.pid,
-            argumentos=[str(script), str(concluido)])
+            argumentos=[str(script), str(concluido)], mostrar_erros=False)
         time.sleep(0.6)
         assert not concluido.exists()
         pai.terminate()
         pai.wait(timeout=5)
-        assert helper.wait(timeout=20) == 0
+        assert helper.wait(timeout=20) == 0, log.read_text(encoding="utf-8")
         limite = time.monotonic() + 5
         while not concluido.is_file() and time.monotonic() < limite:
             time.sleep(0.05)
