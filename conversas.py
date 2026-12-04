@@ -437,8 +437,8 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
     """Guarda uma mensagem. papel = 'user' ou 'emily'.
 
     durante_tarefa: fala do Vitor no meio de uma tarefa (mensagem nova ou
-    resposta de cartão). Fica no contexto do modelo, mas some da tela junto
-    com a trilha da tarefa e não substitui o turno pendente dela."""
+    resposta de cartão). Continua no histórico e não toma o lugar do turno
+    pendente da tarefa."""
     if not cid or not texto or not texto.strip():
         return
     with _lock, _bloqueio_entre_processos():
@@ -451,7 +451,7 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
             "quando": time.time(),
         }
         if papel == "user" and anexos:
-            mensagem["anexos"] = [str(a) for a in anexos if isinstance(a, str)][:10]
+            mensagem["anexos"] = [str(a) for a in anexos if isinstance(a, str)][:12]
         if papel == "user" and requisicao_id:
             mensagem["requisicao_id"] = str(requisicao_id)[:80]
         if papel == "user" and durante_tarefa:

@@ -1,12 +1,11 @@
 'use strict';
-/* Fala do Vitor no meio da tarefa (resposta de cartão ou mensagem nova):
-   a atividade seguinte precisa aparecer ABAIXO dela, e tudo some no fim. */
+/* Complementos ficam no chat sem recriar ou fechar a trilha em execução. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 
 const app = fs.readFileSync('web/app.js', 'utf8');
-const dom = new JSDOM('<body><div id="fluxo-in"></div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const dom = new JSDOM('<body><div id="fluxo-in"></div><textarea id="entrada"></textarea></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
 const w = dom.window;
 w.ICO = new Proxy({}, { get: (_, n) => String(n) }); w.ICO_GITHUB = 'github';
 w.svg = () => '<svg></svg>'; w.esc = x => String(x);
@@ -33,36 +32,34 @@ w.progresso('inicio');
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'ls' } });
 w.progresso('resultado', { nome: 'executar_terminal', ok: true, resultado: 'ok' });
 w.progresso('fala', { texto: 'Achei o arquivo.' });
+const painel = w.ESTADO.progresso;
+painel.classList.add('aberto');
 
 // Resposta de cartão / mensagem durante a tarefa.
 w.novaMsg('user', 'lembra de testar também');
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'pytest' } });
 w.progresso('fala', { texto: 'Rodando os testes.' });
 
-assert.deepEqual(ordem(), ['user:faz a tarefa', 'atividade', 'user:lembra de testar também', 'atividade'],
-  'atividade nova vem abaixo da fala do Vitor');
-const [antes, depois] = w.$$('.progresso', fluxo);
-assert.ok(antes.classList.contains('trecho-anterior'));
-assert.ok(!antes.classList.contains('trabalhando'), 'trecho anterior não fica girando');
-assert.match(antes.textContent, /Achei o arquivo/);
-assert.match(depois.textContent, /Rodando os testes/);
-assert.doesNotMatch(depois.textContent, /Achei o arquivo/);
+assert.deepEqual(ordem(), ['user:faz a tarefa', 'user:lembra de testar também', 'atividade']);
+assert.equal(w.ESTADO.progresso, painel);
+assert.ok(painel.classList.contains('aberto'));
+assert.match(painel.textContent, /Achei o arquivo/);
+assert.match(painel.textContent, /Rodando os testes/);
 assert.deepEqual([...w.ESTADO.falasProcesso], ['Achei o arquivo.', 'Rodando os testes.'],
-  'comentários dos dois trechos continuam fora da resposta final');
+  'os comentários continuam fora da resposta final');
 
-// Fim da tarefa: as duas trilhas e a fala do meio somem; o pedido fica.
 w.progresso('fim');
-assert.deepEqual(ordem(), ['user:faz a tarefa'], 'fala do meio some junto com a trilha');
+assert.deepEqual(ordem(), ['user:faz a tarefa', 'user:lembra de testar também']);
 assert.equal(w.ESTADO.progresso, null);
 
 // Fora de tarefa, mensagem normal não mexe em nada e não some.
 w.definirOcupada(false);
 w.novaMsg('user', 'oi');
 w._recolherAtividade();
-assert.deepEqual(ordem(), ['user:faz a tarefa', 'user:oi']);
+assert.deepEqual(ordem(), ['user:faz a tarefa', 'user:lembra de testar também', 'user:oi']);
 
 // Mensagem do Vitor ENQUANTO um comando roda: o comando não pode virar
-// "Interrompido"; o resultado dele fecha a etapa no trecho de cima.
+// "Interrompido"; o resultado dele fecha a etapa no painel original.
 fluxo.innerHTML = '';
 w.ESTADO.trechosAtividade = []; w.ESTADO.progresso = null;
 w.novaMsg('user', 'tarefa longa');
@@ -75,23 +72,55 @@ assert.equal(w.$$('.passo.trabalhando', rodando).length, 1, 'etapa continua roda
 w.progresso('resultado', { nome: 'executar_terminal', ok: true, resultado: 'pronto' });
 assert.match(rodando.textContent, /Concluído/);
 assert.doesNotMatch(rodando.textContent, /Interrompido/);
-assert.ok(!rodando.classList.contains('trabalhando'), 'trecho fecha quando a etapa termina');
-assert.deepEqual(ordem(), ['user:tarefa longa', 'atividade', 'user:chegou?'],
-  'resultado atrasado não abre painel vazio embaixo');
+assert.deepEqual(ordem(), ['user:tarefa longa', 'user:chegou?', 'atividade']);
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'uptime' } });
-assert.deepEqual(ordem(), ['user:tarefa longa', 'atividade', 'user:chegou?', 'atividade']);
+assert.equal(w.ESTADO.progresso, rodando);
 w.progresso('resultado', { nome: 'executar_terminal', ok: true, resultado: 'ok' });
 w.progresso('fim');
-assert.deepEqual(ordem(), ['user:tarefa longa'], 'mensagem do meio some no fim da tarefa');
+assert.deepEqual(ordem(), ['user:tarefa longa', 'user:chegou?']);
 
-// Resposta final chegando antes do 'fim' também recolhe a fala do meio.
+// Resposta final chegando antes do 'fim' também preserva a fala do meio.
 fluxo.innerHTML = '';
 w.ESTADO.trechosAtividade = []; w.ESTADO.progresso = null; w.ESTADO.falasDuranteTarefa = [];
 w.novaMsg('user', 'outra tarefa');
 w.progresso('inicio');
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'ls' } });
 w.novaMsg('user', 'e aí?');
-assert.equal(w.$$('.fala-durante-tarefa', fluxo).length, 1);
 w._recolherAtividade();
-assert.deepEqual(ordem(), ['user:outra tarefa']);
-console.log('ok ordem fala durante tarefa');
+assert.deepEqual(ordem(), ['user:outra tarefa', 'user:e aí?']);
+
+async function testarEnvio() {
+  const avisos = [];
+  for (const n of ['desenharAnexos', 'ajustarEntrada', 'recarregarConversas']) w[n] = () => {};
+  w.markdown = texto => texto;
+  w.toast = (texto, tipo) => avisos.push(tipo);
+  w.eval('let _navegacaoGeracao = 0;' +
+    app.slice(app.indexOf('function mensagemComAnexos('), app.indexOf('function imagemNoChat(')) +
+    app.slice(app.indexOf('async function enviar()')).split('\n/*')[0]);
+  w.ESTADO.atual = w.ESTADO.turnoCid = 'chat-ativo';
+  w.ESTADO.ultimoPedido = 'pedido original';
+  w.ESTADO.anexos = [{ nome: 'print.png', caminho: 'print.png', previa: 'data:image/png;base64,aA==' }];
+  w.progresso('inicio');
+  w.progresso('ferramenta', { nome: 'executar_terminal' });
+  const ativo = w.ESTADO.progresso;
+  w.digitando = () => assert.fail('complemento não troca o indicador atual');
+  w.definirOcupada = () => assert.fail('complemento não altera a ocupação');
+  w.tenta = async (metodo, args) => {
+    assert.equal(metodo, 'enviar_arquivos');
+    assert.deepEqual([...args], ['print.png']);
+    return 'chat-ativo';
+  };
+  await w.enviar();
+  assert.equal(w.ESTADO.anexos.length, 0);
+  assert.ok(w.$('.chat-anexo-imagem', fluxo));
+  w.tenta = async () => null;
+  w.$('#entrada').value = 'mais uma informação';
+  await w.enviar();
+  assert.equal(w.ESTADO.ultimoPedido, 'pedido original');
+  assert.equal(w.ESTADO.progresso, ativo);
+  assert.deepEqual(avisos, [undefined]);
+  assert.match(fluxo.textContent, /mais uma informação/);
+  dom.window.close();
+  console.log('ok: texto, anexos e indicador durante tarefa');
+}
+testarEnvio().catch(erro => { console.error(erro); process.exitCode = 1; dom.window.close(); });

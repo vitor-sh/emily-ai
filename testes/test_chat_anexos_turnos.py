@@ -33,16 +33,55 @@ def test_anexos_reservam_turno_e_texto_seguinte_espera(tmp_path, monkeypatch):
     try:
         assert api.enviar_arquivos([str(arquivo)], 'O que aparece aqui?') == janela._cid
         assert iniciou.wait(3)
-        assert api.enviar_arquivos([str(arquivo)], 'Outra imagem') is None
+        assert api.enviar_arquivos([str(arquivo)], 'Outra imagem') == janela._cid
         assert modelo.web_turno_receber(janela._cid, 'Explique também as cores') == 'adicionada'
         assert len(chamadas) == 1
         liberar.set()
         assert terminou.wait(3)
         assert chamadas == [('anexos', janela._cid, 'O que aparece aqui?'),
+                            ('anexos', janela._cid, 'Outra imagem'),
                             ('texto', janela._cid, 'Explique também as cores')]
     finally:
         liberar.set()
         modelo.web_turno_liberar(janela._cid)
+
+
+def test_complemento_com_print_e_log_chega_ao_laco_ativo(tmp_path, monkeypatch):
+    import interface_web
+    import modelo
+    from PIL import Image
+    from types import SimpleNamespace
+
+    print_chat = tmp_path / 'erro.png'
+    Image.new('RGB', (3, 2)).save(print_chat)
+    log = tmp_path / 'build.log'
+    log.write_text('Build falhou na etapa de empacotar', encoding='utf-8')
+    cid = 'anexo-no-meio'
+    registros = []
+    janela = SimpleNamespace(_cid=cid, callback_arquivos=lambda *_: None,
+        _registrar_na_conversa=lambda *args, **kw: registros.append((args, kw)))
+    api = interface_web.Api(janela)
+    monkeypatch.setattr(api, '_demo_ativo', lambda: False)
+
+    def ler_visao(mensagens, **kw):
+        assert kw['vision'] is True
+        assert mensagens[-1]['content'][1]['image_url']['url'].startswith('data:image/')
+        return 'O print mostra o erro de empacotamento.'
+
+    monkeypatch.setattr(modelo, '_chamar_llm', ler_visao)
+    assert modelo.web_turno_receber(cid, 'Corrige o build') == 'novo'
+    try:
+        assert api.enviar_arquivos([str(print_chat), str(log)], 'Olha estes dois') == cid
+        assert registros[0][1]['durante_tarefa'] is True
+        assert modelo.web_turno_drenar('outro-chat') == []
+        entrada, = modelo.web_turno_drenar(cid)
+        contexto = entrada.contexto()
+        assert entrada.texto == 'Olha estes dois'
+        assert 'Build falhou na etapa de empacotar' in contexto
+        assert 'O print mostra o erro de empacotamento.' in contexto
+        assert modelo.web_turno_ativo(cid)
+    finally:
+        modelo.web_turno_liberar(cid)
 
 
 def test_falha_da_voz_revela_texto_e_continua_stream(monkeypatch):

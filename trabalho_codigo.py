@@ -184,26 +184,6 @@ def mensagem_de_cobranca(ident: str) -> Optional[str]:
             "claramente na resposta em vez de dizer que terminou.")
 
 
-def ressalva_final(ident: str) -> str:
-    """Se encerrou com pendência (depois das cobranças), o texto que vai junto da resposta.
-
-    É texto PARA O VITOR: sem as instruções de cobrança que só servem ao modelo.
-    """
-    t = _turnos.get(ident)
-    if t is None or not pendencias(ident):
-        return ""
-    faltas = []
-    abertos = [p["passo"] for p in t.plano if p["estado"] != "concluido"]
-    if abertos:
-        faltas.append("passos ainda abertos: " + "; ".join(abertos[:4]))
-    if t.codigo_editado and not t.verificado_depois_da_edicao:
-        faltas.append("mudanças em " + ", ".join(Path(c).name for c in t.codigo_editado[:4])
-                      + " ainda sem teste")
-    if t.codigo_editado and t.pontos and not t.diff_revisado:
-        faltas.append("diff ainda não revisado")
-    return "\n\nAinda não verificado: " + "; ".join(faltas) + "."
-
-
 def plano_atual(ident: str) -> List[dict]:
     t = _turnos.get(ident)
     return list(t.plano) if t else []
@@ -242,8 +222,9 @@ Programar é trabalho de engenharia, como no Codex:
   comentários óbvios, seguindo o estilo do código em volta.
 - Mexer no código da própria Emily é permitido. Ao terminar, diga se precisa
   reiniciar a Emily para valer; não reinicie sozinha.
-- Na resposta final: o que mudou (arquivos), como você verificou (comando e
-  resultado) e o que ficou de fora ou não deu para testar.
+- Conte com suas palavras o que mudou, o que confirmou e o que ainda importa
+  para o Vitor. Não recite lista de arquivos, etapas internas ou um rodapé fixo.
+  Se faltar algo, diga naturalmente o que falta e, se útil, quem pode fazer.
 </programacao>"""
 
 

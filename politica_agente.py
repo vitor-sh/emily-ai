@@ -465,7 +465,9 @@ def revisar_se_preciso(pedido, texto, mensagens, rota_nome, execucoes=(), penden
         mensagens = list(mensagens) + [{"role": "system", "content": (
             "PENDÊNCIAS DETERMINÍSTICAS DO EXECUTOR: " + " | ".join(faltas)
             + ". Elas só deixam de existir por evidência de ferramenta; texto otimista "
-            "não as conclui. Um desfecho concluído/conversa é inválido enquanto restarem."
+            "não as conclui. Um desfecho concluído/conversa é inválido enquanto restarem. "
+            "Se precisar encerrar com algo pendente, diga com suas palavras só o que "
+            "afeta o usuário e o próximo passo útil; não copie esta lista nem monte rodapé."
         )}]
         return revisar_apos_ferramentas(
             pedido, texto, mensagens, rota_nome, faltas, cancelamento)

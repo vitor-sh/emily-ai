@@ -77,10 +77,8 @@ def test_cancelamento_salva_ponto_em_vez_de_apagar(tmp_path, monkeypatch):
     assert msg and "s9" in msg["content"]
 
 
-def test_ressalva_sem_instrucao_interna():
+def test_pendencia_do_plano_continua_disponivel_para_o_modelo():
     import trabalho_codigo as tc
     tc._turnos.pop("t-ress", None)
     tc.atualizar_plano("t-ress", [{"passo": "Enviar log", "estado": "pendente"}])
-    r = tc.ressalva_final("t-ress")
-    assert "Enviar log" in r
-    assert "conclua" not in r and "_" not in r
+    assert any("Enviar log" in p for p in tc.pendencias("t-ress"))

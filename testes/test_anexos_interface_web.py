@@ -218,7 +218,7 @@ def test_javascript_nao_sequestra_texto_e_transporta_bytes_de_arquivos():
     assert "salvar_colado', b64, arquivo.name" in js
     assert "anexarArquivosWeb(arquivos,'arrastado',true)" in js.replace(' ', '')
     assert "chat-anexo-arquivo" in js
-    assert "mensagemComAnexos(texto, anexos)" in js
+    assert "mensagemComAnexos(texto, anexos, { complemento })" in js
     assert "Ctrl+V cola texto, imagens e arquivos" in html
 
 

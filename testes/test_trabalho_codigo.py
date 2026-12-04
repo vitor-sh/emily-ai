@@ -179,16 +179,14 @@ def test_edicao_depois_do_teste_exige_testar_de_novo():
     assert any("não rodou" in p for p in tc.pendencias(t))
 
 
-def test_portao_desiste_depois_de_3_cobrancas_mas_avisa():
+def test_portao_limita_cobrancas_sem_esquecer_pendencia():
     t = "portao3"
     tc._turnos.pop(t, None)
     tc.registrar_edicao(t, ["/x/a.py"])
     for _ in range(3):
         assert tc.mensagem_de_cobranca(t)
     assert tc.mensagem_de_cobranca(t) is None
-    ressalva = tc.ressalva_final(t)
-    assert "Ainda não verificado" in ressalva
-    assert "_" not in ressalva and "conclua" not in ressalva
+    assert any("não rodou" in p for p in tc.pendencias(t))
 
 
 def test_editar_so_texto_nao_exige_teste():

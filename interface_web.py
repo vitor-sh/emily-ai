@@ -902,7 +902,8 @@ class Api:
             modelo.definir_historico(_conv.para_o_modelo(cid))
             janela._push("conversa_sincronizada", {"cid": cid, "mensagens": [
                 {"papel": m.get("papel"), "texto": m.get("texto"),
-                 "fontes": m.get("fontes") or [], "trilha": m.get("trilha") or [], "indice": i}
+                 "fontes": m.get("fontes") or [], "trilha": m.get("trilha") or [], "indice": i,
+                 "anexos": [Api._descrever(a) for a in m.get("anexos", []) if Path(a).is_file()]}
                 for i, m in enumerate(mensagens)]})
         except Exception as e:  # noqa: BLE001
             _log(f"sync: atualizar conversa aberta falhou: {e}")
@@ -2359,10 +2360,6 @@ class Api:
                 # à resposta ao vivo.
                 if papel != "user":
                     texto = _texto_visual_sem_tags_de_voz(texto).strip()
-                # Fala do meio de uma tarefa sumiu com a trilha; reabrir o
-                # chat não a traz de volta (o modelo ainda a recebe).
-                if papel == "user" and m.get("durante_tarefa"):
-                    continue
                 if texto:
                     saida.append({"papel": papel,
                                   "texto": texto, "fontes": m.get("fontes") or [],
@@ -2589,8 +2586,7 @@ class Api:
         if not em_demo and origem == "digitado":
             import estilo_vitor
             estilo_vitor.coletar(texto, "escrita", "web")
-        # Fala no meio de uma tarefa deste chat: fica no contexto, mas some da
-        # tela junto com a trilha quando a tarefa termina.
+        # Um complemento não substitui o pedido pendente da tarefa.
         durante = False
         if not em_demo and self._j._cid:
             try:
@@ -2628,11 +2624,15 @@ class Api:
 
                 def _responder_em_serie():
                     pedido = texto
+                    pendentes = []
                     self._turno_vivo("iniciar", cid)
                     try:
                         modelo.web_turno_vincular(cid)
                         while True:
-                            self._j._chamar_cb(cb, pedido)
+                            if pendentes:
+                                self._responder_complementos(pendentes)
+                            else:
+                                self._j._chamar_cb(cb, pedido)
                             # Mensagem nova do Vitor tem prioridade sobre a sessão longa.
                             pendentes = modelo.web_turno_drenar(cid)
                             if not pendentes:
@@ -2643,7 +2643,6 @@ class Api:
                                 pendentes = modelo.web_turno_concluir(cid)
                             if not pendentes:
                                 break
-                            pedido = "\n".join(pendentes)
                     finally:
                         modelo.web_turno_liberar(cid)
                         self._turno_vivo("encerrar", cid)
@@ -2770,8 +2769,7 @@ class Api:
         em_demo = self._demo_ativo()
         if not em_demo:
             import modelo
-            if modelo.web_turno_ativo():
-                self._j._push("toast", {"texto": "Aguarde a resposta atual antes de enviar novos anexos."})
+            if modelo.web_turno_ativo() and not modelo.web_turno_ativo(self._j._cid or "__novo__"):
                 return None
         raiz_demo = None
         if em_demo:
@@ -2817,8 +2815,17 @@ class Api:
         registro = texto or "Analise os anexos enviados."
         novo_chat = not self._j._cid
         primeira = f"{registro}\n[Anexos: {nomes}]"
-        self._j._registrar_na_conversa("user", registro, anexos=caminhos_validos)
+        entrada = None if em_demo else modelo.AnexosDuranteTurno(registro, tuple(caminhos_validos))
+        estado = None
+        if not em_demo and self._j._cid:
+            estado = modelo.web_turno_receber(self._j._cid, entrada)
+            if estado == "outra_conversa":
+                return None
+        extra = {"durante_tarefa": True} if estado == "adicionada" else {}
+        self._j._registrar_na_conversa("user", registro, anexos=caminhos_validos, **extra)
         cid = self._j._cid
+        if not cid or estado == "adicionada":
+            return cid
         if em_demo:
             def _responder_demo_arquivos():
                 self._demo_turno_iniciar()
@@ -2828,7 +2835,8 @@ class Api:
                     self._demo_turno_encerrar()
             threading.Thread(target=_responder_demo_arquivos, daemon=True).start()
         else:
-            modelo.web_turno_receber(cid, registro)
+            if estado is None:
+                modelo.web_turno_receber(cid, entrada)
             def _responder_arquivos():
                 self._turno_vivo("iniciar", cid)
                 try:
@@ -2838,7 +2846,7 @@ class Api:
                         pendentes = modelo.web_turno_concluir(cid)
                         if not pendentes:
                             break
-                        self._j._chamar_cb(self._j.callback_texto, "\n".join(pendentes))
+                        self._responder_complementos(pendentes)
                 finally:
                     modelo.web_turno_liberar(cid)
                     self._turno_vivo("encerrar", cid)
@@ -2846,6 +2854,21 @@ class Api:
             if novo_chat and cid:
                 threading.Thread(target=self._j._titular, args=(cid, primeira), daemon=True).start()
         return cid
+
+    def _responder_complementos(self, pendentes) -> None:
+        """Se o laço já estava finalizando, entrega em ordem no mesmo chat."""
+        import modelo
+        textos = []
+        for entrada in pendentes:
+            if isinstance(entrada, modelo.AnexosDuranteTurno):
+                if textos:
+                    self._j._chamar_cb(self._j.callback_texto, "\n".join(textos))
+                    textos.clear()
+                self._j._chamar_cb(self._j.callback_arquivos, list(entrada.caminhos), entrada.texto)
+            else:
+                textos.append(entrada)
+        if textos:
+            self._j._chamar_cb(self._j.callback_texto, "\n".join(textos))
 
     def _rodar_remota(self, texto: str) -> None:
         """Manda o comando pro celular executar e mostra a resposta neste chat."""

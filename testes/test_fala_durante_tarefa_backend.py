@@ -1,5 +1,4 @@
-"""Fala do Vitor no meio da tarefa: fica no contexto, some da tela ao reabrir,
-não troca o turno pendente e libera o comentário imediato de recebimento."""
+"""Complementos ficam no contexto sem trocar o turno pendente."""
 
 import sys
 from pathlib import Path

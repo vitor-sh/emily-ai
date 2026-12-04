@@ -2273,7 +2273,7 @@ function rolarSePerto() {
 
 let _avatarEmily = '';
 
-function novaMsg(autor, html, { escrevendo = false, indice = null } = {}) {
+function novaMsg(autor, html, { escrevendo = false, indice = null, complemento = false } = {}) {
   if (ESTADO.tela !== 'chat') irPara('chat');
   const alvo = $('#fluxo-in');
   if (!alvo) return null;
@@ -2289,18 +2289,15 @@ function novaMsg(autor, html, { escrevendo = false, indice = null } = {}) {
   _marcarMensagemEstruturada(el.querySelector('.msg-corpo'));
   alvo.appendChild(el);
   if (autor === 'user') {
-    // Fala no meio da tarefa (mensagem nova ou resposta de cartão): é parte
-    // da trilha e some junto com ela quando a tarefa termina.
-    // Só com trilha viva: um "ocupada" que sobrou do turno anterior não pode
-    // fazer o PEDIDO novo sumir.
-    const trilhaViva = ESTADO.progresso?.isConnected || (ESTADO.trechosAtividade || []).length;
-    if (ESTADO.ocupada && trilhaViva) {
-      el.classList.add('fala-durante-tarefa');
-      ESTADO.falasDuranteTarefa = ESTADO.falasDuranteTarefa || [];
-      ESTADO.falasDuranteTarefa.push(el);
+    if (complemento || (indice === null && ESTADO.ocupada && ESTADO.progresso?.isConnected)) {
+      // Insere a fala sem mover, fechar ou recriar o painel e seus passos.
+      const vivo = [ESTADO.progresso, ESTADO.emilyAberta, $('#digitando')]
+        .filter(no => no?.parentNode === alvo);
+      const primeiro = Array.from(alvo.children).find(no => vivo.includes(no));
+      if (primeiro) alvo.insertBefore(el, primeiro);
+    } else {
+      ESTADO.emilyBolhaDoTurno = null; ESTADO.respostaFinalTexto = '';
     }
-    ESTADO.emilyBolhaDoTurno = null; ESTADO.respostaFinalTexto = '';
-    _dividirAtividadeNaFalaDoUsuario();
   }
   acoesDaMsg(el, autor);
   rolarSePerto();
@@ -3147,32 +3144,6 @@ function _criarProgresso() {
   return p;
 }
 
-/* Fala do Vitor no meio da tarefa (resposta de cartão ou mensagem nova):
-   a trilha até aqui fica ACIMA da fala dele e o que vier depois aparece
-   embaixo dela, em ordem cronológica. O trecho anterior é guardado para sumir
-   junto com a trilha atual quando a tarefa terminar. */
-function _dividirAtividadeNaFalaDoUsuario() {
-  const painel = ESTADO.progresso;
-  const alvo = $('#fluxo-in');
-  if (!ESTADO.ocupada || !alvo) return;
-  if (painel?.isConnected) {
-    // Não finaliza aqui: a ferramenta que estava rodando quando o Vitor
-    // falou continua rodando no backend. Finalizar marcava ela como
-    // "Interrompido antes do resultado" e o resultado dela ficava órfão.
-    // O resultado é procurado também nos trechos anteriores (ver
-    // _passoPendente), e o fim da tarefa fecha tudo.
-    if (!$$('.passo.trabalhando:not(.fala)', painel).length) _finalizarProgresso(painel);
-    painel.classList.add('trecho-anterior');
-    ESTADO.trechosAtividade = ESTADO.trechosAtividade || [];
-    ESTADO.trechosAtividade.push(painel);
-    ESTADO.progresso = null;
-  }
-  // A bolha ao vivo e o "pensando" acompanham a fala mais recente.
-  if (ESTADO.emilyAberta?.isConnected) alvo.appendChild(ESTADO.emilyAberta);
-  const espera = $('#digitando');
-  if (espera) alvo.appendChild(espera);
-}
-
 function _recolherAtividade() {
   // Reinício continua sendo decisão do usuário mesmo depois de recolher a trilha.
   ESTADO.acoesFimTarefa = ESTADO.acoesFimTarefa || [];
@@ -3183,8 +3154,6 @@ function _recolherAtividade() {
     $$('.passo-detalhe button.btn', painel).forEach(button => ESTADO.acoesFimTarefa.push(button));
     painel.remove();
   });
-  (ESTADO.falasDuranteTarefa || []).forEach(el => el?.isConnected && el.remove());
-  ESTADO.falasDuranteTarefa = [];
   ESTADO.progresso = null;
 }
 
@@ -3951,7 +3920,6 @@ async function abrirConversa(cid) {
   digitando(false);
   ESTADO.progresso = null;
   ESTADO.trechosAtividade = [];
-  ESTADO.falasDuranteTarefa = [];
   ESTADO.emilyBolhaDoTurno = null;
   ESTADO.respostaFinalTexto = '';
   ESTADO.acoesFimTarefa = [];
@@ -4353,14 +4321,27 @@ async function enviar() {
   // A primeira bolha pode montar o chat; depois disso, só o envio ainda
   // visível pode adotar o ID devolvido pela ponte.
   const aindaAqui = geracao => geracao === _navegacaoGeracao && ESTADO.tela === 'chat';
+  const complemento = !ESTADO.remoto && (ESTADO.turnoCid
+    ? ESTADO.turnoCid === ESTADO.atual : ESTADO.ocupada && ESTADO.tela === 'chat');
+  if (!ESTADO.remoto && ESTADO.turnoCid && ESTADO.turnoCid !== ESTADO.atual) {
+    toast('Tem uma tarefa rodando em outro chat. Volta lá pra mandar um complemento.');
+    return;
+  }
 
   const anexos = ESTADO.anexos.slice();
   if (anexos.length) {
-    ESTADO.ultimoPedido = texto;
-    const bolha = mensagemComAnexos(texto, anexos);
+    if (ESTADO.enviandoAnexos) return;
+    if (!complemento) ESTADO.ultimoPedido = texto;
+    const bolha = mensagemComAnexos(texto, anexos, { complemento });
     const geracao = _navegacaoGeracao;
-    digitando(true);
-    const cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto);
+    if (!complemento) digitando(true);
+    ESTADO.enviandoAnexos = true;
+    let cid;
+    try {
+      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto);
+    } finally {
+      ESTADO.enviandoAnexos = false;
+    }
     if (!aindaAqui(geracao)) { recarregarConversas(); return; }
     if (cid) {
       ESTADO.atual = cid;
@@ -4369,16 +4350,16 @@ async function enviar() {
       desenharAnexos();
     } else {
       bolha?.remove();
-      digitando(false);
-      toast('Não foi possível enviar agora. Seus anexos foram mantidos; aguarde a resposta atual e tente novamente.', 'erro');
+      if (!complemento) digitando(false);
+      toast('Não consegui confirmar os anexos. Confere o arquivo e o chat antes de reenviar.');
     }
     setTimeout(recarregarConversas, 1400);
     return;
   }
 
   if (texto) {
-    ESTADO.ultimoPedido = texto;
-    const bolhaUsuario = novaMsg('user', markdown(texto));
+    if (!complemento) ESTADO.ultimoPedido = texto;
+    novaMsg('user', markdown(texto), { complemento });
     const geracao = _navegacaoGeracao;
     const requisicaoId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     t.value = ''; ajustarEntrada();
@@ -4407,8 +4388,7 @@ async function enviar() {
       setTimeout(recarregarConversas, 1400);
       return;
     }
-    digitando(true);
-    definirOcupada(true);
+    if (!complemento) { digitando(true); definirOcupada(true); }
     // O enviar() agora devolve o cid da conversa (criado na primeira mensagem)
     // — é ele que ata esta sessão à conversa, pra o ESTADO.atual saber qual é.
     let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId);
@@ -4419,9 +4399,8 @@ async function enviar() {
     else {
       // A ponte pode perder somente o ACK depois de salvar o pedido.
       // Não apagar a bolha nem reenviar com outro ID: isso duplicaria ações.
-      toast('Não consegui confirmar o envio. Reabra a conversa para conferir antes de reenviar.', 'erro');
-      digitando(false);
-      definirOcupada(false);
+      toast('Não consegui confirmar o envio. Reabra a conversa para conferir antes de reenviar.', complemento ? undefined : 'erro');
+      if (!complemento) { digitando(false); definirOcupada(false); }
       return;
     }
     // O título vem do Python (LLM) e leva um instante; recarrega depois.
