@@ -32,7 +32,9 @@ AUTOR = ['-c', 'user.name=Emily', '-c', 'user.email=emily@oracle.local']
 
 def _git(pasta, *args, check=True):
     env = dict(os.environ, GIT_SSH_COMMAND=SSH, GIT_TERMINAL_PROMPT='0', LC_ALL='C')
-    r = subprocess.run(['git', '-C', str(pasta), *args], capture_output=True, timeout=300, env=env)
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    r = subprocess.run(['git', '-C', str(pasta), *args], capture_output=True,
+                       timeout=300, env=env, creationflags=flags)
     if check and r.returncode:
         raise RuntimeError('git ' + next(a for a in args if not a.startswith('-') and '=' not in a) + ': '
                            + r.stderr.decode(errors='replace').strip()[-400:])

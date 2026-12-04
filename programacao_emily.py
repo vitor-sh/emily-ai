@@ -30,7 +30,8 @@ def preparar_fonte():
         subprocess.run(
             ["git", "clone", "--depth", "1", "--branch", "port-windows",
              "https://github.com/" + _REPO + ".git", str(raiz)],
-            capture_output=True, text=True, timeout=180, check=True)
+            capture_output=True, text=True, timeout=180, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     return _validar_projeto({"projeto": str(raiz)})
 
 
@@ -40,7 +41,8 @@ def _validar_projeto(data):
         raise ValueError("Esse fluxo exige a sessão do projeto-fonte da própria Emily.")
     git = subprocess.run(
         ["git", "-C", str(raiz), "remote", "get-url", "origin"],
-        capture_output=True, text=True, timeout=10)
+        capture_output=True, text=True, timeout=10,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     remoto = git.stdout.strip().lower().removesuffix(".git")
     if git.returncode or remoto not in {
         "https://github.com/" + _REPO, "git@github.com:" + _REPO,
