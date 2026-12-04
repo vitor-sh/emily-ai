@@ -1127,15 +1127,14 @@ class Api:
         bloqueia: o clique é a decisão dele.
         """
         if self._demo_ativo(): return {"ok":False,"error":"Reinício não disponível no modo demo."}
-        self._editor_ai_restart_pending=True
         return self.editor_ai_reiniciar(_clique_direto=True)
 
     def editor_ai_reiniciar(self, _clique_direto: bool = False) -> dict:
         try:
             import subprocess, sys
-            assistant=self._editor_assistente()
-            if not self._editor_ai_restart_pending: return {"ok":False,"error":"Não há alteração Python aguardando reinício."}
-            if (assistant.state().get('job') or {}).get('running'): return {"ok":False,"error":"Espere a tarefa do editor terminar."}
+            assistant = getattr(self, '_editor_ai', None)
+            if not _clique_direto and not getattr(self, '_editor_ai_restart_pending', False): return {"ok":False,"error":"Não há alteração Python aguardando reinício."}
+            if assistant is not None and (assistant.state().get('job') or {}).get('running'): return {"ok":False,"error":"Espere a tarefa do editor terminar."}
             ocupado = {'ocupada','pensando','ouvindo','gravando'} if _clique_direto else {'ocupada','pensando','falando','ouvindo','gravando'}
             if getattr(self._j, '_ultimo_status', ('aguardando',))[0] in ocupado:
                 return {"ok":False,"error":"Espere a Emily concluir o atendimento atual."}
@@ -1145,7 +1144,7 @@ class Api:
             if android and android.open:return {"ok":False,"error":"Feche ou salve o editor Android antes de reiniciar."}
             if getattr(self._j, '_editor_dirty', False): return {"ok":False,"error":"Salve as alterações visuais antes de reiniciar."}
             env=os.environ.copy(); env['EMILY_INICIAR_OCULTA']='0';env['PYINSTALLER_RESET_ENVIRONMENT']='1'
-            argv=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(assistant.root/'main.py')]
+            argv=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve().with_name('main.py'))]
             if os.name == 'nt' and getattr(sys, 'frozen', False):
                 import windows_update
                 windows_update.reiniciar_ao_fechar()

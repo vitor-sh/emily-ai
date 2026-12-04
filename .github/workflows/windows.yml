@@ -82,6 +82,9 @@ jobs:
           Get-Content pytest.err -Tail 120 -ErrorAction SilentlyContinue
 
   instalador:
+    permissions:
+      contents: write
+      id-token: write
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -144,6 +147,31 @@ jobs:
         run: |
           python build_emily_windows.py --version "1.1.${{ github.run_number }}" --gateway-url "${{ vars.EMILY_SYNC_URL }}" *>&1 | Tee-Object build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Autenticar publicador Windows
+        if: vars.EMILY_SIGNING_ACCOUNT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.EMILY_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.EMILY_SIGNING_TENANT_ID }}
+          subscription-id: ${{ vars.EMILY_SIGNING_SUBSCRIPTION_ID }}
+      - name: Assinar instalador
+        if: vars.EMILY_SIGNING_ACCOUNT != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.EMILY_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.EMILY_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.EMILY_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}/dist/installer
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verificar assinatura do instalador
+        if: vars.EMILY_SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          $setup = Get-Item "dist/installer/Emily-Setup-1.1.${{ github.run_number }}.exe"
+          if ((Get-AuthenticodeSignature $setup.FullName).Status -ne 'Valid') { throw 'Assinatura inválida.' }
       - name: Ensaiar instalação gerenciada pelo atualizador
         shell: pwsh
         timeout-minutes: 12
@@ -178,7 +206,7 @@ jobs:
           $tag = "windows-v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
-          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Atualizações mostram progresso de download e instalação, reaproveitam o instalador verificado e reabrem a Emily após a conclusão. A ação Reiniciar usa o mesmo lançador do Windows."
+          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "O botão Reiniciar funciona sem precisar do projeto do editor instalado."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
       - name: Resumo do build
