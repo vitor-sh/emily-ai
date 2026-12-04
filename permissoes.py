@@ -881,6 +881,8 @@ def decidir_ferramenta(f, args: dict, *, modo_atual: Optional[str] = None) -> De
     """Decisão para o dono. Quem pede por outra pessoa segue a revisão antiga."""
     m = modo_atual or modo()
     nome = f.nome
+    if nome in {"perguntar_usuario_tarefa", "code_perguntar"}:
+        return DecisaoFerramenta(PERMITIR, revisar=True)
     if corta_energia_do_pc(nome, args) and tomada_pc_pergunta():
         # Chave própria nas configurações: vale em qualquer modo.
         return DecisaoFerramenta(PERGUNTAR, "cortar a energia da tomada do PC")

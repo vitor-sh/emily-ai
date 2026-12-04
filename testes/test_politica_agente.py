@@ -137,3 +137,49 @@ def test_negativa_semantica_nao_fica_cacheada(monkeypatch):
     auth=p.autorizador('Aplique a correção',[],'conversa')
     assert not auth('programacao_aplicar',{})
     assert auth('programacao_aplicar',{})
+
+@pytest.mark.parametrize("trecho,continua", [
+    ("aquela coisa importante que vou explicar depois", False),
+    ("diga se o campo de busca aparece", True),
+])
+def test_captura_nao_reabre_assunto_futuro(monkeypatch, trecho, continua):
+    pedido = "Só um teste: capture a janela do ChatGPT sem foco e diga se o campo de busca aparece."
+    historico = [
+        {"role": "user", "content": "Vou explicar depois aquela coisa importante que vou explicar depois."},
+        {"role": "user", "content": pedido},
+        {"role": "tool", "content": "A captura da janela funcionou."},
+    ]
+    execucao = SimpleNamespace(nome="ver_tela", argumentos={"janela": "ChatGPT"},
+                               resultado=SimpleNamespace(ok=True))
+    def revisar(msgs, **kwargs):
+        assert "assunto futuro" in msgs[0]["content"]
+        assert json.loads(msgs[-1]["content"])["pedido_humano"] == pedido
+        return json.dumps({"desfecho": "continuar", "trecho_do_pedido": trecho,
+                           "proxima_acao": "Conferir o item que falta na etapa atual."})
+    monkeypatch.setattr(llm, "chamar", revisar)
+    r = p.revisar_se_preciso(pedido, "Ainda tenho uma pergunta.", historico, "conversa",
+                            execucoes=[execucao])
+    assert r["continuar"] is continua
+    if not continua:
+        assert r["tarefa_encerrada"] and "capturar a janela" in r["texto"]
+
+
+def test_cartao_da_tarefa_passa_por_escopo_mesmo_no_modo_irrestrito(monkeypatch):
+    import ferramentas as f
+    import permissoes
+    perguntas = []
+    monkeypatch.setattr(permissoes, "modo", lambda: "irrestrito")
+    ferramenta = f.CATALOGO["perguntar_usuario_tarefa"]
+    assert permissoes.decidir_ferramenta(ferramenta, {}).revisar
+    monkeypatch.setattr(ferramenta, "executar", lambda **kw: perguntas.append(kw))
+    def revisar(msgs, **kwargs):
+        assert "indispensável ao pedido atual" in msgs[0]["content"]
+        return '{"autorizado":false,"motivo":"O assunto foi deixado para depois."}'
+    monkeypatch.setattr(llm, "chamar", revisar)
+    autorizar = p.autorizador("Primeiro teste a janela do ChatGPT.", [], "conversa")
+    r = f.executar_estruturado("perguntar_usuario_tarefa",
+        {"pergunta": "Qual é a coisa importante para depois?"},
+        contexto={"dono_confirmado": True, "permitir_pergunta_interativa": True,
+                  "autorizar_pedido": autorizar})
+    assert not r.ok and r.erro == "pedido_nao_autorizado"
+    assert not perguntas
