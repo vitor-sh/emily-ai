@@ -186,6 +186,9 @@ class Motor:
         # barra a invocação direta, que antes contornava esse filtro pela Mesa.
         self.bloqueios_temporarios: Set[str] = set()
         self.execucoes: List[Execucao] = []
+        self._buscas_web = 0
+        self._limite_buscas_web = 3
+        self._trava_buscas_web = threading.Lock()
         self._revisao_navegador = 0
         self._revisao_mutacoes = 0
         self._assinaturas_por_id: dict[str, Tuple[str, str]] = {}
@@ -380,6 +383,20 @@ class Motor:
         elif callable(self._contexto_execucao.get("autorizar_pedido")) and not self._na_mesa(c.nome):
             return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
                 resultado=ferramentas.ResultadoFerramenta(texto="Ferramenta fora do catálogo autorizado deste turno. Abra o domínio disponível ou escolha outro meio.", ok=False, mudou=False, erro="fora_do_catalogo"))
+        if c.nome == "pesquisar_internet":
+            with self._trava_buscas_web:
+                if not self._buscas_web and (
+                        argumentos.get("profundidade") in {"profunda", "a_fundo"}
+                        or ferramentas.pedido_pede_a_fundo(self._contexto_execucao.get("pedido_usuario", ""))):
+                    self._limite_buscas_web = 6
+                if self._buscas_web >= self._limite_buscas_web:
+                    return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
+                        resultado=ferramentas.ResultadoFerramenta(
+                            texto="Limite de buscas deste pedido atingido. Responda com as fontes "
+                                  "já coletadas e diga o que ficou incerto. Abrir o navegador só "
+                                  "para repetir a conferência não acrescenta evidência.",
+                            ok=False, mudou=False, erro="limite_pesquisa_turno"))
+                self._buscas_web += 1
         self._registrar_ciclo(c, "iniciada")
         try:
             resultado = ferramentas.executar_estruturado(

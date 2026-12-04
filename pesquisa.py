@@ -47,7 +47,7 @@ def _n_sites_por_profundidade(profundidade: str, n_sites: Optional[int] = None) 
     Decide o teto de sites, não uma meta a ser preenchida.
 
     - n_sites explícito (chamada direta): usa esse, limitado ao teto.
-    - profundidade 'rapida'  -> 5
+    - profundidade 'rapida'  -> 3
     - profundidade 'profunda'-> 12 (até 16)
     - profundidade 'normal' ou vazio -> 8
     """
@@ -55,7 +55,7 @@ def _n_sites_por_profundidade(profundidade: str, n_sites: Optional[int] = None) 
         return max(3, min(int(n_sites), _N_SITES_MAXIMO))
     prof = (profundidade or "normal").strip().lower()
     if "rapid" in prof or "rápid" in prof:
-        return 5
+        return 3
     if "profund" in prof:
         return 12
     return 8
@@ -267,9 +267,9 @@ def _perfil_pesquisa(profundidade: str, n_sites: Optional[int] = None) -> dict:
     prof = (profundidade or "normal").strip().lower()
     if "rapid" in prof or "rápid" in prof:
         return {
-            "nome": "rápida", "alvo": alvo, "inicio": min(3, alvo), "tokens": 5500,
-            "paginas_busca": 1, "variantes": 1, "paginas_http": 2,
-            "min_fontes": 2, "min_chars": 1500,
+            "nome": "rápida", "alvo": alvo, "inicio": min(3, alvo), "tokens": 2200,
+            "paginas_busca": 1, "variantes": 1, "paginas_http": 1,
+            "min_fontes": 2, "min_chars": 550,
         }
     if "profund" in prof:
         return {
@@ -821,9 +821,9 @@ def _formatar_pesquisa_profunda(query: str, perfil: dict, fontes: dict[str, dict
             (o.split(" ·")[0].split(" (")[0]) for f in selecionadas
             for o in (f.get("origens") or ["Brave"])})) + f" · chamadas pagas: {brave_usadas}",
         "",
-        "Compare as fontes, destaque concordâncias e divergências e não trate "
-        "um único site como confirmação. Para versões e lançamentos atuais, "
-        "priorize fontes oficiais e confira se elas sustentam os nomes citados. "
+        "Para um fato simples, uma fonte primária que informe diretamente o dado já basta. "
+        "Compare outras fontes apenas se o dado estiver incompleto, contraditório ou sem origem confiável. "
+        "Responda apenas ao que foi pedido: horário anunciado não exige link direto da transmissão. "
         "Use a data de cada fonte: informação mais nova vale mais para fatos que "
         "mudam, e diga a data quando ela importar. Números de visualização do "
         "YouTube e assuntos em alta mostram repercussão, não que algo é verdade. "
@@ -837,7 +837,7 @@ def _formatar_pesquisa_profunda(query: str, perfil: dict, fontes: dict[str, dict
         linhas += ["VALORES CONFIRMADOS POR MAIS DE UM SITE:", *[f"- {c}" for c in confirmados], ""]
     for bloco in extras_texto:
         linhas += [bloco, ""]
-    por_fonte = 1800 if perfil["nome"] == "profunda" else 1350
+    por_fonte = {"rápida": 650, "normal": 1000, "profunda": 1800}[perfil["nome"]]
     for indice, fonte in enumerate(selecionadas, 1):
         limite_fonte = max(por_fonte, 3000) if (
             _consulta_modelos_openai(query)
@@ -1058,7 +1058,8 @@ def pesquisa_invisivel(query: str, profundidade: str = "normal",
 
     if not _cobertura_suficiente(fontes, perfil, query_limpa):
         _enriquecer_via_http(fontes, perfil, query_limpa)
-    if not _cobertura_suficiente(fontes, perfil, query_limpa):
+    if not _cobertura_suficiente(fontes, perfil, query_limpa) and (
+            perfil["nome"] != "rápida" or not _cobertura(fontes, query_limpa)[0]):
         _complementar_headless(query_limpa, perfil, fontes)
 
     usadas = getattr(_uso_turno, "usadas", 0)
