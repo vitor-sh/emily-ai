@@ -294,3 +294,26 @@ def test_finalizar_emily_recusa_sessao_sem_mudanca_funcional(tmp_path, monkeypat
     monkeypatch.setattr(p, "changed", lambda *_: {"testes/test_local.py": "hash"})
     with pytest.raises(ValueError, match="mudança funcional"):
         emily.finalizar(tmp_path, {}, {"publicar": True}, lambda *_: pytest.fail("aplicou"))
+
+
+def test_github_token_de_leitura_so_na_api(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    pasta = tmp_path / "Emily"
+    pasta.mkdir()
+    (pasta / "github-releases.token").write_text("token_de_teste", encoding="utf-8")
+    monkeypatch.setattr(windows_update, "_metadados_pacote", lambda: {"version": "1.1.9"})
+    monkeypatch.setattr(windows_update, "arquivo_dados", lambda _: tmp_path / "dados")
+    vistos = []
+
+    def abrir(pedido, **_):
+        vistos.append(pedido)
+        if isinstance(pedido, str):
+            assert pedido.startswith("https://github.com/")
+            return io.BytesIO(b"MZ")
+        assert pedido.full_url.startswith(windows_update._RELEASES + "?")
+        assert pedido.unredirected_hdrs["Authorization"] == "Bearer token_de_teste"
+        assert "Authorization" not in pedido.headers
+        return io.BytesIO(json.dumps([release_github("1.1.10", b"MZ")]).encode())
+
+    assert windows_update.baixar_github(abrir).read_bytes() == b"MZ"
+    assert len(vistos) == 2

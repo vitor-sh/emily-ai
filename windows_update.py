@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -33,11 +34,37 @@ def _metadados_pacote() -> dict:
         return {}
 
 
+def _token_releases() -> str:
+    base = os.getenv("LOCALAPPDATA")
+    if not base:
+        return ""
+    caminho = Path(base) / "Emily" / "github-releases.token"
+    try:
+        token = caminho.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,255}", token):
+        raise ValueError("O arquivo do token de leitura do GitHub está vazio ou inválido.")
+    return token
+
+
 def _release_windows(abrir) -> tuple[str, dict] | None:
     url = _RELEASES + "?" + urlencode({"per_page": 30})
     pedido = Request(url, headers={"Accept": "application/vnd.github+json"})
-    with abrir(pedido, timeout=18) as resposta:
-        releases = json.load(resposta)
+    token = _token_releases()
+    if token:
+        # A credencial só pode sair na consulta inicial à API oficial.
+        # urllib não encaminha cabeçalhos unredirected a outros endereços.
+        pedido.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with abrir(pedido, timeout=18) as resposta:
+            releases = json.load(resposta)
+    except HTTPError as erro:
+        if erro.code in (403, 429) and erro.headers.get("X-RateLimit-Remaining") == "0":
+            raise ValueError("O GitHub atingiu o limite de consultas. Aguarde a renovação da cota.") from None
+        if token and erro.code in (401, 403):
+            raise ValueError("O GitHub recusou o token de leitura das atualizações.") from None
+        raise
     if not isinstance(releases, list):
         raise ValueError("lista de versões inválida")
     candidatas = []
@@ -91,7 +118,9 @@ def consultar_github(abrir=urlopen) -> dict:
         publicada, _ = release
         estado.update(origem_ok=True, versao_publicada=publicada,
                       quantos=int(_versao(publicada) > _versao(atual)))
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
+    except ValueError as exc:
+        estado["erro"] = str(exc)
+    except (OSError, TypeError, AttributeError) as exc:
         estado["erro"] = f"Não consegui consultar as versões do GitHub ({type(exc).__name__})."
     return estado
 
