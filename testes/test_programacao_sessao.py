@@ -155,7 +155,7 @@ def test_sessao_limpa_do_disco_nao_e_reaberta(project):
 def test_definicoes_mantem_contrato():
     nomes = [d[0] for d in s.DEFINITIONS]
     assert nomes == [d[0] for d in p.DEFINITIONS] + [
-        'testar_mudanca', 'simular', 'replay',
+        'finalizar_emily', 'testar_mudanca', 'simular', 'replay',
     ]
     iniciar = next(d for d in s.DEFINITIONS if d[0] == 'iniciar')
     assert 'nova' in iniciar[2]

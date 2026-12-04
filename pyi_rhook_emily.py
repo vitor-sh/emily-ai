@@ -12,6 +12,7 @@ fazem algo no modo empacotado (getattr(sys, "frozen")):
    a saída aparece no terminal E no arquivo; pelo atalho vai para o arquivo.
 """
 import importlib.util
+import json
 import os
 import sys
 import time
@@ -121,6 +122,13 @@ def _emily_bootstrap() -> None:
                  or os.path.join(os.path.dirname(os.path.abspath(
                      sys.executable)), "_internal"))
         sys.meta_path.insert(0, _EmilyOverrides(pasta))
+        if not os.environ.get("EMILY_OVERRIDE_DIR"):
+            with open(os.path.join(pasta, "windows-release.json"), encoding="utf-8") as arquivo:
+                versao = json.load(arquivo).get("version")
+            if isinstance(versao, str) and versao.replace(".", "").isdigit():
+                local = os.path.join(pasta, ".emily-python-local", versao)
+                if os.path.isdir(local):
+                    sys.meta_path.insert(0, _EmilyOverrides(local))
     except Exception:
         pass
 

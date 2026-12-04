@@ -59,7 +59,7 @@ JANELA_REUSO_S = 6 * 3600
 # Operações que mudam a cópia: numa sessão aplicada/desfeita abrem ciclo novo.
 MUDAM_COPIA = {'editar', 'criar', 'atualizar', 'resolver'}
 # Operações que validam/aplicam: abrem ciclo novo se a cópia divergiu do aplicado.
-VALIDAM = {'executar', 'aplicar', 'android', 'testar_mudanca'}
+VALIDAM = {'executar', 'aplicar', 'android', 'testar_mudanca', 'finalizar_emily'}
 ESPERA_PUBLICACAO_S = 25
 
 
@@ -338,6 +338,9 @@ def execute(operation, args=None, progress=None):
     with p.LOCK:
         try:
             if operation == 'iniciar':
+                if args.get('propria_emily') is True:
+                    from programacao_emily import preparar_fonte
+                    args['projeto'] = str(preparar_fonte())
                 return _iniciar(args)
             if operation == 'listar':
                 # Não carrega dezenas de metadados antigos inteiros. Um arquivo
@@ -382,7 +385,7 @@ def execute(operation, args=None, progress=None):
                 elif _ciclo_aberto(data) and (operation in MUDAM_COPIA or
                                                 operation in VALIDAM | {'status', 'publicar'} and _divergiu(folder, data)):
                     extra = reabrir(folder, data, 'mudança depois de aplicar')
-                if operation == 'aplicar':
+                if operation in {'aplicar', 'finalizar_emily'}:
                     folder, data = p.load(args.get('sessao'))
                     if not data.get('aplicacao'):
                         fim = time.monotonic() + ESPERA_PUBLICACAO_S
@@ -405,6 +408,9 @@ def execute(operation, args=None, progress=None):
             elif operation == 'simular':
                 from programacao_simulacao import simular
                 result = simular(args.get('ferramenta'), args.get('argumentos'), args.get('agora_teste'))
+            elif operation == 'finalizar_emily':
+                from programacao_emily import finalizar
+                result = finalizar(folder, data, args, recuperacao.aplicar)
             elif operation == 'aplicar':
                 result = recuperacao.aplicar(folder, data)
             elif operation in {'executar', 'android', 'previa', 'publicar', 'desfazer', 'cancelar'}:
@@ -447,10 +453,18 @@ def _definicoes():
     for op, desc, props, required in p.DEFINITIONS:
         props = dict(props)
         if op == 'iniciar':
+            props['propria_emily'] = {'type': 'boolean', 'description': 'Use para editar a própria Emily. No Windows, busca o port-windows oficial se a fonte local ainda não existir.'}
             props['nova'] = {'type': 'boolean', 'description': 'Força sessão nova em vez de reaproveitar.'}
         result.append((op, desc + extras.get(op, ''), props, required))
     sid = {'type': 'string', 'description': 'ID da sessão de programação.'}
     result.extend([
+        ('finalizar_emily', 'Somente para correções ou melhorias funcionais na própria Emily: '
+         'reaproveita o teste aprovado da revisão atual, aplica a sessão e oferece reinício quando '
+         'o código puder ser ativado na instalação local. Use publicar=true quando a mudança '
+         'relevante da Emily estiver pronta para distribuição e o pedido autorizar publicar. '
+         'Envia só os arquivos da sessão ao port-windows. Commit enviado ainda não é release. '
+         'Para experimentos, dados, outros projetos ou tarefas normais, use o fluxo comum.',
+         {'sessao': sid, 'publicar': {'type': 'boolean', 'description': 'Enviar a revisão testada ao GitHub.'}}, ['sessao']),
         ('testar_mudanca', 'Testar esta mudança: seleciona testes Python e JavaScript relacionados; registra na revisão e mostra a primeira falha no status do trabalho. Não roda a suíte inteira. Se a relação não for clara, informe arquivos.',
          {'sessao': sid, 'arquivos': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Caminhos relativos de testes existentes, para substituir a seleção automática.'},
           'reexecutar': {'type': 'boolean', 'description': 'Força novo teste na mesma revisão se necessário.'}}, ['sessao']),

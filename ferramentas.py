@@ -6735,7 +6735,8 @@ def _registrar_programacao():
     import programacao_diario
     def execute(op, progress=None, **args):
         turno_id = str(args.pop('_turno_id', '') or '')
-        data = (_programacao_na_oracle(op, args) if op != 'simular' and _programar_pela_oracle()
+        data = (_programacao_na_oracle(op, args) if op not in {'simular', 'finalizar_emily'} and not args.get('propria_emily')
+                and _programar_pela_oracle()
                 else programacao.execute(op, args, progress=progress))
         if data.get('ok') and op in {'editar', 'criar', 'diff'} and args.get('sessao'):
             data.setdefault('sessao', args['sessao'])
@@ -6757,7 +6758,7 @@ def _registrar_programacao():
         # Diário/histórico: falha aqui nunca derruba a operação real.
         programacao_diario.registrar(op, args, data)
         return ResultadoFerramenta(texto=json.dumps(data, ensure_ascii=False),
-            ok=bool(data.get("ok")), mudou=bool(data.get("ok") and op in {"aplicar", "desfazer"}),
+            ok=bool(data.get("ok")), mudou=bool(data.get("ok") and op in {"aplicar", "finalizar_emily", "desfazer"}),
             erro="" if data.get("ok") else str(data.get("erro") or "programacao"))
     for op, desc, props, required in programacao.DEFINITIONS:
         registrar(Ferramenta(nome="programacao_"+op, grupo="programacao", descricao=desc,

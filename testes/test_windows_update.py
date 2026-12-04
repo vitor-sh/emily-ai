@@ -251,3 +251,46 @@ def test_incremental_baixa_apenas_arquivos_alterados(tmp_path):
         "_internal/novo.txt", "_internal/windows-release.json"]
     assert (pasta / "novos/_internal/novo.txt").read_bytes() == b"novo"
     assert not (instalado / "_internal/novo.txt").exists()
+
+def test_finalizar_emily_publica_so_a_revisao_aplicada(tmp_path, monkeypatch):
+    import programacao as p
+    import programacao_emily as emily
+
+    fonte = tmp_path / "fonte"
+    fonte.mkdir()
+    folder = tmp_path / "sessao"
+    work = folder / "workspace"
+    work.mkdir(parents=True)
+    (work / "interface_web.py").write_bytes(b"valor = 2\n")
+    data = {"projeto": str(fonte), "id": "sessao", "base": {"interface_web.py": "hash"}}
+    monkeypatch.setattr(emily, "_validar_projeto", lambda _: fonte)
+    monkeypatch.setattr(p, "changed", lambda *_: {"interface_web.py": "hash"})
+    chamadas = []
+    monkeypatch.setattr(emily, "_publicar", lambda _, __, arquivos: chamadas.append(arquivos) or "commit")
+
+    def aplicar(_folder, sessao):
+        assert sessao["publicar_automaticamente"] is False
+        (fonte / "interface_web.py").write_bytes(b"valor = 2\n")
+        recibo = [{"after": p.digest(b"valor = 2\n")}]
+        (folder / "apply-journal.json").write_text(json.dumps(recibo), encoding="utf-8")
+        sessao["aplicacao"] = {"arquivos": ["interface_web.py"], "reiniciar_pc": True}
+        return {"ok": True, "sessao": sessao["id"]}
+
+    assert emily.finalizar(folder, data, {}, aplicar)["reiniciar_pc"]
+    assert chamadas == []
+    assert emily.finalizar(folder, data, {"publicar": True}, aplicar)["commit_github"] == "commit"
+    assert chamadas == [["interface_web.py"]]
+    (work / "interface_web.py").write_bytes(b"mudou depois")
+    with pytest.raises(ValueError, match="mudou depois de aplicar"):
+        emily.finalizar(folder, data, {"publicar": True}, lambda *_: {"ok": True})
+    assert chamadas == [["interface_web.py"]]
+
+
+def test_finalizar_emily_recusa_sessao_sem_mudanca_funcional(tmp_path, monkeypatch):
+    import programacao as p
+    import programacao_emily as emily
+
+    monkeypatch.setattr(emily, "_validar_projeto", lambda _: tmp_path)
+    monkeypatch.setattr(p, "changed", lambda *_: {"testes/test_local.py": "hash"})
+    with pytest.raises(ValueError, match="mudança funcional"):
+        emily.finalizar(tmp_path, {}, {"publicar": True}, lambda *_: pytest.fail("aplicou"))

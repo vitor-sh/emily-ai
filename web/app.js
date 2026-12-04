@@ -3402,13 +3402,13 @@ function progresso(fase, dados = {}) {
       _trocarDetalhePasso(el, 'passo-resultado', res
         ? `<div class="passo-detalhe-bloco passo-resultado"><span class="passo-det-tit">Resultado</span>` +
           `<div class="passo-res">${esc(res)}</div></div>` : '');
-      if (dados.nome === 'programacao_aplicar' && ok && el.dataset.programmingSession) {
+      if (['programacao_aplicar', 'programacao_finalizar_emily'].includes(dados.nome) && ok && el.dataset.programmingSession) {
         try {
           const result = dados.programacao || JSON.parse(dados.resultado || '{}');
           if (result.reiniciar_pc) {
             const restart = document.createElement('button');
             restart.type = 'button'; restart.className = 'btn pequeno';
-            restart.textContent = 'Reiniciar Emily quando terminar a publicação';
+            restart.textContent = 'Reiniciar Emily';
             restart.onclick = async event => {
               event.stopPropagation();
               const r = await api('programacao_reiniciar', el.dataset.programmingSession);

@@ -178,7 +178,9 @@ def destinos():
     if os.name == 'nt' and not fontes:
         # Instalado no Windows: o código completo fica na cópia sincronizada com a Oracle.
         import codigo_windows
-        f = codigo_windows.fonte()
+        f = codigo_windows.fonte_github()
+        if not (f / "main.py").is_file():
+            f = codigo_windows.fonte()
         if (f / 'interface_web.py').is_file() and (f / 'web/index.html').is_file() and (f / 'main.py').is_file():
             fontes.append(f.resolve())
     runtime = base / 'web/editor-layout.json'

@@ -14,6 +14,10 @@ def fonte() -> Path:
     return Path(base)
 
 
+def fonte_github() -> Path:
+    return fonte().with_name("fonte-github")
+
+
 def disponivel() -> str | None:
     """Motivo de não sincronizar, ou None se dá."""
     if shutil.which('git') is None: return 'git não instalado'

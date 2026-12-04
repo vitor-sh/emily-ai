@@ -53,6 +53,11 @@ texto, ícone, cor ou espaçamento, uma conferência focada do resultado e da in
 é suficiente; use a prévia quando ajudar. Para lógica, persistência, permissões ou integrações,
 teste os fluxos afetados e as regressões pertinentes. Não rode a suíte completa nem repita
 verificações já aprovadas na mesma revisão sem um risco concreto ainda pendente.
+Para correções ou melhorias funcionais na própria Emily, comece com iniciar(propria_emily=true).
+Use finalizar_emily depois do teste
+aprovado. Use publicar=true quando o pedido autorizar distribuir a correção pelo GitHub.
+Para outros projetos e tarefas, use aplicar. Se o resultado pedir reinício, deixe o usuário
+acionar o botão. Só diga que a versão saiu quando a release do workflow estiver disponível.
 Ao retomar após interrupção, consulte status da sessão: testes_aprovados e conferencias_visuais
 mostram evidência da revisão atual. Reutilize-a e siga para a etapa pendente; interrupção não
 invalida um teste aprovado. Nova alteração ou mudança de ambiente/dados pode exigir repetir.
@@ -387,6 +392,20 @@ def apply(folder, data):
             for name in changes:
                 if name.startswith(('EmilyAPP2/', 'tests/', 'testes/')): continue
                 writes.append((safe(target, name), safe(folder/'workspace',name).read_bytes() if changes[name] is not None else None))
+    atualizacao_local = None
+    aviso_local = None
+    finalizar_emily = self_project and data.pop("finalizar_emily", False)
+    if finalizar_emily:
+        try:
+            from programacao_emily import preparar_python_local
+            runtime = [nome for nome in changes if not nome.startswith(("tests/", "testes/"))]
+            atualizacao_local = preparar_python_local(folder, runtime)
+            if atualizacao_local:
+                for nome in runtime:
+                    writes.append((safe(atualizacao_local, nome), safe(folder / "workspace", nome).read_bytes()))
+        except Exception as exc:
+            atualizacao_local = None
+            aviso_local = "O ensaio local falhou: " + str(exc)[:300]
     # Backup de cada destino (as cópias compiladas podem divergir da fonte).
     backup = folder / 'applied-backup'; backup.mkdir(exist_ok=True)
     journal = []
@@ -412,13 +431,18 @@ def apply(folder, data):
         raise
     result = dict(sessao=data['id'], arquivos=list(changes), backup=str(folder), reiniciar_pc=self_project and any(n.endswith('.py') and not n.startswith('EmilyAPP2/') for n in changes),
                   compilar_android=any(n.startswith('EmilyAPP2/') for n in changes), mensagem='Código aplicado e backup salvo. Confirme publicação e reinício antes de dizer que está ativo.')
+    if finalizar_emily and os.name == "nt" and getattr(sys, "frozen", False):
+        result["reiniciar_pc"] = bool(atualizacao_local)
+        result["atualizacao_local"] = bool(atualizacao_local)
+        if aviso_local:
+            result["aviso_local"] = aviso_local
     if self_project and os.getenv('EMILY_RUNTIME_CLOUD') == '1':
         # Registra no git da Oracle; o PC puxa isso quando ligar.
         import codigo_oracle
         try: result['commit'] = codigo_oracle.registrar('Emily: ' + str(data.get('objetivo') or 'alteração')[:200])
         except Exception as exc: result['aviso_sincronia'] = 'Aplicado, mas o registro para o PC falhou: ' + str(exc)[:300]
     data.update(estado='aplicado', aplicacao=result); event(folder,data,'Alterações aplicadas após os testes.','codigo')
-    if self_project and data.get('publicar_automaticamente', True) and os.getenv('EMILY_PROGRAMACAO_PREVIA')!='1':
+    if self_project and data.get('publicar_automaticamente', os.name != 'nt') and os.getenv('EMILY_PROGRAMACAO_PREVIA')!='1':
         command = shlex.join([python(), str(script('programacao_deploy.py')), str(folder/'session.json')]) if os.name == 'posix' else subprocess.list2cmdline([python(),str(script('programacao_deploy.py')),str(folder/'session.json')])
         publication = job_start(folder,data,command,'publicacao')
         data['publicacao']=publication['trabalho'];data['estado']='publicando';save(folder/'session.json',data)

@@ -5449,7 +5449,7 @@ class JanelaEmily:
 
     def progresso_evento(self, fase: str, dados: dict = None) -> None:
         dados = dados or {}
-        if fase == "resultado" and dados.get("nome") == "programacao_aplicar":
+        if fase == "resultado" and dados.get("nome") in {"programacao_aplicar", "programacao_finalizar_emily"}:
             try:
                 raw = json.loads(dados.get("resultado") or "{}")
                 dados = dict(dados, programacao={"reiniciar_pc": bool(raw.get("reiniciar_pc")), "sessao": str(raw.get("sessao") or "")})
