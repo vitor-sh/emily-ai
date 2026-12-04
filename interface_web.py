@@ -1629,20 +1629,28 @@ class Api:
         """Valida e aplica o código da pasta do projeto; reinicia em seguida."""
         if not _trava_atualizacao.acquire(blocking=False):
             return "Já estou validando uma atualização. Aguarde o resultado."
+        reinicio_agendado = False
         try:
             if os.name == "nt" and getattr(sys, "frozen", False):
                 import windows_update
                 if impedimento := self._impedimento_atualizacao_windows():
                     return impedimento
-                instalador = windows_update.baixar_github(
+                import shutil
+                pasta = windows_update.baixar_github(incremental=True,
                     progresso=lambda **dados: self._j._push("atualizacao_progresso", dados))
-                if instalador is None:
+                if pasta is None:
                     return "Nenhuma versão nova verificável foi encontrada no GitHub."
-                if impedimento := self._impedimento_atualizacao_windows():
-                    return impedimento
-                windows_update.instalar_ao_fechar(instalador)
-                self._j._push("atualizacao_progresso", {"etapa": "fechando"})
+                try:
+                    if impedimento := self._impedimento_atualizacao_windows():
+                        shutil.rmtree(pasta, ignore_errors=True)
+                        return impedimento
+                    windows_update.aplicar_patch_ao_fechar(pasta)
+                except Exception:
+                    shutil.rmtree(pasta, ignore_errors=True)
+                    raise
                 threading.Timer(0.5, self._j._tray_sair).start()
+                reinicio_agendado = True
+                self._j._push("atualizacao_progresso", {"etapa": "fechando"})
                 return "OK Atualização iniciada. A Emily reabrirá depois de instalar."
             import atualizador_emily
             return atualizador_emily.aplicar_atualizacao()
@@ -1650,7 +1658,8 @@ class Api:
             _log(f"emily_atualizar_aplicar: {e}")
             return f"Erro na atualização: {e}"
         finally:
-            _trava_atualizacao.release()
+            if not reinicio_agendado:
+                _trava_atualizacao.release()
 
     def emily_atualizacao_escolher_origem(self) -> str:
         """Escolhe e registra a pasta-fonte quando ela foi movida após o build."""

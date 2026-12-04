@@ -194,6 +194,9 @@ jobs:
           if (Get-Process Emily -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
             throw 'O instalador gerenciado abriu uma segunda instância por conta própria.'
           }
+      - name: Gerar pacote de atualização por arquivo
+        shell: pwsh
+        run: python windows_patch.py dist/Emily dist/installer 1.1.${{ github.run_number }}
       - name: Publicar instalador para download
         if: success()
         shell: pwsh
@@ -206,7 +209,9 @@ jobs:
           $tag = "windows-v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { throw "A release $tag ja existe; nao sobrescrever um instalador." }
-          gh release create $tag $arquivo.FullName --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "O botão Reiniciar funciona sem precisar do projeto do editor instalado."
+          $indice = "dist/installer/Emily-Indice-$env:VERSION.json"
+          $pacote = "dist/installer/Emily-Arquivos-$env:VERSION.bin"
+          gh release create $tag $arquivo.FullName $indice $pacote --target "${{ github.sha }}" --title "Emily para Windows $env:VERSION" --notes "Atualizações compatíveis baixam apenas os arquivos novos ou alterados e reabrem a Emily sem passar pela tela do instalador."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item .env -Force -ErrorAction SilentlyContinue
       - name: Resumo do build

@@ -5817,7 +5817,8 @@ function pintarProgressoAtualizacao(estado) {
   const rotulos = {
     verificando_cache: 'Conferindo o instalador já baixado…',
     verificando: 'Verificando o tamanho e a integridade do download…',
-    fechando: 'Instalador verificado. Fechando a Emily para instalar…',
+    comparando: 'Conferindo quais arquivos precisam ser atualizados…',
+    fechando: 'Arquivos verificados. A Emily vai fechar para atualizar e reabrir em seguida…',
   };
   if (rotulos[estado.etapa]) texto.textContent = rotulos[estado.etapa];
 }

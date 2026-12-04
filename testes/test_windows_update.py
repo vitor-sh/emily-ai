@@ -185,3 +185,69 @@ def test_lancador_reabre_apos_a_saida_em_caminho_com_espacos(tmp_path, monkeypat
         if helper is not None and helper.poll() is None:
             helper.kill()
             helper.wait()
+
+@pytest.mark.skipif(os.name != "nt", reason="Executa o lançador nativo do Windows")
+def test_lancador_aplica_patch_sem_instalador(tmp_path):
+    from shutil import copyfile
+
+    csc = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    fonte = Path(__file__).resolve().parents[1] / "installer" / "EmilyUpdateHelper.cs"
+    helper = tmp_path / "helper.exe"
+    subprocess.run([str(csc), "/nologo", "/codepage:65001", "/target:winexe",
+                    "/reference:System.Windows.Forms.dll", f"/out:{helper}", str(fonte)],
+                   check=True, timeout=20)
+    raiz = tmp_path / "Emily instalada"
+    (raiz / "_internal").mkdir(parents=True)
+    aplicacao = raiz / "Emily.exe"
+    copyfile(helper, aplicacao)
+    patch = raiz / ".emily-update-teste"
+    (patch / "novos/_internal").mkdir(parents=True)
+    (patch / "arquivos.txt").write_text("_internal/windows-release.json\n", encoding="utf-8")
+    (patch / "novos/_internal/windows-release.json").write_text("nova")
+    metadados = raiz / "_internal/windows-release.json"
+    metadados.write_text("antiga")
+    pai = subprocess.Popen([sys.executable, "-c", "pass"])
+    pai.wait(timeout=10)
+    processo = windows_update._lancador_ao_fechar(
+        aplicacao, tmp_path / "atualizacao.log", termino_pid=pai.pid, helper=helper,
+        mostrar_erros=False, patch=patch)
+    assert processo.wait(timeout=20) == 0
+    assert metadados.read_text() == "nova"
+    assert not patch.exists()
+
+
+def test_incremental_baixa_apenas_arquivos_alterados(tmp_path):
+    import windows_patch
+
+    publicado, instalado, saida = (tmp_path / nome for nome in ("publicado", "instalado", "saida"))
+    for pasta in (publicado, instalado):
+        (pasta / "_internal").mkdir(parents=True)
+        (pasta / "_internal/igual.dll").write_bytes(b"igual")
+        (pasta / "Emily.exe").write_bytes(b"MZ")
+    (publicado / "_internal/windows-release.json").write_text('{"version":"1.2.0"}')
+    (publicado / "_internal/novo.txt").write_bytes(b"novo")
+    saida.mkdir()
+    windows_patch.publicar(publicado, saida, "1.2.0")
+    indice = (saida / "Emily-Indice-1.2.0.json").read_bytes()
+    pacote = (saida / "Emily-Arquivos-1.2.0.bin").read_bytes()
+    faixas = []
+
+    def abrir(pedido, **kwargs):
+        if pedido == "indice":
+            return io.BytesIO(indice)
+        inicio, fim = map(int, pedido.get_header("Range")[6:].split("-"))
+        faixas.append((inicio, fim))
+        resposta = io.BytesIO(pacote[inicio:fim + 1])
+        resposta.status = 206
+        resposta.headers = {"Content-Range": f"bytes {inicio}-{fim}/{len(pacote)}"}
+        return resposta
+
+    pasta = windows_patch.preparar(
+        instalado, "1.2.0", {"url": "indice", "tamanho": len(indice),
+                              "sha256": hashlib.sha256(indice).hexdigest()},
+        {"url": "https://example.org/pacote", "tamanho": len(pacote)}, abrir, lambda **_: None)
+    assert len(faixas) == 2
+    assert (pasta / "arquivos.txt").read_text().splitlines() == [
+        "_internal/novo.txt", "_internal/windows-release.json"]
+    assert (pasta / "novos/_internal/novo.txt").read_bytes() == b"novo"
+    assert not (instalado / "_internal/novo.txt").exists()

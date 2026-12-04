@@ -60,8 +60,23 @@ def _release_windows(abrir) -> tuple[str, dict] | None:
             if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
                     or type(tamanho) is not int or not 0 < tamanho <= _TAMANHO_MAXIMO):
                 continue
-            candidatas.append((versao, {"nome": nome, "url": url,
-                                         "tamanho": tamanho, "sha256": digest[7:]}))
+            info = {"nome": nome, "url": url, "tamanho": tamanho, "sha256": digest[7:]}
+            for chave, prefixo, extensao, limite in (
+                ("indice", "Indice", "json", 16 * 1024 ** 2),
+                ("pacote", "Arquivos", "bin", _TAMANHO_MAXIMO),
+            ):
+                nome_extra = f"Emily-{prefixo}-{versao}.{extensao}"
+                url_extra = f"https://github.com/{_REPOSITORIO}/releases/download/{tag}/{nome_extra}"
+                for extra in release.get("assets", []):
+                    tamanho_extra = extra.get("size")
+                    hash_extra = str(extra.get("digest", ""))
+                    if (extra.get("name") == nome_extra and extra.get("state") == "uploaded"
+                            and extra.get("browser_download_url") == url_extra
+                            and type(tamanho_extra) is int and 0 < tamanho_extra <= limite
+                            and re.fullmatch(r"sha256:[0-9a-f]{64}", hash_extra)):
+                        info[chave] = {"url": url_extra, "tamanho": tamanho_extra, "sha256": hash_extra[7:]}
+                        break
+            candidatas.append((versao, info))
     return max(candidatas, key=lambda item: _versao(item[0]), default=None)
 
 
@@ -81,13 +96,20 @@ def consultar_github(abrir=urlopen) -> dict:
     return estado
 
 
-def baixar_github(abrir=urlopen, progresso=None) -> Path | None:
+def baixar_github(abrir=urlopen, progresso=None, incremental=False) -> Path | None:
     """Prepara um instalador verificável sem iniciar nem fechar a Emily."""
     release = _release_windows(abrir)
     atual = str(_metadados_pacote().get("version") or "")
     if release is None or _versao(release[0]) <= _versao(atual):
         return None
-    _, asset = release
+    versao, asset = release
+    if incremental:
+        if not {"indice", "pacote"} <= asset.keys():
+            raise ValueError("Esta versão só oferece o instalador completo no GitHub.")
+        import windows_patch
+        return windows_patch.preparar(Path(sys.executable).resolve().parent, versao,
+                                      asset["indice"], asset["pacote"], abrir,
+                                      progresso or (lambda **estado: None))
     destino = arquivo_dados("updates") / asset["nome"]
     destino.parent.mkdir(parents=True, exist_ok=True)
     emitir = progresso or (lambda **estado: None)
@@ -139,7 +161,7 @@ def _ambiente_windows_limpo() -> dict:
 
 def _lancador_ao_fechar(executavel: Path, log: Path, *, instalador: Path | None = None,
                        argumentos_setup=(), log_setup=None, termino_pid=None,
-                       argumentos=(), mostrar_erros=True, helper: Path | None = None):
+                       argumentos=(), mostrar_erros=True, helper: Path | None = None, patch: Path | None = None):
     log.parent.mkdir(parents=True, exist_ok=True)
     if helper is None:
         raiz = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent / "windows-build"))
@@ -159,11 +181,18 @@ def _lancador_ao_fechar(executavel: Path, log: Path, *, instalador: Path | None 
         str(instalador) if instalador else "", subprocess.list2cmdline(argumentos_setup),
         str(log_setup) if log_setup else "", "1" if mostrar_erros else "0",
     ]
+    if patch is not None:
+        comando.append(str(patch))
     return subprocess.Popen(comando, env=ambiente, cwd=helper.parent, close_fds=True)
 
 
 def reiniciar_ao_fechar() -> None:
     _lancador_ao_fechar(Path(sys.executable).resolve(), arquivo_dados("updates") / "reinicio.log")
+
+
+def aplicar_patch_ao_fechar(pasta: Path) -> None:
+    _lancador_ao_fechar(Path(sys.executable).resolve(), arquivo_dados("updates") / "atualizacao.log",
+                       patch=pasta)
 
 
 def instalar_ao_fechar(instalador: Path) -> None:
