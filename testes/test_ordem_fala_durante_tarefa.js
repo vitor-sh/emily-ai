@@ -91,6 +91,7 @@ assert.deepEqual(ordem(), ['user:outra tarefa', 'user:e aí?']);
 
 async function testarEnvio() {
   const avisos = [];
+  w.perguntaNoComposer = () => null;
   for (const n of ['desenharAnexos', 'ajustarEntrada', 'recarregarConversas']) w[n] = () => {};
   w.markdown = texto => texto;
   w.toast = (texto, tipo) => avisos.push(tipo);

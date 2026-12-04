@@ -1629,7 +1629,8 @@ class SessaoAgenteUI:
         except Exception as exc:  # noqa: BLE001
             return False, f"{type(exc).__name__}: {exc}"
 
-    def _perguntar_vitor(self, pergunta: str, tipo: str = "duvida") -> tuple[bool, str]:
+    def _perguntar_vitor(self, pergunta: str, tipo: str = "duvida", *, opcoes=None,
+                         recomendar_primeira=False) -> tuple[bool, str]:
         with self._lock:
             self._pergunta_descricao = pergunta
             self._pergunta_resposta = ""
@@ -1642,8 +1643,9 @@ class SessaoAgenteUI:
             def externa():
                 return self._pergunta_resposta if self._pergunta_evento.is_set() else None
             import interface_web
+            extras = {"opcoes": opcoes, "recomendar_primeira": recomendar_primeira} if opcoes else {}
             resposta = interface_web.perguntar_usuario_tarefa(
-                pergunta, tipo, cancelar=self._cancelar, resposta_externa=externa)
+                pergunta, tipo, cancelar=self._cancelar, resposta_externa=externa, **extras)
             if resposta.startswith("Não consegui abrir a pergunta"):
                 # O celular envia a resposta ao mesmo agente pela ponte.
                 limite = time.monotonic() + 600
@@ -1694,7 +1696,9 @@ class SessaoAgenteUI:
                 pergunta = str(argumentos.get("pergunta") or "").strip()
                 if not pergunta:
                     return False, "Pergunta vazia"
-                ok, texto = self._perguntar_vitor(pergunta, str(argumentos.get("tipo") or "duvida"))
+                opcoes = argumentos.get("opcoes")
+                extras = {"opcoes": opcoes, "recomendar_primeira": bool(argumentos.get("recomendar_primeira"))} if opcoes else {}
+                ok, texto = self._perguntar_vitor(pergunta, str(argumentos.get("tipo") or "duvida"), **extras)
                 texto = "Resposta do usuário: " + texto if ok else texto
             else:
                 from agente_ui_catalogo import mesa

@@ -110,3 +110,43 @@ def test_resposta_de_turno_anterior_nao_vaza(monkeypatch):
     autorizar = politica_agente.autorizador("oi", [], "conversa")
     autorizar("oracle_reiniciar", {"servico": "emily-relay"})
     assert enviado[-1]["respostas_nos_cartoes"] == []
+
+
+def test_pergunta_isola_chat_e_code_por_ticket(monkeypatch):
+    janela = _com_janela(monkeypatch)
+    janela._turno_ao_vivo_cid = lambda: 'chat-dono'
+    registros, respostas = [], {}
+    janela._registrar_na_conversa = lambda papel, texto, **kw: registros.append((papel, texto, kw))
+    monkeypatch.setattr(interface_web, '_chamado_abrir', lambda *a, **kw: None)
+    monkeypatch.setattr(interface_web, '_chamado_resposta', lambda *a: None)
+    monkeypatch.setattr(interface_web, '_chamado_fechar', lambda *a: None)
+    import emily_code
+    monkeypatch.setattr(emily_code, 'code_acrescentar', lambda *a: registros.append(a))
+    cancelar = threading.Event()
+    def abrir(chave, **kw):
+        t = threading.Thread(target=lambda: respostas.update({chave: interface_web.perguntar_usuario_tarefa(
+            'Pergunta longa ' * 150, cancelar=cancelar, **kw)}), daemon=True)
+        janela.chegou.clear()
+        t.start()
+        assert janela.chegou.wait(3)
+        return t, janela.eventos[-1][1]
+    try:
+        chat, a = abrir('chat', opcoes=['Um', '', 'um', 'Dois', 'Três', 'Quatro', 'Cinco'], recomendar_primeira=True)
+        code, b = abrir('code', cid_code='code-dono')
+        assert len(a['pergunta']) > 1200 and a['opcoes'] == ['Um', 'Dois', 'Três', 'Quatro']
+        assert a['recomendar_primeira'] and a['cid'] == 'chat-dono'
+        api = SimpleNamespace(_j=janela)
+        responder = interface_web.Api.responder_pergunta_usuario
+        assert not responder(api, a['id'], 'Errada', 'chat', 't')
+        assert not responder(api, b['id'], 'Errada', 'chat', 'code-dono')
+        assert not responder(api, a['id'], '  ', 'chat', 'chat-dono')
+        assert responder(api, a['id'], 'Dois', 'chat', 'chat-dono')
+        assert not responder(api, a['id'], 'Outro', 'chat', 'chat-dono')
+        assert responder(api, b['id'], 'Ajuste menor', 'code', 'code-dono')
+        chat.join(3)
+        code.join(3)
+        assert respostas == {'chat': 'Dois', 'code': 'Ajuste menor'}
+        assert registros == [('user', 'Dois', {'durante_tarefa': True, 'cid_destino': 'chat-dono'}),
+                             ('code-dono', 'user', 'Ajuste menor')]
+    finally:
+        cancelar.set()

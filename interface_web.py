@@ -168,16 +168,8 @@ def _texto_visual_sem_tags_de_voz(texto: str) -> str:
 
 
 # ═════════════════════════════════════════════════════════════════
-# EMILY CODE — pergunta ao Vitor
-#
-# O code_perguntar do ferramentas.py chama esta função. Ela abre um modal no
-# JS (evento 'emily_code' tipo 'pergunta'), espera a resposta chegar via
-# emily_code_responder(), e devolve o texto pro modelo. Roda em thread pra
-# não travar o laço de ferramentas.
+# Perguntas ao Vitor: chat, agente visual e Emily Code.
 # ═════════════════════════════════════════════════════════════════
-
-# A pergunta pendente. A Api.emily_code_responder seta o valor.
-_pergunta_pendente: Optional[threading.Event] = None
 
 # Perguntas do agente comum usam IDs próprios: uma resposta atrasada nunca
 # pode desbloquear outra tarefa nem uma pergunta do Emily Code.
@@ -207,15 +199,32 @@ def respostas_cartao_desde(instante: float) -> list[dict]:
         return [dict(r) for r in _respostas_cartao if r["t"] >= instante]
 
 
+def _opcoes_pergunta(opcoes) -> list[str]:
+    unicas = {}
+    for opcao in opcoes if isinstance(opcoes, (list, tuple)) else ():
+        if isinstance(opcao, str) and (texto := opcao.strip()[:240]):
+            unicas.setdefault(texto.casefold(), texto)
+            if len(unicas) == 4:
+                break
+    return list(unicas.values())
+
+
 def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
-                            cancelar=None, resposta_externa=None) -> str:
-    """Pausa o passo atual até o Vitor responder no cartão do chat."""
+                            cancelar=None, resposta_externa=None, opcoes=None,
+                            recomendar_primeira=False, cid_code=None) -> str:
+    """Pausa o passo atual até a resposta ao ticket da conversa de origem."""
     api = _api_ativa()
     janela = getattr(api, "_j", None) if api else None
     if janela is None or not getattr(janela, "_janela", None):
         return "Não consegui abrir a pergunta na interface."
     ticket = uuid.uuid4().hex
-    pendente = {"evento": threading.Event(), "resposta": "", "pergunta": str(pergunta)[:1200]}
+    origem = "code" if cid_code is not None else "chat"
+    cid = cid_code if origem == "code" else (
+        getattr(janela, "_turno_ao_vivo_cid", lambda: None)() or janela._cid or "")
+    pergunta = str(pergunta)[:12000]
+    opcoes = _opcoes_pergunta(opcoes)
+    pendente = {"evento": threading.Event(), "resposta": "", "pergunta": pergunta,
+                "origem": origem, "cid": cid, "janela": janela}
     with _perguntas_tarefa_lock:
         _perguntas_tarefa[ticket] = pendente
     tipo = tipo if tipo in {"duvida", "login", "problema"} else "duvida"
@@ -223,11 +232,11 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
         if not getattr(janela, "_visivel", True):
             janela._tray_mostrar()
         janela._push("pergunta_usuario", {
-            "id": ticket, "pergunta": str(pergunta)[:1200],
-            "tipo": tipo,
-            "cid": janela._cid or "",
+            "id": ticket, "pergunta": pergunta, "tipo": tipo,
+            "origem": origem, "cid": cid, "opcoes": opcoes,
+            "recomendar_primeira": bool(recomendar_primeira),
         })
-        _chamado_abrir(ticket, str(pergunta), tipo=tipo)
+        _chamado_abrir(ticket, pergunta, tipo=tipo, **({"opcoes": opcoes} if opcoes else {}))
         # Sem prazo: a tarefa fica pausada aqui até o Vitor responder, cancelar
         # ou apertar parar. Ele pode ter ido dormir; isso não encerra o trabalho.
         while not pendente["evento"].wait(timeout=.1):
@@ -236,23 +245,49 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
             if resposta_externa is not None:
                 resposta = resposta_externa()
                 if resposta is not None:
-                    _registrar_resposta_cartao(pergunta, resposta)
-                    return resposta
+                    if _receber_resposta_pergunta(janela, ticket, resposta, externa=True):
+                        return pendente["resposta"]
             do_celular = _chamado_resposta(ticket)
-            if do_celular is not None:
-                _registrar_resposta_cartao(pergunta, do_celular)
-                try:
-                    janela._registrar_na_conversa("user", do_celular, durante_tarefa=True)
-                    janela.add_mensagem_usuario(do_celular)
-                except Exception as e:  # noqa: BLE001
-                    _log(f"resposta do celular no chat: {e}")
-                return do_celular
+            if do_celular is not None and _receber_resposta_pergunta(janela, ticket, do_celular):
+                return pendente["resposta"]
         return pendente["resposta"] or "O Vitor não conseguiu concluir a intervenção."
     finally:
         _chamado_fechar(ticket)
         with _perguntas_tarefa_lock:
             _perguntas_tarefa.pop(ticket, None)
         janela._push("pergunta_usuario_fim", {"id": ticket})
+
+
+def _receber_resposta_pergunta(janela, ticket, resposta, *, origem=None, cid=None,
+                              externa=False) -> bool:
+    texto = str(resposta or "").strip()[:2000]
+    if not texto and not externa:
+        return False
+    with _perguntas_tarefa_lock:
+        p = _perguntas_tarefa.get(str(ticket))
+        if not p or p.get("respondida") or p["janela"] is not janela:
+            return False
+        if origem is not None and (origem != p["origem"] or cid != p["cid"]):
+            return False
+        p.update(respondida=True, resposta=texto)
+    try:
+        _registrar_resposta_cartao(p["pergunta"], texto)
+        if texto and not externa:
+            if p["origem"] == "code":
+                import emily_code
+                if p["cid"]:
+                    emily_code.code_acrescentar(p["cid"], "user", texto)
+                janela._push("emily_code", {"tipo": "resposta_pergunta", "cid": p["cid"], "texto": texto})
+            else:
+                janela._registrar_na_conversa("user", texto, durante_tarefa=True, cid_destino=p["cid"])
+                # A bolha não fecha o painel de progresso nem aparece em outro chat.
+                janela._push("msg", {"autor": "user", "texto": texto,
+                                     "cid": p["cid"], "complemento": True})
+    except Exception as e:  # noqa: BLE001
+        _log(f"registrar resposta à pergunta: {e}")
+    finally:
+        p["evento"].set()
+    return True
 
 
 # Chamado no PC/celular (chamado_celular.py). Nunca derruba a pergunta: se
@@ -340,43 +375,12 @@ def pedir_aprovacao(pedido: dict, *, cancelar=None) -> str:
         janela._push("aprovacao_fim", {"id": ticket})
 
 
-def _perguntar_ao_vitor(pergunta: str, opcoes: list = None) -> str:
-    global _pergunta_pendente, _resposta_pergunta, _resposta_pergunta_evento
-    import emily_code  # noqa: F401
-
-    # A Api registra a janela ativa quando é criada.
-    api = _api_ativa()
-    if api is None:
-        return "Não consegui perguntar (interface indisponível)."
-    janela = getattr(api, "_j", None)
-    if janela is None:
-        return "Não consegui perguntar (janela indisponível)."
-
-    _resposta_pergunta_evento.clear()
-    _resposta_pergunta = None
-    janela._push("emily_code", {
-        "tipo": "pergunta",
-        "pergunta": pergunta,
-        "opcoes": [str(o) for o in (opcoes or [])][:4],
-        "cid": emily_code.code_conversa_atual() or "",
-    })
-    # Sem prazo: o Emily Code fica pausado até a resposta (do modal ou do celular).
-    ticket = uuid.uuid4().hex
-    texto_chamado = str(pergunta)
-    if opcoes:
-        texto_chamado += " As opções são: " + ", ".join(str(o) for o in opcoes[:4]) + "."
-    _chamado_abrir(ticket, texto_chamado, opcoes=[str(o) for o in (opcoes or [])][:4])
-    try:
-        while not _resposta_pergunta_evento.wait(timeout=.2):
-            do_celular = _chamado_resposta(ticket)
-            if do_celular is not None:
-                _resposta_pergunta = do_celular
-                janela._push("emily_code", {"tipo": "fechar_modal"})
-                break
-    finally:
-        _chamado_fechar(ticket)
-    _registrar_resposta_cartao(pergunta, _resposta_pergunta or "")
-    return _resposta_pergunta or ""
+def _perguntar_ao_vitor(pergunta: str, opcoes: list = None,
+                      recomendar_primeira: bool = False) -> str:
+    import emily_code
+    return perguntar_usuario_tarefa(
+        pergunta, opcoes=opcoes, recomendar_primeira=recomendar_primeira,
+        cid_code=emily_code.code_conversa_atual() or "")
 
 
 def _perguntar_permissao(tipo: str, acao: str, caminho, preview: str = "") -> str:
@@ -448,11 +452,9 @@ def _mudar_pasta_code(mensagem: str = "") -> str:
     return "Ok, mantive a pasta de projeto atual."
 
 
-# Resposta do modal de pergunta (a Api.emily_code_responder seta).
+# Resposta do modal de permissão.
 _resposta_permissao = None
 _resposta_permissao_evento = threading.Event()
-_resposta_pergunta = None
-_resposta_pergunta_evento = threading.Event()
 # Resultado da troca de pasta (code_mudar_pasta): a Api.emily_code_definir_projeto
 # seta com o caminho novo; emily_code_cancelar_pasta seta None (cancelou).
 _resultado_pasta = None
@@ -1710,15 +1712,6 @@ class Api:
             _log(f"emily_code_estado: {e}")
             return {"projeto": "", "permitir_sempre": []}
 
-    def emily_code_responder(self, resposta: str) -> None:
-        """Resposta do Vitor a uma pergunta do modal (code_perguntar)."""
-        global _resposta_pergunta, _resposta_pergunta_evento
-        try:
-            _resposta_pergunta = resposta or ""
-            _resposta_pergunta_evento.set()
-        except Exception as e:  # noqa: BLE001
-            _log(f"emily_code_responder: {e}")
-
     def parar_tudo(self) -> dict:
         """
         Botão de parar do chat: interrompe o que a Emily estiver fazendo.
@@ -1809,22 +1802,9 @@ class Api:
             _log(f"permissoes_definir {campo}: {e}")
             return {"ok": False, "mensagem": "Não consegui salvar."}
 
-    def responder_pergunta_usuario(self, ticket: str, resposta: str) -> bool:
-        texto = str(resposta or "")[:2000]
-        with _perguntas_tarefa_lock:
-            pendente = _perguntas_tarefa.get(str(ticket))
-            if not pendente or pendente.get("respondida"):
-                return False
-            pendente["respondida"] = True
-            pendente["resposta"] = texto
-        _registrar_resposta_cartao(pendente.get("pergunta", ""), texto)
-        try:
-            if texto.strip():
-                self._j._registrar_na_conversa("user", texto, durante_tarefa=True)
-                self._j.add_mensagem_usuario(texto)
-        finally:
-            pendente["evento"].set()
-        return True
+    def responder_pergunta_usuario(self, ticket: str, resposta: str,
+                                   origem=None, cid=None) -> bool:
+        return _receber_resposta_pergunta(self._j, ticket, resposta, origem=origem, cid=cid)
 
     def emily_code_permissao(self, resposta: str, acao: str, caminho: str) -> str:
         """Resposta do Vitor ao modal de permissão. Seta a resposta pendente,
@@ -5170,7 +5150,7 @@ class JanelaEmily:
     _EVENTOS_DO_TURNO = frozenset({
         "status", "msg", "resposta", "progresso", "delta", "imagem",
         "imagem_progresso", "salvar", "mensagem_persistida",
-        "pergunta_usuario", "pergunta_usuario_fim", "aprovacao", "aprovacao_fim"})
+        "aprovacao", "aprovacao_fim"})
     _LIMITE_EVENTOS_TURNO = 2000
     # Padrões de classe: a janela é única e há código (e testes) que a criam
     # sem __init__; o __init__ substitui por atributos da instância.
@@ -5859,13 +5839,15 @@ class JanelaEmily:
 
     def _registrar_na_conversa(self, papel: str, texto: str,
                               fontes: list = None, requisicao_id: str = "", anexos: list = None,
-                              durante_tarefa: bool = False) -> None:
+                              durante_tarefa: bool = False, cid_destino: str = "") -> None:
         if getattr(self, "sem_registro_remoto", False):
             return   # turno remoto: a conversa é do dispositivo que digitou
         try:
             import modo_demo
             if modo_demo.ativo():
-                self._cid = modo_demo.acrescentar_conversa(self._cid, papel, texto)
+                destino = modo_demo.acrescentar_conversa(cid_destino or self._cid, papel, texto)
+                if not cid_destino:
+                    self._cid = destino
                 if papel == "emily":
                     self._push("mensagem_persistida", {
                         "cid": self._cid,
@@ -5878,7 +5860,7 @@ class JanelaEmily:
             import conversas
             # Durante uma tarefa, a resposta vai para o chat DELA, mesmo que o
             # Vitor esteja olhando outro chat agora.
-            alvo = self._turno_ao_vivo_cid()
+            alvo = cid_destino or self._turno_ao_vivo_cid()
             if not alvo:
                 if not self._cid:
                     self._cid = conversas.criar(texto if papel == "user" else "")

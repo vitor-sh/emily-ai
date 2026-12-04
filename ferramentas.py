@@ -6396,16 +6396,18 @@ def _registrar_catalogo_code():
         descricao=(
             "Faz uma pergunta ao Vitor com opções, numa janela bonita. Use pra "
             "esclarecer o que ele quer antes de agir: qual abordagem, qual "
-            "opção, qual arquivo. Passa a pergunta e até 4 opções. A resposta "
+            "opção, qual arquivo. Passe até 4 opções e marque a primeira como recomendada só quando fizer sentido. A resposta "
             "dele volta."
         ),
         propriedades={
             "pergunta": {"type": "string", "description": "A pergunta clara"},
             "opcoes": {"type": "array", "items": {"type": "string"},
                        "description": "Até 4 opções de resposta (opcional)"},
+            "recomendar_primeira": {"type": "boolean"},
         },
         obrigatorios=["pergunta"],
-        executar=lambda pergunta, opcoes=None: _code_perguntar(pergunta, opcoes),
+        executar=lambda pergunta, opcoes=None, recomendar_primeira=False: _code_perguntar(
+            pergunta, opcoes, recomendar_primeira),
     ))
 
     registrar(Ferramenta(
@@ -6473,11 +6475,11 @@ def _code_mudar_pasta(mensagem: str = "") -> str:
         return "Não consegui acender o aviso de pasta agora."
 
 
-def _code_perguntar(pergunta: str, opcoes: Optional[list] = None) -> str:
-    """Pergunta via ponte do interface_web (modal bonito)."""
+def _code_perguntar(pergunta: str, opcoes: Optional[list] = None, recomendar_primeira=False) -> str:
+    """Pergunta via cartão compartilhado da interface."""
     try:
         import interface_web
-        return interface_web._perguntar_ao_vitor(pergunta, opcoes or [])
+        return interface_web._perguntar_ao_vitor(pergunta, opcoes, recomendar_primeira)
     except Exception as e:
         _log(f"code_perguntar falhou: {e}")
         return "Não consegui fazer a pergunta agora."
@@ -6491,9 +6493,11 @@ except Exception as e:
 
 # Chromium exclusivo da Emily: funciona sem extensão, sem mover o ponteiro do PC.
 # As mesmas ações aparecem no painel lateral do chat para o usuário acompanhar.
-def _perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida"):
+def _perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", opcoes=None,
+                             recomendar_primeira=False):
     import interface_web
-    resposta = interface_web.perguntar_usuario_tarefa(pergunta, tipo)
+    extras = {"opcoes": opcoes, "recomendar_primeira": recomendar_primeira} if opcoes else {}
+    resposta = interface_web.perguntar_usuario_tarefa(pergunta, tipo, **extras)
     if resposta.startswith("Não consegui abrir a pergunta"):
         return recusa(resposta)
     return consulta("Resposta do Vitor: " + resposta)
@@ -6504,10 +6508,15 @@ registrar(Ferramenta(
     descricao=("Pausa a tarefa e abre um cartão de pergunta no chat para o Vitor. "
                "Use quando faltar uma informação necessária, surgir login, CAPTCHA, "
                "permissão ou erro que só ele possa resolver. Depois da resposta, "
-               "continue do passo em que parou; não presuma que ele resolveu."),
+               "continue do passo em que parou; não presuma que ele resolveu. "
+               "Ofereça opções concretas quando houver escolhas reais; deixe sem opções quando bastar uma resposta livre. "
+               "Nunca peça senhas ou códigos no chat."),
     propriedades={
         "pergunta": {"type": "string", "description": "O que o Vitor precisa responder ou fazer"},
         "tipo": {"type": "string", "enum": ["duvida", "login", "problema"]},
+        "opcoes": {"type": "array", "items": {"type": "string"},
+                   "description": "Até 4 respostas curtas e distintas (opcional)"},
+        "recomendar_primeira": {"type": "boolean", "description": "Destaca a primeira resposta, sem selecionar por padrão"},
     },
     obrigatorios=["pergunta"], executar=_perguntar_usuario_tarefa,
 ))

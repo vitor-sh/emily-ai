@@ -1194,6 +1194,8 @@ async function alternarModoDemo() {
 let _navegacaoGeracao = 0;
 let _restaurandoChat = null;
 let _replayChat = null;
+const _perguntasUsuario = new Map();
+let _perguntaExpandida = '';
 function irPara(tela, { forcar = false } = {}) {
   if (ESTADO.tela === tela && !forcar) return;
   ++_navegacaoGeracao;
@@ -1247,6 +1249,7 @@ function irPara(tela, { forcar = false } = {}) {
     ajustarEntrada();
   }
   ESTADO.tela = tela;
+  atualizarPerguntasUsuario();
   if (tela === 'config') montarNavegacaoConfig();
   aplicarBloqueiosDemo();
   $('#btn-config').classList.toggle('ativa', tela === 'config');
@@ -1570,7 +1573,7 @@ function _codeAtualizarExecucao() {
     if (txt) txt.textContent = pendente ? 'Executando' : 'Pronta';
   }
   const campo = $('#code-campo');
-  if (campo) campo.disabled = pendente;
+  if (campo) campo.disabled = pendente && !perguntaNoComposer('code');
 }
 
 function _codeAtualizarProjeto(caminho = '') {
@@ -1669,6 +1672,7 @@ async function montarCodeHist(cid, token = ++_codeMontagem) {
   }
   if (cid) {
     _codeConversaAtiva = cid;
+    atualizarPerguntasUsuario();
     const msgs = await tenta('code_abrir_conversa', cid) || [];
     if (!_codeTokenValido(token, saida) || cid !== _codeConversaAtiva) return;
     saida.innerHTML = '';
@@ -1887,6 +1891,7 @@ async function codeEnviar() {
   const campo = $('#code-campo');
   const texto = (campo.value || '').trim();
   if (!texto) return;
+  if (perguntaNoComposer('code')) return responderPerguntaNoComposer('code', campo, texto);
   let cid = _codeConversaAtiva;
   if (!cid) {
     cid = await tenta('code_criar_conversa', '');
@@ -3902,7 +3907,7 @@ function linhaConversa(c, i) {
 const EVENTOS_DO_TURNO = new Set([
   'status', 'msg', 'resposta', 'progresso', 'delta', 'imagem',
   'imagem_progresso', 'salvar', 'mensagem_persistida',
-  'pergunta_usuario', 'pergunta_usuario_fim', 'aprovacao', 'aprovacao_fim']);
+  'aprovacao', 'aprovacao_fim']);
 
 function voltarAoChat() {
   if (ESTADO.atual) return abrirConversa(ESTADO.atual);
@@ -3952,6 +3957,7 @@ async function abrirConversa(cid) {
       ev.e === 'mensagem_persistida' && ev.d.indice === ultima?.indice);
     const aplicar = ({ e, d }) => {
       if (temRespostaSalva && ['resposta', 'delta', 'mensagem_persistida'].includes(e)) return;
+      if (e === 'msg' && d.complemento && msgs.some(m => m.durante_tarefa && m.texto === d.texto)) return;
       window.Emily.on(e, d);
     };
     (eventos || []).forEach(aplicar);
@@ -4318,6 +4324,7 @@ async function enviar() {
   const t = $('#entrada');
   const texto = t.value.trim();
   if (!texto && !ESTADO.anexos.length) return;
+  if (perguntaNoComposer('chat')) return responderPerguntaNoComposer('chat', t, texto);
   // A primeira bolha pode montar o chat; depois disso, só o envio ainda
   // visível pode adotar o ID devolvido pela ponte.
   const aindaAqui = geracao => geracao === _navegacaoGeracao && ESTADO.tela === 'chat';
@@ -4458,53 +4465,169 @@ function mostrarAprovacao(d) {
   cartao.querySelector('.aprovacao-sim').focus();
 }
 
+function perguntaNoComposer(origem) {
+  return [..._perguntasUsuario.values()].find(p => p.minimizada && p.origem === origem && perguntaNestaConversa(p));
+}
+
+function perguntaNestaConversa(p) {
+  return p.origem === 'code' ? ESTADO.tela === 'code' && p.cid === (_codeConversaAtiva || '')
+    : ['chat', 'inicio'].includes(ESTADO.tela) && p.cid === (ESTADO.atual || '');
+}
+
+function atualizarPerguntasUsuario() {
+  const candidatas = [..._perguntasUsuario.values()].filter(p => !p.minimizada && perguntaNestaConversa(p));
+  const expandida = candidatas.find(p => p.id === _perguntaExpandida) || candidatas.at(-1);
+  for (const p of _perguntasUsuario.values()) {
+    const aqui = perguntaNestaConversa(p);
+    p.painel.hidden = expandida !== p;
+    p.atalho.hidden = !p.painel.hidden;
+    p.atalho.querySelector('small').textContent = !aqui ? 'Voltar à conversa da tarefa'
+      : p.minimizada ? 'Enviar no chat responde à pergunta' : 'Abrir cartão';
+  }
+  if (ESTADO.tela === 'code') _codeAtualizarExecucao();
+}
+
+function fecharPerguntaUsuario(id) {
+  const p = _perguntasUsuario.get(id);
+  if (!p) return;
+  const focoDentro = p.el.contains(document.activeElement);
+  p.el.remove();
+  _perguntasUsuario.delete(id);
+  atualizarPerguntasUsuario();
+  if (focoDentro && perguntaNestaConversa(p)) $(p.origem === 'code' ? '#code-campo' : '#entrada')?.focus();
+}
+
+async function enviarRespostaPergunta(p, resposta) {
+  if (p.enviando || !_perguntasUsuario.has(p.id)) return false;
+  p.enviando = true;
+  const controles = [...p.el.querySelectorAll('button, textarea')];
+  controles.forEach(el => { el.disabled = true; });
+  try {
+    const ok = await tenta('responder_pergunta_usuario', p.id, resposta, p.origem, p.cid);
+    if (ok) fecharPerguntaUsuario(p.id);
+    else toast('Não consegui confirmar essa resposta. Seu texto não foi apagado.', 'erro');
+    return !!ok;
+  } finally {
+    p.enviando = false;
+    controles.forEach(el => { el.disabled = false; });
+  }
+}
+
+async function responderPerguntaNoComposer(origem, campo, texto) {
+  const p = perguntaNoComposer(origem);
+  if (!p) return false;
+  if (!texto || (origem === 'chat' && ESTADO.anexos.length)) {
+    toast('A resposta à pergunta precisa ser texto. Tire os anexos do envio antes de responder.');
+    return true;
+  }
+  if (texto.length > 2000) {
+    toast('A resposta à pergunta pode ter até 2.000 caracteres.');
+    return true;
+  }
+  if (await enviarRespostaPergunta(p, texto) && campo.value.trim() === texto) {
+    campo.value = '';
+    if (origem === 'chat') ajustarEntrada();
+  }
+  return true;
+}
+
 function mostrarPerguntaUsuario(d) {
-  if (!d?.id) return;
-  document.getElementById('pergunta-usuario')?.remove();
+  if (!d?.id || _perguntasUsuario.has(d.id)) return;
+  const area = $('#perguntas-usuario') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'perguntas-usuario' }));
+  const el = document.createElement('div');
+  el.className = 'pergunta-item';
   const cartao = document.createElement('aside');
-  cartao.id = 'pergunta-usuario';
   cartao.className = 'pergunta-usuario';
   cartao.dataset.ticket = d.id;
   cartao.setAttribute('role', 'dialog');
   cartao.setAttribute('aria-modal', 'false');
-  cartao.setAttribute('aria-label', 'Emily precisa da sua resposta');
+  cartao.setAttribute('aria-labelledby', `pergunta-titulo-${d.id}`);
   const login = d.tipo === 'login';
+  const origem = d.origem === 'code' ? 'code' : 'chat';
+  const opcoes = Array.isArray(d.opcoes) ? d.opcoes.slice(0, 4) : [];
   cartao.innerHTML = `
-    <div class="pergunta-usuario-topo"><span class="pergunta-usuario-icone">E</span>
-      <span>Emily precisa de você</span></div>
-    <h3>${esc(d.pergunta || 'Como devo continuar?')}</h3>
-    <p>${login ? 'Você pode usar o navegador enquanto a tarefa fica pausada.'
-      : 'A tarefa fica pausada aqui até você responder.'}</p>
-    <textarea rows="2" placeholder="Responda à Emily..." aria-label="Sua resposta"></textarea>
-    <div class="pergunta-usuario-acoes">
-      ${login ? '<button type="button" class="pergunta-ver-nav">Ver navegador</button>' : ''}
-      <button type="button" class="pergunta-nao">Não consegui</button>
-      <button type="button" class="pergunta-enviar">Responder</button>
-    </div>`;
-  document.body.appendChild(cartao);
+    <header class="pergunta-usuario-topo">
+      <span class="pergunta-usuario-icone" aria-hidden="true">${svg(ICO.chat)}</span>
+      <div><strong id="pergunta-titulo-${esc(d.id)}">${login ? 'Preciso que você faça login' : 'Preciso da sua resposta'}</strong>
+        <small>${origem === 'code' ? 'Emily Code · ' : ''}Tarefa aguardando</small></div>
+      <button type="button" class="pergunta-minimizar" title="Minimizar e responder no chat" aria-label="Minimizar e responder no chat">−</button>
+    </header>
+    <div class="pergunta-corpo" tabindex="0" aria-label="Pergunta e opções">
+      <div class="pergunta-texto">${esc(d.pergunta || 'Como devo continuar?')}</div>
+      ${login ? '<p>Faça o login no navegador. Não envie senha ou código por aqui.</p>' : ''}
+      ${opcoes.length ? `<div class="pergunta-opcoes" role="group" aria-label="Respostas sugeridas">${opcoes.map((o, i) =>
+        `<button type="button" data-opcao="${i}" class="pergunta-opcao">${esc(o)}${i === 0 && d.recomendar_primeira ? '<small>Recomendada</small>' : ''}</button>`).join('')}</div>` : ''}
+    </div>
+    <form class="pergunta-rodape">
+      <label for="pergunta-resposta-${esc(d.id)}">${opcoes.length ? 'Ou escreva sua resposta' : 'Sua resposta'}</label>
+      <textarea id="pergunta-resposta-${esc(d.id)}" rows="2" maxlength="2000" placeholder="Digite aqui…" required></textarea>
+      <div class="pergunta-usuario-acoes">
+        ${login ? '<button type="button" class="pergunta-ver-nav">Ver navegador</button>' : ''}
+        <button type="button" class="pergunta-chat">Responder no chat</button>
+        <button type="submit" class="pergunta-enviar">Enviar resposta</button>
+      </div>
+    </form>`;
+  const atalho = document.createElement('button');
+  atalho.type = 'button';
+  atalho.className = 'pergunta-atalho';
+  atalho.innerHTML = `${svg(ICO.chat)}<span><strong>Retomar pergunta</strong><small></small></span>`;
+  const p = { ...d, cid: d.cid || '', origem, el, painel: cartao, atalho, minimizada: false };
+  _perguntasUsuario.set(d.id, p);
+  if (perguntaNestaConversa(p) && !perguntaNoComposer(origem)) _perguntaExpandida = d.id;
+  el.append(cartao, atalho);
+  area.appendChild(el);
   const campo = cartao.querySelector('textarea');
-  const enviarResposta = async resposta => {
-    resposta = String(resposta || '').trim();
-    if (!resposta) { campo.focus(); return; }
-    cartao.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    const ok = await tenta('responder_pergunta_usuario', d.id, resposta);
-    if (ok) cartao.remove();
-    else {
-      cartao.querySelectorAll('button').forEach(b => { b.disabled = false; });
-      toast('Essa pergunta já expirou. Pode enviar uma nova mensagem no chat.', 'erro');
-      cartao.remove();
+  const minimizar = () => {
+    for (const outra of _perguntasUsuario.values()) {
+      if (outra.origem === p.origem && outra.cid === p.cid) outra.minimizada = outra === p;
+    }
+    atualizarPerguntasUsuario();
+    $(origem === 'code' ? '#code-campo' : '#entrada')?.focus();
+  };
+  atalho.onclick = async () => {
+    if (!perguntaNestaConversa(p)) {
+      if (origem === 'code') {
+        _codeConversaAtiva = p.cid;
+        irPara('code', { forcar: true });
+      } else if (p.cid) await abrirConversa(p.cid);
+      else irPara('inicio');
+    }
+    if (!_perguntasUsuario.has(p.id)) return;
+    for (const outra of _perguntasUsuario.values()) {
+      if (outra.origem === p.origem && outra.cid === p.cid) outra.minimizada = false;
+    }
+    _perguntaExpandida = p.id;
+    p.minimizada = false;
+    atualizarPerguntasUsuario();
+    if (!cartao.hidden) cartao.querySelector('.pergunta-corpo').focus();
+  };
+  cartao.querySelector('.pergunta-minimizar').onclick = minimizar;
+  cartao.querySelector('.pergunta-chat').onclick = minimizar;
+  cartao.querySelectorAll('[data-opcao]').forEach(btn => {
+    btn.onclick = () => enviarRespostaPergunta(p, opcoes[Number(btn.dataset.opcao)]);
+  });
+  const form = cartao.querySelector('form');
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (campo.value.trim()) enviarRespostaPergunta(p, campo.value.trim());
+    else campo.focus();
+  };
+  cartao.querySelector('.pergunta-ver-nav')?.addEventListener('click', () => abrirPainelNavegador());
+  cartao.onkeydown = e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); minimizar(); }
+    if (e.target === campo && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault(); form.requestSubmit();
     }
   };
-  cartao.querySelector('.pergunta-enviar').onclick = () => enviarResposta(campo.value);
-  cartao.querySelector('.pergunta-nao').onclick = () => enviarResposta('Não consegui resolver agora. Explique outra forma de prosseguir.');
-  cartao.querySelector('.pergunta-ver-nav')?.addEventListener('click', () => abrirPainelNavegador());
-  campo.onkeydown = e => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviarResposta(campo.value); }
-  };
-  campo.focus();
+  atualizarPerguntasUsuario();
 }
 
 function emilyCodeEvento(d) {
+  if (d.tipo === 'resposta_pergunta') {
+    if (_naTelaCode && d.cid === _codeConversaAtiva) codeRenderMensagem('user', d.texto, { animar: true, cid: d.cid });
+    return;
+  }
   if (d.tipo === 'fechar_modal') {
     // Respondido pelo celular: some com o modal sem mandar outra resposta.
     const fundo = $('#modal-fundo');
@@ -4575,31 +4698,7 @@ function emilyCodeEvento(d) {
     });
     return;
   }
-  if (d.tipo === 'pergunta') {
-    // code_perguntar: pergunta com opções (janela bonita).
-    const opcoes = Array.isArray(d.opcoes) ? d.opcoes : [];
-    const resolve = new Promise(ok => {
-      const fundo = $('#modal-fundo');
-      fundo.innerHTML = `
-        <div class="modal ec-modal" role="dialog" aria-modal="true">
-          <div class="ec-modal-topo">
-            <span class="ec-modal-chip">Emily Code · ${esc(d.cid ? d.cid.slice(0, 6) : 'sessão')}</span>
-          </div>
-          <h3>${esc(d.pergunta || 'Pergunta')}</h3>
-          <div class="modal-acoes ec-opcoes">
-            ${opcoes.length ? opcoes.map((o, i) =>
-              `<button class="btn-linha ec-opcao" data-v="${i}">${esc(o)}</button>`).join('')
-            : `<button class="btn-linha ec-opcao" data-v="ok">Confirmar</button>`}
-          </div>
-        </div>`;
-      fundo.hidden = false;
-      const fecha = val => { fundo.hidden = true; fundo.innerHTML = ''; ok(val); };
-      $$('.ec-opcao', fundo).forEach(b => {
-        b.onclick = () => fecha(opcoes[+b.dataset.v] ?? 'ok');
-      });
-    });
-    resolve.then(resp => tenta('emily_code_responder', resp));
-  } else if (d.tipo === 'permissao') {
+  if (d.tipo === 'permissao') {
     // code_* pede permissão: mostra o preview (diff/conteúdo) do que vai mudar,
     // e dá as opções Permitir / Permitir sempre / Negar.
     const fundo = $('#modal-fundo');
@@ -4716,7 +4815,7 @@ window.Emily = {
           // preservar o texto original, mas nunca reaparecem ao reabrir o chat.
           const texto = autor === 'emily' ? textoVisivelSemTagsDeVoz(d.texto) : d.texto;
           if (autor === 'emily' && texto) digitando(false);
-          novaMsg(autor, markdown(texto));
+          novaMsg(autor, markdown(texto), { complemento: !!d.complemento });
           break;
         }
         case 'resposta':  emilyRespostaFinal(d.texto, d.fontes); break;
@@ -4772,11 +4871,7 @@ window.Emily = {
           if (cartao?.dataset.ticket === d.id) cartao.remove();
           break;
         }
-        case 'pergunta_usuario_fim': {
-          const cartao = document.getElementById('pergunta-usuario');
-          if (cartao?.dataset.ticket === d.id) cartao.remove();
-          break;
-        }
+        case 'pergunta_usuario_fim': fecharPerguntaUsuario(d.id); break;
         case 'editor_panel_action': window.EmilyEditor?.command(d); break;
         case 'editor_pedir_saida': window.EmilyEditor?.requestClose(!!d.encerrar); break;
         case 'modo_demo':  aplicarModoDemo(d); recarregarAposModoDemo(); break;
