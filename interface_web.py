@@ -902,7 +902,7 @@ class Api:
             modelo.definir_historico(_conv.para_o_modelo(cid))
             janela._push("conversa_sincronizada", {"cid": cid, "mensagens": [
                 {"papel": m.get("papel"), "texto": m.get("texto"),
-                 "fontes": m.get("fontes") or [], "indice": i}
+                 "fontes": m.get("fontes") or [], "trilha": m.get("trilha") or [], "indice": i}
                 for i, m in enumerate(mensagens)]})
         except Exception as e:  # noqa: BLE001
             _log(f"sync: atualizar conversa aberta falhou: {e}")
@@ -2366,6 +2366,7 @@ class Api:
                 if texto:
                     saida.append({"papel": papel,
                                   "texto": texto, "fontes": m.get("fontes") or [],
+                                  "trilha": m.get("trilha") or [],
                                   "indice": i, "anexos": [self._descrever(a) for a in m.get("anexos", []) if Path(a).is_file()]})
                     # A resposta logo depois de um pedido com várias versões
                     # ganha o seletor < 1/2 >.
@@ -2386,7 +2387,7 @@ class Api:
             return saida
         except Exception as e:  # noqa: BLE001
             _log(f"abrir_conversa: {e}")
-            return []
+            return {"erro": "historico_indisponivel"}
 
     def turno_pendente(self, cid: str) -> dict:
         """Resumo persistido; não executa nem repete a tarefa sozinho."""
@@ -5152,6 +5153,7 @@ class JanelaEmily:
     # sem __init__; o __init__ substitui por atributos da instância.
     _turno_cid: Optional[str] = None
     _turno_eventos: tuple = ()
+    _turno_seq = 0
     _turno_lock = threading.Lock()
 
     def _turno_ao_vivo_cid(self) -> Optional[str]:
@@ -5188,6 +5190,7 @@ class JanelaEmily:
                 ultimo_d = eventos[alvo][1]
                 junto = dict(ultimo_d)
                 junto["texto"] = str(ultimo_d.get("texto") or "") + str(dados.get("texto") or "")
+                junto["turno_seq"] = dados.get("turno_seq", 0)
                 eventos[alvo] = ("delta", junto)
                 return
         eventos.append((evento, dados))
@@ -5214,6 +5217,32 @@ class JanelaEmily:
             if not cid or cid != self._turno_cid:
                 return []
             return [{"e": e, "d": d} for e, d in self._turno_eventos]
+
+    def _trilha_do_turno(self, cid: str) -> list:
+        # Não persiste argumentos, saída crua nem botões de ações antigas.
+        trilha = []
+        pendentes = {}
+        for ev in self._turno_ao_vivo_eventos(cid):
+            if ev["e"] != "progresso":
+                continue
+            fase = ev["d"].get("fase")
+            dados = ev["d"].get("dados") or {}
+            nome = str(dados.get("nome") or "ferramenta")[:100]
+            if fase == "fala" and dados.get("texto"):
+                trilha.append({"tipo": "fala", "texto": str(dados["texto"])[:1000]})
+            elif fase in {"ferramenta", "resultado"}:
+                fila = pendentes.setdefault(nome, [])
+                if fase == "resultado" and fila:
+                    etapa = fila.pop(0)
+                else:
+                    etapa = {"tipo": "ferramenta", "nome": nome, "situacao": "Sem resultado confirmado"}
+                    trilha.append(etapa)
+                    if fase == "ferramenta":
+                        fila.append(etapa)
+                if fase == "resultado":
+                    etapa["situacao"] = ("Resultado incerto" if dados.get("erro") == "resultado_incerto"
+                                        else "Concluída" if dados.get("ok") else "Falhou")
+        return trilha[-200:]
 
     def _turno_ao_vivo_encerrar(self, cid: str) -> None:
         with self._turno_lock:
@@ -5254,6 +5283,8 @@ class JanelaEmily:
                     if not (isinstance(dados, dict) and dados.get("cid")):
                         dados = dict(dados or {}, cid=turno)
                     if dados.get("cid") == turno:
+                        self._turno_seq += 1
+                        dados = dict(dados, turno_seq=self._turno_seq)
                         self._turno_guardar_evento(evento, dados)
         if not self._pronta.is_set():
             with self._lock:
@@ -5830,11 +5861,14 @@ class JanelaEmily:
                     self._cid = conversas.criar(texto if papel == "user" else "")
                 alvo = self._cid
             extra = {"durante_tarefa": True} if durante_tarefa and papel == "user" else {}
+            trilha = self._trilha_do_turno(alvo) if papel == "emily" else []
+            if trilha:
+                extra["trilha"] = trilha
             indice = conversas.acrescentar(
                 alvo, papel, texto, fontes=fontes,
                 requisicao_id=requisicao_id, anexos=anexos, **extra)
             if papel == "emily" and indice is not None:
-                self._push("mensagem_persistida", {"cid": alvo, "indice": indice})
+                self._push("mensagem_persistida", {"cid": alvo, "indice": indice, "trilha": trilha})
         except Exception as e:  # noqa: BLE001
             _log(f"registrar na conversa: {e}")
 

@@ -17,6 +17,7 @@ def _janela(monkeypatch):
     j._pronta = threading.Event()
     j._pronta.set()
     enviados = []
+    monkeypatch.setattr(j, "_lote_js_ativo", lambda: False)
     monkeypatch.setattr(j, "_avaliar_js", lambda script: enviados.append(script), raising=False)
     return j, enviados
 
@@ -78,6 +79,38 @@ def test_resposta_grava_no_chat_da_tarefa_e_nao_no_da_tela(monkeypatch):
     assert historicos == [[{"role": "user", "content": "outro-chat"}]]
     assert j._turno_ao_vivo_cid() is None
     assert j._turno_ao_vivo_eventos("chat-tarefa") == []
+
+
+def test_trilha_fica_no_historico_sem_args_nem_saida_crua(monkeypatch, tmp_path):
+    import conversas
+    from interface_web import Api
+
+    monkeypatch.setattr(conversas, "ARQUIVO", tmp_path / "conversas.json")
+    conversas.recarregar()
+    j, _ = _janela(monkeypatch)
+    api = Api(j)
+    monkeypatch.setattr(api, "_demo_ativo", lambda: False)
+    cid = conversas.criar("Testa essa mudança")
+    conversas.acrescentar(cid, "user", "Testa essa mudança")
+    j._turno_ao_vivo_iniciar(cid)
+    for fase, dados in [
+        ("fala", {"texto": "Vou rodar os testes."}),
+        ("ferramenta", {"nome": "programacao_executar", "args": {"privado": "secreto"}}),
+        ("resultado", {"nome": "programacao_executar", "ok": True, "resultado": "saída privada"}),
+    ]:
+        j._push("progresso", {"fase": fase, "dados": dados})
+    assert [ev["d"]["turno_seq"] for ev in api.turno_ao_vivo(cid)] == [1, 2, 3]
+    j._registrar_na_conversa("emily", "Passou.")
+    j._cid = cid
+    j._turno_ao_vivo_encerrar(cid)
+    conversas.recarregar()
+    mensagens = api.abrir_conversa(cid)
+    assert [m["texto"] for m in mensagens] == ["Testa essa mudança", "Passou."]
+    assert mensagens[-1]["trilha"] == [
+        {"tipo": "fala", "texto": "Vou rodar os testes."},
+        {"tipo": "ferramenta", "nome": "programacao_executar", "situacao": "Concluída"},
+    ]
+    assert conversas._normalizar_externas(conversas.abrir(cid), {"mensagens": conversas.abrir(cid)})[-1]["trilha"] == mensagens[-1]["trilha"]
 
 
 def test_trocar_e_abrir_chat_novo_durante_tarefa_nao_bloqueia(monkeypatch):

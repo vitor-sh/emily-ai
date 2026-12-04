@@ -23,6 +23,7 @@ const aplicarStatus = e => chamadas.push(`status:${e}`);
 const on = new Function('ESTADO', 'desenharConversas', 'definirOcupada', 'toast',
   'recarregarConversas', 'progresso', 'aplicarStatus', `
   ${app.slice(ini, fimSet)}
+  let _restaurandoChat = null, _replayChat = null;
   return function on(evento, dados) {
     const d = dados || {};
     ${blocoOn.slice(blocoOn.indexOf('if (d.cid && EVENTOS_DO_TURNO'), blocoOn.indexOf('switch (evento)'))}

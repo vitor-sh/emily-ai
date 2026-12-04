@@ -1192,9 +1192,13 @@ async function alternarModoDemo() {
    conversa deixava o chat vazio. Agora a nova entra imediatamente e a
    animação de entrada dela é que faz a transição. */
 let _navegacaoGeracao = 0;
+let _restaurandoChat = null;
+let _replayChat = null;
 function irPara(tela, { forcar = false } = {}) {
   if (ESTADO.tela === tela && !forcar) return;
   ++_navegacaoGeracao;
+  _restaurandoChat = null;
+  _replayChat = null;
   if (tela !== 'inicio' && typeof _desligarHeroSub === 'function') _desligarHeroSub();
   const palco = $('#palco');
 
@@ -3931,37 +3935,67 @@ const EVENTOS_DO_TURNO = new Set([
   'imagem_progresso', 'salvar', 'mensagem_persistida',
   'pergunta_usuario', 'pergunta_usuario_fim', 'aprovacao', 'aprovacao_fim']);
 
-// Remonta a tarefa em andamento deste chat (passos, fala parcial, cartões),
-// na mesma ordem em que os eventos chegaram.
-async function remontarTurnoAoVivo(cid, pedido) {
-  const eventos = await tenta('turno_ao_vivo', cid);
-  if (!Array.isArray(eventos) || !eventos.length) return false;
-  if (pedido !== _navegacaoGeracao || ESTADO.atual !== cid || ESTADO.tela !== 'chat') return false;
-  ESTADO.turnoCid = cid;
-  eventos.forEach(ev => window.Emily.on(ev.e, ev.d));
-  return true;
+function voltarAoChat() {
+  if (ESTADO.atual) return abrirConversa(ESTADO.atual);
+  irPara('inicio');
 }
 
 async function abrirConversa(cid) {
-  if (ESTADO.atual === cid && ESTADO.tela === 'chat') return;
+  if (ESTADO.atual === cid && ESTADO.tela === 'chat' && !_restaurandoChat) return;
   const pedido = ++_navegacaoGeracao;
-  const msgs = await tenta('abrir_conversa', cid) || [];
-  if (msgs?.bloqueada) return;
-  if (pedido !== _navegacaoGeracao || _naTelaCode) return;
+  let msgs = await tenta('abrir_conversa', cid);
+  if (pedido !== _navegacaoGeracao || msgs?.bloqueada) return;
+  if (!Array.isArray(msgs)) return toast('Não consegui carregar o histórico. Tente abrir o chat novamente.', 'erro');
   ESTADO.atual = cid;
   emilyFecha();
   digitando(false);
   ESTADO.progresso = null;
+  ESTADO.trechosAtividade = [];
+  ESTADO.falasDuranteTarefa = [];
+  ESTADO.emilyBolhaDoTurno = null;
+  ESTADO.respostaFinalTexto = '';
+  ESTADO.acoesFimTarefa = [];
+  ESTADO.sessaoTesteFocado = '';
   // O estado "ocupada" é do chat da tarefa; outro chat começa livre e o
   // replay abaixo o restaura se a tarefa for deste chat.
   definirOcupada(false);
   irPara('chat', { forcar: true });
+  const carga = { cid, fila: [], terminou: false };
+  _restaurandoChat = carga;
 
   desenharHistorico(msgs);
-  desenharConversas();
-  if (await remontarTurnoAoVivo(cid, pedido)) return;
+  const eventos = await tenta('turno_ao_vivo', cid);
+  if (_restaurandoChat !== carga) return;
+  // Se a resposta terminou entre as duas leituras, o primeiro histórico
+  // pode ainda não contê-la. A leitura final também traz a trilha salva.
+  if (carga.terminou || (!eventos?.length && ESTADO.turnoCid === cid)) {
+    const atualizadas = await tenta('abrir_conversa', cid);
+    if (_restaurandoChat !== carga) return;
+    if (Array.isArray(atualizadas)) {
+      msgs = atualizadas;
+      desenharHistorico(msgs);
+    }
+  }
+  _restaurandoChat = null;
+  if (!carga.terminou) {
+    const seq = Math.max(0, ...(eventos || []).map(ev => ev.d?.turno_seq || 0));
+    const ultima = msgs.at(-1);
+    const temRespostaSalva = [...(eventos || []), ...carga.fila].some(ev =>
+      ev.e === 'mensagem_persistida' && ev.d.indice === ultima?.indice);
+    const aplicar = ({ e, d }) => {
+      if (temRespostaSalva && ['resposta', 'delta', 'mensagem_persistida'].includes(e)) return;
+      window.Emily.on(e, d);
+    };
+    (eventos || []).forEach(aplicar);
+    _replayChat = { cid, seq };
+    carga.fila.filter(ev => !ev.d.turno_seq || ev.d.turno_seq > seq).forEach(aplicar);
+    if (eventos?.length || carga.fila.length) return;
+  }
+  const geracao = _navegacaoGeracao;
   const pendencia = await tenta('turno_pendente', cid);
-  if (ESTADO.atual === cid && pendencia?.pedido) mostrarTurnoPendente(cid, pendencia);
+  if (geracao === _navegacaoGeracao && ESTADO.atual === cid && ESTADO.tela === 'chat' && pendencia?.pedido) {
+    mostrarTurnoPendente(cid, pendencia);
+  }
 }
 
 function mostrarTurnoPendente(cid, pendencia) {
@@ -4037,7 +4071,10 @@ function desenharHistorico(msgs) {
       const el = autor === 'user' && m.anexos?.length
         ? mensagemComAnexos(m.texto || '', m.anexos, { indice: m.indice })
         : novaMsg(autor, markdown(m.texto || ''), { indice: m.indice });
-      if (autor === 'emily') fontesDaResposta(el, m.fontes);
+      if (autor === 'emily') {
+        fontesDaResposta(el, m.fontes);
+        desenharTrilhaSalva(el, m.trilha);
+      }
       if (autor === 'emily' && el && m.versoes?.total > 1) seletorVersoes(el, m.versoes);
       // Histórico não entra animado uma por uma: com 40 mensagens isso
       // vira uma cascata de dois segundos antes de dar pra ler.
@@ -4045,6 +4082,23 @@ function desenharHistorico(msgs) {
     });
     rolarFim();
   }
+}
+
+function desenharTrilhaSalva(el, trilha) {
+  if (!el || !Array.isArray(trilha) || !trilha.length || el.querySelector('.trilha-salva')) return;
+  const painel = document.createElement('details');
+  painel.className = 'trilha-salva';
+  const titulo = document.createElement('summary');
+  titulo.textContent = 'Histórico da tarefa';
+  const lista = document.createElement('ol');
+  trilha.forEach(etapa => {
+    const item = document.createElement('li');
+    item.textContent = etapa.tipo === 'fala' ? etapa.texto
+      : `${_nomeBonito(etapa.nome).rotulo} — ${etapa.situacao}`;
+    lista.appendChild(item);
+  });
+  painel.append(titulo, lista);
+  el.appendChild(painel);
 }
 
 async function novaConversa() {
@@ -4296,13 +4350,18 @@ async function enviar() {
   const t = $('#entrada');
   const texto = t.value.trim();
   if (!texto && !ESTADO.anexos.length) return;
+  // A primeira bolha pode montar o chat; depois disso, só o envio ainda
+  // visível pode adotar o ID devolvido pela ponte.
+  const aindaAqui = geracao => geracao === _navegacaoGeracao && ESTADO.tela === 'chat';
 
   const anexos = ESTADO.anexos.slice();
   if (anexos.length) {
     ESTADO.ultimoPedido = texto;
     const bolha = mensagemComAnexos(texto, anexos);
+    const geracao = _navegacaoGeracao;
     digitando(true);
     const cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto);
+    if (!aindaAqui(geracao)) { recarregarConversas(); return; }
     if (cid) {
       ESTADO.atual = cid;
       if (t.value.trim() === texto) { t.value = ''; ajustarEntrada(); }
@@ -4320,6 +4379,7 @@ async function enviar() {
   if (texto) {
     ESTADO.ultimoPedido = texto;
     const bolhaUsuario = novaMsg('user', markdown(texto));
+    const geracao = _navegacaoGeracao;
     const requisicaoId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     t.value = ''; ajustarEntrada();
     if (ESTADO.remoto) {
@@ -4332,6 +4392,7 @@ async function enviar() {
       catch (e) { r = { ok: false, erro: String(e.message || e) }; }
       if (!r) r = await tenta('enviar', texto, true, 'digitado', requisicaoId,
                               { __teto: 30000 });
+      if (!aindaAqui(geracao)) { recarregarConversas(); return; }
       if (typeof r === 'string') ESTADO.atual = r;
       else if (r && r.cid) ESTADO.atual = r.cid;
       if (!r) {
@@ -4353,6 +4414,7 @@ async function enviar() {
     let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId);
     if (!cid) cid = await tenta('enviar', texto, false, 'digitado', requisicaoId,
                                  { __teto: 30000 });
+    if (!aindaAqui(geracao)) { recarregarConversas(); return; }
     if (cid) ESTADO.atual = cid;
     else {
       // A ponte pode perder somente o ACK depois de salvar o pedido.
@@ -4648,14 +4710,18 @@ window.Emily = {
       // está em outro chat (ou fora do chat), a tela não desenha: o backend
       // guarda tudo e abrirConversa remonta ao voltar.
       if (d.cid && EVENTOS_DO_TURNO.has(evento)) {
+        if (_replayChat?.cid === d.cid && d.turno_seq && d.turno_seq <= _replayChat.seq) return;
         if (ESTADO.turnoCid !== d.cid) { ESTADO.turnoCid = d.cid; desenharConversas(); }
         if (d.cid !== ESTADO.atual || ESTADO.tela !== 'chat') return;
+        if (_restaurandoChat?.cid === d.cid) { _restaurandoChat.fila.push({ e: evento, d }); return; }
       }
       switch (evento) {
         case 'atualizacao_progresso': pintarProgressoAtualizacao(d); break;
         case 'turno_ao_vivo_fim': {
           const eraAqui = d.cid === ESTADO.atual && ESTADO.tela === 'chat';
+          if (_restaurandoChat?.cid === d.cid) _restaurandoChat.terminou = true;
           ESTADO.turnoCid = null;
+          if (eraAqui) definirOcupada(false);
           if (!eraAqui) {
             definirOcupada(false);
             toast('A Emily terminou a tarefa da outra conversa.', 'ok');
@@ -4691,7 +4757,10 @@ window.Emily = {
           if (d.cid !== ESTADO.atual) break;
           const pendentes = $$('.msg.de-emily:not([data-indice]):not(.comentario-progresso)', $('#fluxo-in'));
           const mensagem = pendentes[pendentes.length - 1];
-          if (mensagem && Number.isInteger(d.indice)) mensagem.dataset.indice = String(d.indice);
+          if (mensagem && Number.isInteger(d.indice)) {
+            mensagem.dataset.indice = String(d.indice);
+            desenharTrilhaSalva(mensagem, d.trilha);
+          }
           break;
         }
         case 'regeneracao_falhou': {
@@ -4703,9 +4772,7 @@ window.Emily = {
           break;
         }
         case 'conversa_sincronizada': {
-          if (d.cid !== ESTADO.atual || ESTADO.tela !== 'chat') break;
-          emilyFecha();
-          ESTADO.progresso = null;
+          if (d.cid !== ESTADO.atual || ESTADO.tela !== 'chat' || _restaurandoChat || ESTADO.ocupada) break;
           desenharHistorico(d.mensagens || []);
           recarregarConversas();
           break;
@@ -4890,7 +4957,7 @@ function montarNavegacaoConfig() {
   const voltar = $('#cfg-side-voltar');
   if (voltar) {
     voltar.innerHTML = svg(ICO.volta);
-    voltar.onclick = () => irPara(ESTADO.atual ? 'chat' : 'inicio');
+    voltar.onclick = voltarAoChat;
   }
   const lupa = $('.cfg-side-busca-ico');
   if (lupa) lupa.innerHTML = svg(ICO.lupa);
@@ -4944,7 +5011,7 @@ function telaPerfil() {
       <div id="perf-corpo"></div>
     </div>`;
   setTimeout(() => {
-    $('#perf-voltar').onclick = () => irPara(ESTADO.atual ? 'chat' : 'inicio');
+    $('#perf-voltar').onclick = voltarAoChat;
     montarPerfil();
   }, 0);
   return sec;
@@ -7083,7 +7150,7 @@ function ligarTudo() {
   $('#btn-code').onclick   = () => irPara('code', { forcar: true });
   $('#btn-cloud').onclick  = () => irPara('cloud', { forcar: true });
   ligarPainelNavegador();
-  $('#btn-config').onclick = () => irPara(ESTADO.tela === 'config' ? 'inicio' : 'config');
+  $('#btn-config').onclick = () => ESTADO.tela === 'config' ? voltarAoChat() : irPara('config');
   // O botão público agora abre o editor visual; demo legado mantém sua API.
   ligarAgenteUI();
 
@@ -7147,7 +7214,7 @@ function ligarTudo() {
   $('#sel-modelo').onclick = (e) => { e.stopPropagation(); menuModelo(); };
   $('#sel-racio').onclick  = (e) => { e.stopPropagation(); menuRaciocinio(); };
   const perf = $('#perfil');
-  if (perf) perf.onclick = () => irPara(ESTADO.tela === 'perfil' ? (ESTADO.atual ? 'chat' : 'inicio') : 'perfil');
+  if (perf) perf.onclick = () => ESTADO.tela === 'perfil' ? voltarAoChat() : irPara('perfil');
 }
 
 /* ── Redimensionar a barra lateral ────────────────────────────────

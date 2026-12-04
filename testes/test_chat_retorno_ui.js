@@ -1,0 +1,76 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const app = fs.readFileSync('web/app.js', 'utf8');
+const trecho = app.slice(app.indexOf('const EVENTOS_DO_TURNO'), app.indexOf('function mostrarTurnoPendente'));
+const receber = app.slice(app.indexOf('if (d.cid && EVENTOS_DO_TURNO'), app.indexOf("case 'xadrez_abrir'"));
+const montar = new Function('tenta', `
+  let _navegacaoGeracao = 0, _restaurandoChat = null, _replayChat = null;
+  const ESTADO = {atual:'a', tela:'config'};
+  const log = [];
+  const emilyFecha = () => {}, digitando = () => {}, definirOcupada = () => {};
+  const desenharConversas = () => {}, recarregarConversas = () => {};
+  const toast = t => log.push(t);
+  const irPara = tela => { ++_navegacaoGeracao; ESTADO.tela = tela; _restaurandoChat = _replayChat = null; };
+  const desenharHistorico = msgs => log.push(msgs.map(m=>m.texto).join('|'));
+  const mostrarTurnoPendente = () => log.push('pendente');
+  const pintarProgressoAtualizacao = () => {};
+  const window = {Emily:{on(evento, d) {
+    ${receber}
+    case 'progresso': log.push(d.fase); break;
+    }
+  }}};
+  ${trecho}
+  return {ESTADO, log, irPara, abrirConversa, voltarAoChat, on: window.Emily.on};
+`);
+const msg = texto => ({texto,papel:'user',indice:0});
+const ev = (fase, turno_seq) => ({cid:'a', fase, turno_seq});
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  let snapshot;
+  const ui = montar(async(m,cid) => {
+    if (m === 'abrir_conversa') return cid === 'falha' ? null : [msg('Histórico '+cid)];
+    if (m === 'turno_ao_vivo' && cid === 'a') return new Promise(resolve => {snapshot=resolve;});
+    return [];
+  });
+  const abrir = ui.voltarAoChat();
+  await tick();
+  ui.on('progresso', ev('ferramenta', 1));
+  ui.on('progresso', ev('resultado', 2));
+  snapshot([{e:'progresso', d:ev('ferramenta', 1)}]);
+  await abrir;
+  ui.on('progresso', ev('ferramenta', 1));
+  assert.deepEqual(ui.log, ['Histórico a','ferramenta','resultado']);
+  ui.irPara('code');
+  await ui.abrirConversa('b');
+  assert.equal(ui.ESTADO.tela,'chat');
+  assert.equal(ui.ESTADO.atual,'b');
+  await ui.abrirConversa('falha');
+  assert.equal(ui.ESTADO.atual,'b');
+  assert.equal(ui.log.at(-2),'Histórico b');
+
+  let responder, leituras=0;
+  const terminou = montar(async m => {
+    if (m === 'abrir_conversa') return ++leituras === 1 ? [msg('Pedido')] : [msg('Pedido'),msg('Resposta salva')];
+    if (m === 'turno_ao_vivo') return new Promise(resolve => {responder=resolve;});
+    return {};
+  });
+  const retorno = terminou.voltarAoChat();
+  await tick();
+  terminou.on('turno_ao_vivo_fim',{cid:'a'});
+  responder([]);
+  await retorno;
+  assert.deepEqual(terminou.log, ['Pedido','Pedido|Resposta salva']);
+
+  const corridas = {};
+  const rapido = montar(async (m,cid) => m === 'abrir_conversa'
+    ? new Promise(resolve => {corridas[cid]=resolve;}) : []);
+  const a = rapido.abrirConversa('a');
+  const b = rapido.abrirConversa('b');
+  corridas.b([msg('Chat b')]);
+  await b;
+  corridas.a([msg('Chat a')]);
+  await a;
+  assert.deepEqual(rapido.log, ['Chat b']);
+  console.log('ok: retorno de menu, troca rápida, erro de carga, replay sem duplicação e fim durante a restauração');
+})().catch(err => {console.error(err); process.exitCode=1;});
