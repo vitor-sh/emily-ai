@@ -387,3 +387,16 @@ def test_mesa_de_codigo_oferece_inspecao_e_sessao_sem_busca():
     esperado = {"inspecionar_projeto", "programacao_iniciar", "programacao_status"}
     assert esperado <= codigo_nomes
     assert not esperado & geral_nomes
+
+
+def test_fim_de_codigo_local_exige_revisao_e_respeita_entregas_adicionais(tmp_path):
+    turno = "fim-local-verificado"
+    raiz = str(tmp_path)
+    tc.registrar_edicao(turno, [tmp_path / "app.py"], "restauracao", raiz)
+    pedido = "Corrija o cálculo. Trabalhe no projeto de exemplo, sem instalar dependências, rede ou commit."
+    assert not tc.verificacao_local_concluida(turno, pedido)
+    tc.registrar_comando(turno, "python -m unittest", True, True, pasta=tmp_path)
+    tc.registrar_revisao(turno, [raiz])
+    assert tc.verificacao_local_concluida(turno, pedido)
+    assert not tc.verificacao_local_concluida(turno, pedido + " Publique também no GitHub.")
+    assert not tc.verificacao_local_concluida(turno, "Corrija o código sem erros e publique a release.")

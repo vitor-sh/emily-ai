@@ -255,6 +255,29 @@ def pendencias(ident: str) -> List[str]:
     return faltas
 
 
+# Um teste local não comprova efeitos externos ou a entrega de outro artefato.
+_EFEITO_ADICIONAL = re.compile(
+    r"\b(publi(?:c|qu)\w*|deploy|release\w*|push|pull request|merge|commit\w*|"
+    r"compartilh\w*|instal\w*|desinstal\w*|reinici\w*|envia\w*|envie\w*|"
+    r"suba\w*|apli(?:c|qu)\w*|compil\w*|captur\w*|export\w*|baix\w*|"
+    r"atualiz\w+\s+(?:a\s+|o\s+)?(?:instalação|emily|programa))\b",
+    re.IGNORECASE,
+)
+_PROIBICAO = re.compile(
+    r"\bsem\s+(?:instalar|usar\s+rede|rede|commit|publicar|push)\b(?:\s+dependências?)?"
+    r"(?:\s*(?:,|\bou\b|\be\b)\s*(?:instalar|rede|commit|publicar|push)\b)*",
+    re.IGNORECASE,
+)
+
+
+def verificacao_local_concluida(ident: str, pedido: str) -> bool:
+    t = _turnos.get(ident)
+    return bool(t and t.codigo_editado and t.verificado_depois_da_edicao
+                and t.pontos and t.diff_revisado and not t.sessoes_com_edicao
+                and all(p["estado"] == "concluido" for p in t.plano)
+                and not _EFEITO_ADICIONAL.search(_PROIBICAO.sub("", pedido or "")))
+
+
 def mensagem_de_cobranca(ident: str) -> Optional[str]:
     """Texto que volta pro modelo quando ele tenta encerrar com pendência. None = pode encerrar."""
     t = _turnos.get(ident)

@@ -5654,10 +5654,18 @@ def conversar_com_ferramentas(
                 if not chamadas:
                     ident_codigo = motor._contexto_execucao.get("turno_id", "")
                     faltas_codigo = trabalho_codigo.pendencias(ident_codigo)
-                    if faltas_codigo and not politica_agente.rascunho_operacional_pendente(texto_do_turno) and "?" not in texto_do_turno:
-                        # Arquivos editados sem teste ou revisão são um estado do
-                        # executor. Uma chamada de IA não pode resolver a pendência.
+                    resposta_direta_de_codigo = (
+                        bool(texto_do_turno.strip()) and "?" not in texto_do_turno
+                        and not politica_agente.rascunho_operacional_pendente(texto_do_turno)
+                    )
+                    if faltas_codigo and resposta_direta_de_codigo:
+                        # Só o executor pode preencher uma pendência objetiva.
                         revisao = {"continuar": True, "desfecho": "continuar"}
+                    elif (turno_codigo and not faltas_codigo and not pendente_anterior
+                          and resposta_direta_de_codigo
+                          and trabalho_codigo.verificacao_local_concluida(ident_codigo, pedido_cru)):
+                        revisao = {"continuar": False, "desfecho": "concluido",
+                                   "tarefa_encerrada": True, "texto": texto_do_turno}
                     else:
                         registro = registro_para_revisao(turno) if turno_codigo else turno
                         revisao = politica_agente.revisar_se_preciso(
