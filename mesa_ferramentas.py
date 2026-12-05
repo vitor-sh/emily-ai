@@ -143,6 +143,11 @@ NUCLEO_GERAL = (
     "xadrez_abrir",
 )
 
+ENTRADA_PROGRAMACAO = (
+    "inspecionar_projeto", "programacao_iniciar", "programacao_ambiente",
+    "programacao_ler", "programacao_buscar", "programacao_executar", "programacao_status",
+)
+
 # Administração de Discord mais pedida. O resto (banir, emoji, permissões,
 # hierarquia, convites...) está no resumo de capacidades do prompt e entra
 # por busca.

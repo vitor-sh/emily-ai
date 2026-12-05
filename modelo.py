@@ -4365,8 +4365,10 @@ def _meta_retomada(motor, interrompido: bool = False) -> dict:
     meta: dict = {"sessoes_programacao": sessoes[-3:]}
     try:
         import trabalho_codigo
-        meta["plano"] = trabalho_codigo.plano_atual(
-            (getattr(motor, "_contexto_execucao", None) or {}).get("turno_id", ""))
+        ident = (getattr(motor, "_contexto_execucao", None) or {}).get("turno_id", "")
+        meta["plano"] = trabalho_codigo.plano_atual(ident)
+        meta["evidencia_local"] = trabalho_codigo.evidencia_local(ident)
+        meta["sessoes_editadas"] = trabalho_codigo.sessoes_editadas(ident)
     except Exception:  # noqa: BLE001
         meta["plano"] = []
     if interrompido:
@@ -5259,8 +5261,12 @@ def conversar_com_ferramentas(
     # turnos continua na mesa por TURNOS_DOMINIO_ABERTO turnos, igual aos
     # domínios abertos antes.
     import mesa_ferramentas
+    import trabalho_codigo
+    turno_codigo = (canal == "emily_code" or memory_pool == "code"
+                    or trabalho_codigo.parece_tarefa_de_codigo(pedido_cru))
     mesa = mesa_ferramentas.mesa_geral(
         abertas=_ferramentas_na_mesa(), rotulo="MODELO",
+        extras_base=mesa_ferramentas.ENTRADA_PROGRAMACAO if turno_codigo else (),
         excluir=() if permitir_pergunta_interativa else
         {"perguntar_usuario_tarefa", "code_perguntar"})
     for _dominio in _dominios_na_mesa():
@@ -5308,9 +5314,6 @@ def conversar_com_ferramentas(
     # Regras de engenharia (plano, patch atômico, verificação, revisão do
     # diff), no estilo do Codex. Só entram quando o pedido parece código: não
     # custam tokens numa conversa sobre a luz ou a música.
-    import trabalho_codigo
-    turno_codigo = (canal == "emily_code" or memory_pool == "code"
-                    or trabalho_codigo.parece_tarefa_de_codigo(pedido_cru))
     if turno_codigo:
         instrucao_extra += "\n\n" + trabalho_codigo.INSTRUCOES
     import contexto_chat

@@ -243,30 +243,30 @@ def classificar(comando: str) -> str:
 # ═════════════════════════════════════════════════════════════════
 
 _lock_pendente = threading.Lock()
-_pendente: Optional[tuple] = None   # (comando_normalizado, timestamp)
+_pendente: Optional[tuple] = None   # (comando_normalizado, pasta, timestamp)
 
 
 def _normalizar_para_comparar(cmd: str) -> str:
     return re.sub(r"\s+", " ", (cmd or "").strip()).lower()
 
 
-def guardar_pendente(comando: str) -> None:
+def guardar_pendente(comando: str, pasta: str = "") -> None:
     global _pendente
     with _lock_pendente:
-        _pendente = (_normalizar_para_comparar(comando), time.monotonic())
+        _pendente = (_normalizar_para_comparar(comando), pasta, time.monotonic())
 
 
-def consumir_pendente(comando: str) -> bool:
+def consumir_pendente(comando: str, pasta: str = "") -> bool:
     """True se há confirmação válida PARA ESTE COMANDO exato."""
     global _pendente
     with _lock_pendente:
         if _pendente is None:
             return False
-        cmd_guardado, quando = _pendente
+        cmd_guardado, pasta_guardada, quando = _pendente
         if time.monotonic() - quando > _EXPIRA_CONFIRMACAO:
             _pendente = None
             return False
-        if cmd_guardado == _normalizar_para_comparar(comando):
+        if cmd_guardado == _normalizar_para_comparar(comando) and pasta_guardada == pasta:
             _pendente = None
             return True
         return False
@@ -516,11 +516,12 @@ def cancelar() -> str:
         return f"Não consegui matar o processo ({e}). Ele pode ter terminado sozinho."
 
 
-def tem_pendente(comando: str) -> bool:
+def tem_pendente(comando: str, pasta: str = "") -> bool:
     """Há uma confirmação guardada para este comando exato (sem consumir)?"""
     with _lock_pendente:
         return bool(_pendente and _pendente[0] == _normalizar_para_comparar(comando)
-                    and time.monotonic() - _pendente[1] <= _EXPIRA_CONFIRMACAO)
+                    and _pendente[1] == pasta
+                    and time.monotonic() - _pendente[2] <= _EXPIRA_CONFIRMACAO)
 
 
 _TEXTO_CONFIRMAR = (
@@ -531,7 +532,7 @@ _TEXTO_CONFIRMAR = (
 
 def executar(comando: str, confirmado: bool = False, entrada: str = "",
              autorizacao_direta: bool = False, cancelar_evento=None, aprovar=None,
-             esperar_ms=None, interativo: bool = False):
+             esperar_ms=None, interativo: bool = False, pasta: str = "", ao_resultado=None):
     """
     Roda o comando ou explica por que não rodou.
 
@@ -557,6 +558,13 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
     if not cmd:
         return ("O comando veio vazio. Peça ao Vitor o que ele quer executar.", False)
 
+    if pasta:
+        from programacao_ambiente import pasta_local
+        try:
+            pasta = str(pasta_local(pasta))
+        except (ValueError, OSError) as exc:
+            return str(exc), False
+
     if _E_LINUX and _parece_windows_no_linux(cmd):
         return (_MSG_WINDOWS_NO_LINUX, False)
 
@@ -576,7 +584,7 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
 
     sandbox = decisao.sandbox
     if decisao.acao == permissoes.PERGUNTAR:
-        if confirmado and consumir_pendente(cmd):
+        if confirmado and consumir_pendente(cmd, pasta):
             sandbox = False
         elif autorizacao_direta and decisao.modo != "sempre_perguntar":
             # O dono confirmou a intenção na própria ordem e habilitou o modo
@@ -585,7 +593,7 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
             sandbox = False
             _log(f"autorização direta do dono: {cmd[:120]}")
         else:
-            resposta = _perguntar(aprovar, cmd, decisao.motivo, decisao.prefixo)
+            resposta = _perguntar(aprovar, cmd, decisao.motivo, decisao.prefixo, pasta=pasta)
             if resposta == "nao":
                 descartar_pendente()
                 return ("O Vitor NEGOU este comando. Não tente de novo nem por outro "
@@ -606,15 +614,20 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
                         "executar com confirmado=true.",
                         False,
                     )
-                guardar_pendente(cmd)
+                guardar_pendente(cmd, pasta)
                 _log(f"aguardando confirmação: {cmd[:120]}")
-                return (_TEXTO_CONFIRMAR.format(motivo=decisao.motivo), False)
-    elif confirmado and consumir_pendente(cmd):
+                return (_TEXTO_CONFIRMAR.format(motivo=decisao.motivo) +
+                        (f" Pasta: {pasta}." if pasta else ""), False)
+    elif confirmado and consumir_pendente(cmd, pasta):
         # Confirmação de uma escalada (falhou dentro da sandbox): roda fora dela.
         sandbox = False
 
     def rodar(com_sandbox: bool):
         extras = {}
+        if pasta:
+            extras["pasta"] = pasta
+        if ao_resultado is not None:
+            extras["ao_resultado"] = ao_resultado
         if com_sandbox:
             extras["sandbox"] = True
         if esperar_ms is not None:
@@ -639,7 +652,7 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
     _log(f"sandbox negou: {cmd[:120]}")
     motivo = ("a sandbox impediu: ele precisa escrever fora das pastas liberadas "
               "(Emily, Downloads e temporárias)")
-    resposta = _perguntar(aprovar, cmd, motivo, decisao.prefixo, escalada=True)
+    resposta = _perguntar(aprovar, cmd, motivo, decisao.prefixo, escalada=True, pasta=pasta)
     if resposta == "nao":
         return (texto + "\n\nO Vitor NÃO autorizou rodar fora da sandbox. Diga que não "
                 "deu e pergunte como ele prefere seguir.", False)
@@ -649,7 +662,7 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
         if resposta == "chat":
             _liberar_no_chat(cmd)
         return rodar(False)
-    guardar_pendente(cmd)
+    guardar_pendente(cmd, pasta)
     return (texto + "\n\nA sandbox impediu este comando de escrever fora das pastas "
             "liberadas. Ele pode ter feito parte do trabalho. Explique ao Vitor e, se "
             "ele autorizar, repita o MESMO comando com confirmado=true para rodar fora "
@@ -661,7 +674,8 @@ def _codigo_de(texto: str):
     return int(m.group(1)) if m else None
 
 
-def _perguntar(aprovar, cmd: str, motivo: str, prefixo, escalada: bool = False) -> str:
+def _perguntar(aprovar, cmd: str, motivo: str, prefixo, escalada: bool = False,
+               pasta: str = "") -> str:
     if not callable(aprovar):
         return ""
     import permissoes
@@ -670,7 +684,7 @@ def _perguntar(aprovar, cmd: str, motivo: str, prefixo, escalada: bool = False) 
         resposta = aprovar({
             "tipo": "terminal", "titulo": ("Rodar fora da sandbox?" if escalada
                                            else "Permitir este comando?"),
-            "detalhe": cmd, "motivo": motivo,
+            "detalhe": cmd + (f"\nPasta: {pasta}" if pasta else ""), "motivo": motivo,
             "sempre": " ".join(prefixo) if prefixo else "",
             "chat": ("Neste chat: " + " ".join(no_chat)) if no_chat else "",
         })
@@ -688,7 +702,7 @@ def _liberar_no_chat(cmd: str) -> None:
 
 
 def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None, sandbox: bool = False,
-                esperar_ms=None, interativo: bool = False):
+                esperar_ms=None, interativo: bool = False, pasta: str = "", ao_resultado=None):
     _log(f"executando{' na sandbox' if sandbox else ''}: {cmd[:120]}")
 
     if _E_LINUX:
@@ -728,7 +742,8 @@ def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None, sandbox: boo
     try:
         texto, ok, terminou, codigo = processos.rodar(
             argv, cmd, esperar_ms=esperar_ms, cancelar=cancelar_evento, entrada=entrada,
-            ao_iniciar=ao_iniciar, interativo=interativo)
+            ao_iniciar=ao_iniciar, interativo=interativo, cwd=pasta or None,
+            ao_resultado=ao_resultado)
     except FileNotFoundError:
         return (f"{argv[0]} não foi encontrado nesta máquina.", False)
     except OSError as e:

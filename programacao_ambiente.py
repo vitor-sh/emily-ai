@@ -12,6 +12,89 @@ import time
 from urllib.parse import urlsplit
 
 
+def pasta_local(caminho: str) -> Path:
+    texto = os.path.expandvars(os.path.expanduser(str(caminho or "").strip()))
+    alvo = Path(texto)
+    if not texto or not alvo.is_absolute():
+        raise ValueError("Informe o caminho completo da pasta de trabalho.")
+    alvo = alvo.resolve()
+    if not alvo.is_dir():
+        raise ValueError(f"A pasta de trabalho não existe: {alvo}")
+    return alvo
+
+
+def inspecionar_projeto(caminho: str) -> dict:
+    """Mapa curto do projeto explicitamente selecionado no computador."""
+    from pontos_restauracao import raiz_git
+
+    alvo = Path(os.path.expandvars(os.path.expanduser(str(caminho or "").strip())))
+    pasta = pasta_local(str(alvo.parent if alvo.is_absolute() and alvo.is_file() else alvo))
+    repo = raiz_git(pasta)
+    raiz = repo.resolve() if repo else pasta
+    # Em links/junções, só leia arquivos que realmente estão no projeto.
+    def arquivo_local(candidato):
+        try:
+            return candidato.is_file() and candidato.resolve().is_relative_to(raiz)
+        except (OSError, RuntimeError):
+            return False
+
+    guias = []
+    escopos = [raiz, *reversed([pai for pai in pasta.parents if pai != raiz and pai.is_relative_to(raiz)])]
+    if pasta != raiz:
+        escopos.append(pasta)
+    for escopo in escopos:
+        nomes = ("AGENTS.override.md", "AGENTS.md")
+        arquivo = next((escopo / nome for nome in nomes if arquivo_local(escopo / nome)), None)
+        if arquivo is None:
+            continue
+        guia = {"arquivo": str(arquivo), "escopo": str(escopo)}
+        guias.append(guia)
+        # A raiz e o escopo do alvo entram no contexto. Guias intermediários e
+        # arquivos maiores continuam acessíveis pela leitura paginada.
+        if escopo in (raiz, pasta):
+            try:
+                with arquivo.open("rb") as fp:
+                    bruto = fp.read(3001)
+                guia["texto"] = bruto[:3000].decode("utf-8-sig", errors="replace")
+                guia["truncado"] = len(bruto) > 3000
+            except OSError:
+                guia["aviso"] = "Use ler_arquivo para tentar a leitura diretamente."
+
+    nomes_projeto = (
+        "README.md", "CONTRIBUTING.md", "pyproject.toml", "pytest.ini", "tox.ini",
+        "requirements.txt", "uv.lock", "package.json", "package-lock.json",
+        "pnpm-lock.yaml", "yarn.lock", "bun.lock", "Cargo.toml", "go.mod",
+        "Makefile", "CMakeLists.txt", "pom.xml", "build.gradle", "build.gradle.kts",
+        "gradlew", "gradlew.bat", "global.json",
+    )
+    pastas = dict.fromkeys((raiz, pasta))
+    arquivos = [str(d / nome) for d in pastas for nome in nomes_projeto if arquivo_local(d / nome)]
+    ferramentas = ("git", "rg", "python", "py", "uv", "node", "npm", "pnpm", "yarn",
+                   "bun", "cargo", "go", "dotnet", "java", "mvn", "cmake")
+    dados = {
+        "raiz": str(raiz), "pasta": str(pasta), "git": bool(repo),
+        "shell": "PowerShell" if os.name == "nt" else "Bash",
+        "comandos_disponiveis": [nome for nome in ferramentas if shutil.which(nome)],
+        "guias": guias, "manifestos_e_documentos": arquivos,
+    }
+    if repo:
+        try:
+            estado = subprocess.run(
+                ["git", "-c", "core.fsmonitor=false", "status", "--porcelain=v1",
+                 "--branch", "--untracked-files=no"], cwd=raiz, capture_output=True,
+                env=os.environ | {"GIT_OPTIONAL_LOCKS": "0"}, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if estado.returncode == 0:
+                linhas = estado.stdout.decode("utf-8", errors="replace").splitlines()
+                dados["git_estado"] = {"ramo": linhas[0] if linhas else "",
+                                       "alteracoes_rastreadas": linhas[1:16],
+                                       "total_alteracoes_rastreadas": max(0, len(linhas) - 1)}
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return dados
+
+
 def preparar_node(job, job_path, env, out):
     if job.get('finalidade') not in {'teste','comando'} or not re.search(r'\bnode(?:\.exe)?(?:[\s\"\']|$)', job['comando']):
         return

@@ -32,7 +32,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import saida_ferramentas
 
@@ -84,10 +84,13 @@ class Processo:
     lendo: bool = False
     # Lado mestre do pseudo-terminal (modo interativo). None = pipes comuns.
     mestre: Optional[int] = None
+    ao_resultado: Optional[Callable[[int], None]] = None
+    cancelamento: Optional[threading.Event] = None
+    interrompido: bool = False
 
     @property
     def terminou(self) -> bool:
-        return self.popen.poll() is not None and self.fim.is_set()
+        return self.fim.is_set()
 
     def codigo(self) -> Optional[int]:
         return self.popen.poll()
@@ -112,10 +115,7 @@ def _ler_saida(proc: Processo) -> None:
     except (OSError, ValueError):
         pass
     finally:
-        try:
-            proc.popen.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+        proc.popen.wait()
         if proc.mestre is not None:
             try:
                 os.close(proc.mestre)
@@ -156,6 +156,7 @@ def _podar() -> None:
 
 
 def _matar(p: Processo, forte: bool = False) -> None:
+    p.interrompido = True
     if p.popen.poll() is not None:
         return
     try:
@@ -294,13 +295,23 @@ def relatorio(proc: Processo, segundos: float, limite_tokens: int = saida_ferram
     return texto
 
 
+def _notificar_resultado(proc: Processo, codigo: Optional[int]) -> None:
+    with _lock:
+        callback, proc.ao_resultado = proc.ao_resultado, None
+    if (callback is not None and codigo is not None and not proc.interrompido
+            and not (proc.cancelamento is not None and proc.cancelamento.is_set())):
+        callback(codigo)
+
+
 def rodar(argv: List[str], comando: str, esperar_ms=None, cancelar=None,
           entrada: str = "", cwd: Optional[str] = None, ao_iniciar=None,
-          interativo: bool = False):
+          interativo: bool = False, ao_resultado=None):
     """Inicia e espera até esperar_ms. Devolve (texto, ok, terminou, codigo)."""
     esperar_ms = _limitar(esperar_ms, ESPERA_MIN_MS, ESPERA_MAX_MS, ESPERA_PADRAO_MS)
     inicio = time.monotonic()
     proc = iniciar(argv, comando, cwd, interativo=interativo, com_entrada=bool(entrada))
+    proc.ao_resultado = ao_resultado
+    proc.cancelamento = cancelar
     if callable(ao_iniciar):
         ao_iniciar(proc.popen)
     if entrada:
@@ -314,10 +325,11 @@ def rodar(argv: List[str], comando: str, esperar_ms=None, cancelar=None,
     finally:
         proc.lendo = False
         proc.ultimo_uso = time.monotonic()
-    terminou = proc.fim.is_set()
+    terminou = proc.terminou
     codigo = proc.codigo() if terminou else None
     texto = relatorio(proc, time.monotonic() - inicio)
     if terminou:
+        _notificar_resultado(proc, codigo)
         with _lock:
             _processos.pop(proc.ident, None)
     return texto, (codigo == 0) if terminou else True, terminou, codigo
@@ -376,6 +388,8 @@ def ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False) -> tu
         tecla = _TECLAS.get(enviar.strip().lower())
         if tecla == "\r" and proc.mestre is None:
             tecla = "\n"
+        if tecla == "\x03":
+            proc.interrompido = True
         if tecla == "\x03" and _E_LINUX and proc.mestre is None:
             try:
                 os.killpg(os.getpgid(proc.popen.pid), signal.SIGINT)
@@ -403,13 +417,15 @@ def ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False) -> tu
         proc.lendo = False
         proc.ultimo_uso = time.monotonic()
     texto = relatorio(proc, time.monotonic() - proc.inicio)
-    if proc.fim.is_set():
+    if proc.terminou:
+        codigo = proc.codigo()
+        _notificar_resultado(proc, codigo)
         with _lock:
             _processos.pop(ident, None)
             _ultimos_comandos[str(ident)] = proc.comando
             if len(_ultimos_comandos) > 200:
                 _ultimos_comandos.clear()
-        return (texto, proc.codigo() == 0)
+        return (texto, codigo == 0)
     return (texto, True)
 
 

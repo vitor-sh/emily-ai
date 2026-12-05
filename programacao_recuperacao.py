@@ -520,37 +520,43 @@ def carregar_seguro(sid):
     return folder, dados
 
 
-def sincronizar_turno(turno_id: str, data: dict) -> None:
-    """Faz o aviso final olhar para a mesma sessão que acabou de ser operada."""
-    if not turno_id or not isinstance(data, dict):
-        return
+def existe_localmente(sid: str) -> bool:
+    return (isinstance(sid, str) and bool(re.fullmatch(r"[a-f0-9]{32}", sid))
+            and (p.STORE / sid / "session.json").is_file())
+
+
+def tem_teste_aprovado(sid: str) -> bool:
     try:
-        import trabalho_codigo
-        t = trabalho_codigo.turno(turno_id)
-        sid = str(data.get("sessao") or data.get("id") or "")
-        if not sid:
-            return
-        t.sessoes_programacao = list(dict.fromkeys(
-            [*getattr(t, "sessoes_programacao", []), sid]))[-3:]
-        t.sessao_programacao = sid
-        if data.get("diff") is not None:
-            t.diff_revisado = True
-        if data.get("ok") and data.get("trabalho"):
-            try:
-                folder = p.STORE / sid
-                job = _ler_job(folder, str(data["trabalho"]))
-                if job and job.get("finalidade") == "teste" and job.get("estado") == "concluido":
-                    t.verificado_depois_da_edicao = True
-            except (OSError, ValueError):
-                pass
-        if data.get("testes_aprovados"):
-            t.verificado_depois_da_edicao = True
-        if data.get("estado") == "publicado" or (data.get("aplicacao") and not data.get("publicacao")):
-            t.plano = [dict(passo=p["passo"], estado="concluido")
-                       for p in t.plano if p.get("passo")]
-    except Exception:
-        # O recibo da ferramenta continua válido mesmo se a telemetria falhar.
+        folder, data = carregar_seguro(sid)
+        rev = p.revision(folder, data)
+        return any(job.get("finalidade") == "teste" and job.get("estado") == "concluido"
+                   and job.get("revisao") == rev and job.get("codigo_saida", 0) == 0
+                   for job in jobs(folder, data))
+    except (OSError, ValueError):
+        return False
+
+
+def sincronizar_turno(turno_id: str, op: str, data: dict, *, remoto: bool = False) -> None:
+    """Vincula as evidências do executor à sessão que o turno realmente mudou."""
+    sid = data.get("sessao") or data.get("id")
+    if (not turno_id or not data.get("ok") or not isinstance(sid, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", sid)):
         return
+    import trabalho_codigo
+    t = trabalho_codigo.turno(turno_id)
+    t.sessoes_programacao = list(dict.fromkeys([*t.sessoes_programacao, sid]))[-3:]
+    t.sessao_programacao = sid
+    if op in {"editar", "criar", "resolver"} or (op == "atualizar" and data.get("atualizados")):
+        t.sessoes_com_edicao[sid] = remoto
+        t.sessoes_remotas_testadas.discard(sid)
+    elif op == "desfazer":
+        t.sessoes_com_edicao.pop(sid, None)
+        t.sessoes_remotas_testadas.discard(sid)
+    elif remoto and op == "status" and "testes_aprovados" in data:
+        if data["testes_aprovados"]:
+            t.sessoes_remotas_testadas.add(sid)
+        else:
+            t.sessoes_remotas_testadas.discard(sid)
 
 
 def restaurar_turno(turno_id: str, meta: dict) -> None:
@@ -564,6 +570,12 @@ def restaurar_turno(turno_id: str, meta: dict) -> None:
                    if isinstance(s, str) and re.fullmatch(r"[a-f0-9]{32}", s)]
         t.sessoes_programacao = sessoes[-3:]
         t.sessao_programacao = sessoes[-1] if sessoes else ""
+        editadas = meta.get("sessoes_editadas")
+        if isinstance(editadas, dict):
+            t.sessoes_com_edicao.update({sid: remoto for sid, remoto in editadas.items()
+                                        if re.fullmatch(r"[a-f0-9]{32}", sid)
+                                        and isinstance(remoto, bool)})
+        trabalho_codigo.restaurar_evidencia_local(turno_id, meta.get("evidencia_local"))
         if not t.plano:
             plano = [p for p in meta.get("plano") or [] if isinstance(p, dict)]
             t.plano = [dict(passo=str(p.get("passo") or "")[:200],

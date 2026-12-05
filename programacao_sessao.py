@@ -362,7 +362,10 @@ def execute(operation, args=None, progress=None):
             extra = {}
             folder = data = None
             if operation == 'status' and not args.get('trabalho'):
-                caminho = p.STORE / args.get('sessao') / 'session.json'
+                sid = args.get('sessao')
+                if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9]{32}", sid):
+                    raise ValueError("Sessão inválida.")
+                caminho = p.STORE / sid / 'session.json'
                 if caminho.is_file() and caminho.stat().st_size > metadados.LIMITE_JSON:
                     resumo = metadados.resumo_sessao(caminho)
                     return dict(ok=True, sessao=resumo['id'], objetivo=resumo['objetivo'],

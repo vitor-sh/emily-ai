@@ -749,6 +749,7 @@ def _executar_estruturado(nome: str, argumentos: dict,
             if nome == "executar_terminal" and contexto.get("cancelar_terminal_evento") is not None:
                 exec_args["cancelar_evento"] = contexto["cancelar_terminal_evento"]
             if nome == "executar_terminal":
+                exec_args["turno"] = str(contexto.get("turno_id") or "")
                 aprovar = contexto.get("aprovar")
                 if not callable(aprovar) and contexto.get("cartao_aprovacao"):
                     try:
@@ -767,6 +768,8 @@ def _executar_estruturado(nome: str, argumentos: dict,
                     except Exception:  # noqa: BLE001
                         aprovar = None
                 exec_args["aprovar"] = aprovar
+            if nome in _ACOES_SESSAO_PROGRAMACAO:
+                exec_args["_turno_id"] = str(contexto.get("turno_id") or "")
             if nome == "programacao_comentar":
                 exec_args["progress"] = contexto.get("on_progresso")
             if nome in ("editar_arquivo", "aplicar_patch", "atualizar_plano",
@@ -833,29 +836,6 @@ def _executar_estruturado(nome: str, argumentos: dict,
             return ResultadoFerramenta(
                 texto=f"A ferramenta '{nome}' falhou: {type(e).__name__}: {e}",
                 ok=False, mudou=False, erro=type(e).__name__)
-
-    if nome == "executar_terminal" and contexto.get("turno_id"):
-        try:
-            import trabalho_codigo
-            texto_r = bruto.texto if isinstance(bruto, ResultadoFerramenta) else str(bruto or "")
-            ok_r = bruto.ok if isinstance(bruto, ResultadoFerramenta) else True
-            trabalho_codigo.registrar_comando(
-                str(contexto["turno_id"]), str(argumentos.get("comando") or ""),
-                ok_r and texto_r.startswith("Código de saída: 0"),
-                terminou=texto_r.startswith("Código de saída:"))
-        except Exception as e:  # noqa: BLE001
-            _log(f"registro de verificação: {e}")
-    if nome == "processo_ler" and contexto.get("turno_id"):
-        try:
-            import processos
-            import trabalho_codigo
-            texto_r = bruto.texto if isinstance(bruto, ResultadoFerramenta) else str(bruto or "")
-            if texto_r.startswith("Código de saída:"):
-                cmd = processos.comando_de(argumentos.get("sessao_id"))
-                trabalho_codigo.registrar_comando(str(contexto["turno_id"]), cmd,
-                                                  texto_r.startswith("Código de saída: 0"), True)
-        except Exception as e:  # noqa: BLE001
-            _log(f"registro de verificação: {e}")
 
     # A ferramenta já disse o que aconteceu: respeita.
     if isinstance(bruto, ResultadoFerramenta):
@@ -1565,11 +1545,23 @@ registrar(Ferramenta(
 
 def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = "",
                        autorizacao_direta: bool = False, cancelar_evento=None, aprovar=None,
-                       esperar_ms=None, interativo: bool = False):
+                       esperar_ms=None, interativo: bool = False, pasta: str = "",
+                       turno: str = ""):
     import terminal
+    ao_resultado = None
+    if turno:
+        import trabalho_codigo
+        from programacao_ambiente import pasta_local
+        try:
+            pasta = str(pasta_local(pasta)) if pasta else ""
+            ao_resultado = trabalho_codigo.observar_verificacao(turno, comando, pasta)
+        except (ValueError, OSError) as exc:
+            return recusa(str(exc))
     texto, ok = terminal.executar(
         comando, confirmado=confirmado, entrada=entrada,
         autorizacao_direta=autorizacao_direta,
+        **({"pasta": pasta} if pasta else {}),
+        **({"ao_resultado": ao_resultado} if ao_resultado is not None else {}),
         **({"esperar_ms": esperar_ms} if esperar_ms is not None else {}),
         **({"interativo": True} if interativo else {}),
         **({"cancelar_evento": cancelar_evento} if cancelar_evento is not None else {}),
@@ -1577,7 +1569,9 @@ def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = ""
     # Recusa ou falha NÃO mudou o mundo e precisa voltar como não-feito —
     # se fosse consulta(), a máquina de promessa contaria bloqueio como
     # tarefa cumprida.
-    return recusa(texto) if not ok else texto
+    if not ok:
+        return recusa(texto)
+    return consulta(texto) if ao_resultado is not None else texto
 
 
 registrar(Ferramenta(
@@ -1610,6 +1604,10 @@ registrar(Ferramenta(
             "description": ("O comando completo, pronto pra rodar, na sintaxe "
                             "do sistema (PowerShell no Windows, Bash no Linux). "
                             "Não use placeholder nem '...' — escreva tudo."),
+        },
+        "pasta": {
+            "type": "string",
+            "description": "Pasta de trabalho absoluta deste comando. Cada chamada inicia um shell novo.",
         },
         "confirmado": {
             "type": "boolean",
@@ -1657,6 +1655,30 @@ registrar(Ferramenta(
 ))
 
 
+def _inspecionar_projeto(caminho: str):
+    from programacao_ambiente import inspecionar_projeto
+    try:
+        dados = inspecionar_projeto(caminho)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return recusa(str(exc))
+    return consulta(json.dumps(dados, ensure_ascii=False))
+
+
+registrar(Ferramenta(
+    nome="inspecionar_projeto",
+    grupo="geral",
+    somente_leitura=True,
+    descricao=("Mapeia uma pasta ou arquivo de código no PC antes de editar: raiz, shell, "
+               "ferramentas disponíveis, estado Git, manifestos e guias AGENTS.md por escopo. "
+               "Use ler_arquivo para os manifestos ou guias longos. Não executa nem instala "
+               "dependências do projeto."),
+    propriedades={"caminho": {"type": "string", "description": "Caminho completo de uma pasta ou arquivo."}},
+    obrigatorios=["caminho"],
+    aviso="",
+    executar=_inspecionar_projeto,
+))
+
+
 def _ler_arquivo(caminho: str, inicio: int = 1, linhas: int = 2000):
     import edicao_arquivos
     try:
@@ -1665,18 +1687,23 @@ def _ler_arquivo(caminho: str, inicio: int = 1, linhas: int = 2000):
         return recusa(str(e))
 
 
-def _ponto_antes_de_editar(caminhos, turno: str) -> str:
-    """Ponto de restauração antes da primeira edição do turno nessa pasta."""
+def _pontos_antes_de_editar(caminhos, turno: str) -> dict:
+    import pontos_restauracao
+    return {
+        c: (pontos_restauracao.garantir(c, turno or "sem-turno"),
+            str((pontos_restauracao.raiz_git(c) or Path(c).parent).resolve()))
+        for c in caminhos
+    }
+
+
+def _registrar_edicao_feita(pontos: dict, turno: str) -> str:
     import pontos_restauracao
     import trabalho_codigo
     avisos = []
-    for c in caminhos:
-        ident = pontos_restauracao.garantir(c, turno or "sem-turno")
-        raiz = pontos_restauracao.raiz_git(c)
-        trabalho_codigo.registrar_edicao(turno or "sem-turno", [c], ident,
-                                         str(raiz or Path(c).parent))
+    for caminho, (ident, raiz) in pontos.items():
+        trabalho_codigo.registrar_edicao(turno or "sem-turno", [caminho], ident, raiz)
         if ident is None and pontos_restauracao.ativo():
-            avisos.append(str(c))
+            avisos.append(str(caminho))
     return ("" if not avisos else
             " (não consegui criar ponto de restauração para: " + ", ".join(avisos) + ")")
 
@@ -1685,23 +1712,33 @@ def _editar_arquivo(caminho: str, buscar: str, substituir: str = "", todas: bool
                     turno: str = ""):
     import edicao_arquivos
     try:
-        alvo = edicao_arquivos.resolver(caminho)
-        aviso = _ponto_antes_de_editar([alvo], turno)
-        return edicao_arquivos.editar(caminho, buscar, substituir, todas) + aviso
+        def antes_de_gravar(alvo):
+            pontos.update(_pontos_antes_de_editar([alvo], turno))
+
+        pontos = {}
+        texto = edicao_arquivos.editar(caminho, buscar, substituir, todas,
+                                       antes_de_gravar=antes_de_gravar)
+        if not pontos:
+            return consulta(texto)
+        return texto + _registrar_edicao_feita(pontos, turno)
     except (edicao_arquivos.ErroEdicao, OSError) as e:
         return recusa(str(e))
 
 
 def _aplicar_patch(patch: str, pasta: str = "", turno: str = "", aprovar_caminhos=None):
     import patch_arquivos
-    avisos = []
+    pontos = {}
 
     def verificar(caminhos):
         if callable(aprovar_caminhos):
             aprovar_caminhos(caminhos)   # levanta PermissionError se negado
-        avisos.append(_ponto_antes_de_editar(caminhos, turno))
+        pontos.update(_pontos_antes_de_editar(caminhos, turno))
+
     try:
-        return patch_arquivos.aplicar(patch, pasta, verificar=verificar) + "".join(avisos)
+        texto = patch_arquivos.aplicar(patch, pasta, verificar=verificar)
+        if not pontos:
+            return consulta(texto)
+        return texto + _registrar_edicao_feita(pontos, turno)
     except PermissionError as e:
         return recusa(str(e))
     except (patch_arquivos.ErroPatch, OSError) as e:
@@ -1772,13 +1809,18 @@ def _revisar_mudancas(pasta: str = "", turno: str = ""):
     t = trabalho_codigo.turno(turno or "sem-turno")
     pontos = dict(t.pontos)
     if pasta:
-        raiz = str(pontos_restauracao.raiz_git(pasta) or Path(os.path.expanduser(pasta)))
-        pontos = {r: i for r, i in pontos.items() if r == raiz} or pontos
+        raiz = str((pontos_restauracao.raiz_git(pasta) or Path(pasta).expanduser()).resolve())
+        pontos = {r: i for r, i in pontos.items() if r == raiz}
     if not pontos:
         return recusa("Ainda não há ponto de restauração neste pedido: nada foi editado pelas "
                       "ferramentas de arquivo. Para ver mudanças do git, use executar_terminal com git diff.")
-    partes = [f"== {r} (desde o ponto {i}) ==\n{pontos_restauracao.diff(i, r)}" for r, i in pontos.items()]
-    trabalho_codigo.registrar_revisao(turno or "sem-turno")
+    partes = []
+    for raiz, ident in pontos.items():
+        texto = pontos_restauracao.diff(ident, raiz)
+        if texto.startswith("Não achei o ponto"):
+            return recusa(texto + " Use git diff na pasta para inspecionar as alterações.")
+        partes.append(f"== {raiz} (desde o ponto {ident}) ==\n{texto}")
+    trabalho_codigo.registrar_revisao(turno or "sem-turno", pontos)
     return consulta("\n\n".join(partes) + "\n\nConfira se o diff faz só o que foi pedido, "
                     "sem sobra de depuração, e se nada ficou pela metade.")
 
@@ -1808,7 +1850,7 @@ def _restaurar_ponto(ponto: str = "", pasta: str = "", listar: bool = False, tur
         r = pontos_restauracao.restaurar(ponto, pasta or None)
     except (ValueError, OSError, RuntimeError) as e:
         return recusa(str(e))
-    trabalho_codigo.turno(turno or "sem-turno").codigo_editado.clear()
+    trabalho_codigo.restaurar_ponto_local(turno or "sem-turno", ponto)
     return (f"Voltei ao ponto {ponto}: {len(r['arquivos'])} arquivo(s) restaurado(s)."
             + (f" O estado de antes da restauração ficou guardado no ponto {r['ponto_do_estado_anterior']}."
                if r.get("ponto_do_estado_anterior") else ""))
@@ -6737,6 +6779,9 @@ def _programacao_na_oracle(op: str, args: dict) -> dict:
 
 
 # Programação no chat comum: mesmo catálogo e autorização semântica das demais ações.
+_ACOES_SESSAO_PROGRAMACAO = set()
+
+
 def _registrar_programacao():
     # programacao_sessao envolve o programacao.py (protegido) para a mesma
     # sessão continuar depois de aplicar, sem abrir outra.
@@ -6744,24 +6789,21 @@ def _registrar_programacao():
     import programacao_diario
     def execute(op, progress=None, **args):
         turno_id = str(args.pop('_turno_id', '') or '')
-        data = (_programacao_na_oracle(op, args) if op not in {'simular', 'finalizar_emily'} and not args.get('propria_emily')
-                and _programar_pela_oracle()
+        remoto = (op not in {'simular', 'finalizar_emily'} and not args.get('propria_emily')
+                  and _programar_pela_oracle())
+        if remoto and args.get('sessao'):
+            # Uma sessão local continua local mesmo se a pasta fonte for movida.
+            import programacao_recuperacao
+            remoto = not programacao_recuperacao.existe_localmente(args['sessao'])
+        data = (_programacao_na_oracle(op, args) if remoto
                 else programacao.execute(op, args, progress=progress))
-        if data.get('ok') and op in {'editar', 'criar', 'diff'} and args.get('sessao'):
+        if data.get('ok') and args.get('sessao'):
             data.setdefault('sessao', args['sessao'])
-        if data.get('ok') and op in {'editar', 'criar', 'atualizar', 'resolver'}:
-            try:
-                import trabalho_codigo
-                trabalho_codigo.registrar_edicao(turno_id, [args.get('arquivo') or 'workspace/session.py'])
-                if op == 'atualizar' and data.get('atualizados'):
-                    trabalho_codigo.registrar_edicao(turno_id, data['atualizados'])
-            except Exception:
-                pass
         # O portão de engenharia acompanha a sessão persistente, inclusive
         # quando a conversa foi interrompida e o processo foi retomado.
         try:
             import programacao_recuperacao
-            programacao_recuperacao.sincronizar_turno(turno_id, data)
+            programacao_recuperacao.sincronizar_turno(turno_id, op, data, remoto=remoto)
         except Exception:
             pass
         # Diário/histórico: falha aqui nunca derruba a operação real.
@@ -6770,6 +6812,7 @@ def _registrar_programacao():
             ok=bool(data.get("ok")), mudou=bool(data.get("ok") and op in {"aplicar", "finalizar_emily", "desfazer"}),
             erro="" if data.get("ok") else str(data.get("erro") or "programacao"))
     for op, desc, props, required in programacao.DEFINITIONS:
+        _ACOES_SESSAO_PROGRAMACAO.add('programacao_' + op)
         registrar(Ferramenta(nome="programacao_"+op, grupo="programacao", descricao=desc,
             propriedades=props, obrigatorios=required, aviso="",
             somente_leitura=op in {"listar", "arquivos", "ler", "buscar", "status", "diff", "comentar", "comparar", "ambiente", "simular"},

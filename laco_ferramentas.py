@@ -272,7 +272,12 @@ class Motor:
                       # ou mandar a mesma mensagem de teste de novo é trabalho novo.
                       "programacao_caixa_de_areia"}:
             return None
+        if c.nome == "processo_ler" and not (c.args().get("enviar") or c.args().get("parar")):
+            # Repetir a leitura é o contrato dos processos em segundo plano.
+            return None
         argumentos = assinatura_argumentos(c.argumentos)
+        if c.nome in {"ler_arquivo", "inspecionar_projeto", "revisar_mudancas"}:
+            argumentos = f"arquivos:{self._revisao_mutacoes}:{argumentos}"
         if c.nome in {"programacao_executar", "programacao_testar_mudanca"} or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
             # Mesmo teste após corrigir a cópia é trabalho novo, não duplicação.
             try:

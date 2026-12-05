@@ -39,6 +39,13 @@ def evidencias_do_lote(execucoes, *, codigo=False):
         nome = execucao.nome
         texto = execucao.resultado.texto or ""
         argumentos = execucao.argumentos or {}
+        if nome in {"executar_terminal", "processo_ler"}:
+            if texto.startswith("Processo ainda rodando, sessao_id: "):
+                aguardando = True
+            if texto.startswith(("Processo ainda rodando, sessao_id: ", "Código de saída: ")):
+                # A linha com duração muda a cada leitura sem mudar o trabalho.
+                linhas = texto.split("\n", 2)
+                texto = "\n".join(linhas[::2])
         if nome in STATUS_PROGRAMACAO:
             if trabalho_ativo(nome, texto):
                 aguardando = True

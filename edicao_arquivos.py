@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -183,7 +184,8 @@ def diff_curto(antes: str, depois: str, nome: str, limite: int = 60) -> str:
     return "\n".join(linhas)
 
 
-def editar(caminho: str, buscar: str, substituir: str, todas: bool = False) -> str:
+def editar(caminho: str, buscar: str, substituir: str, todas: bool = False, *,
+           antes_de_gravar=None) -> str:
     """Calcula, confere e grava. Devolve o resumo com o diff; erros sobem como ErroEdicao."""
     p = resolver(caminho)
     antes = _ler_texto(p)
@@ -192,19 +194,28 @@ def editar(caminho: str, buscar: str, substituir: str, todas: bool = False) -> s
         depois = depois.replace("\r\n", "\n").replace("\n", "\r\n")
     if depois == antes:
         return f"Nada mudou em {p}: o trecho novo é igual ao antigo."
-    # Mesmo esquema de desfazer das outras ações de arquivo.
+    if antes_de_gravar is not None:
+        antes_de_gravar(p.resolve())
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=p.parent, prefix=".emily-",
+                                         suffix=".tmp", encoding="utf-8", newline="",
+                                         delete=False) as fp:
+            tmp = Path(fp.name)
+            fp.write(depois)
+        try:
+            os.chmod(tmp, p.stat().st_mode & 0o7777)
+        except OSError:
+            pass
+        os.replace(tmp, p)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     try:
         import desfazer
         desfazer._registrar_undo({"tipo": "editar", "caminho": str(p), "conteudo": antes})
-    except Exception:  # noqa: BLE001 - desfazer é extra
+    except Exception:  # noqa: BLE001 - desfazer é extra; o ponto de restauração é a garantia
         pass
-    tmp = p.with_name(f".{p.name}.emily-tmp")
-    tmp.write_text(depois, encoding="utf-8", newline="")
-    try:
-        os.chmod(tmp, p.stat().st_mode & 0o7777)
-    except OSError:
-        pass
-    os.replace(tmp, p)
     aviso = "" if nivel == "exato" else f" (achei o trecho comparando {nivel})"
     return (f"Editei {p}: {trocas} troca(s){aviso}. Não precisa reler o arquivo para conferir.\n"
             + diff_curto(antes, depois, p.name))

@@ -33,17 +33,24 @@ _EXT_CODIGO = {".py", ".js", ".ts", ".tsx", ".jsx", ".kt", ".kts", ".java", ".go
                ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".swift", ".sh", ".lua", ".css",
                ".html", ".vue", ".svelte", ".sql", ".gradle"}
 
-# Comando que testa de verdade. Ler arquivo, listar e grep NÃO contam.
+# A verificação precisa ser o comando executado, com seu próprio código de saída.
+# Uma busca por "pytest" ou uma pipeline cujo último comando passa não serve.
+_OPERADOR_SHELL = re.compile(r"""'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|([;&|<>\r\n])""")
+_PRIMEIRO_ARGUMENTO = re.compile(r"""^(?:'([^']+)'|"([^"]+)"|([^\s'"]+))(?=\s|$)""")
 _VERIFICA = re.compile(
-    r"\b(pytest|unittest|tox|nox|npm (?:run )?(?:test|build|lint)|pnpm (?:test|build)|yarn (?:test|build)"
-    r"|node --test|jest|vitest|mocha|cargo (?:test|build|check|clippy)|go (?:test|build|vet)"
-    r"|gradlew? \S*(?:test|assemble|build|check|lint)|mvn (?:test|verify|package)|make(?: \w+)?"
-    r"|ctest|dotnet (?:test|build)|tsc\b|eslint|ruff|mypy|flake8|pylint|shellcheck"
-    r"|python3? -m (?:py_compile|compileall|pytest|unittest)|python3? -c|node -e"
-    r"|python3? (?!-m pip)\S+\.py|node \S+\.js|bash \S+\.sh|sh \S+\.sh|\./\S+)",
-    re.IGNORECASE)
-_SO_LEITURA = re.compile(r"^\s*(cat|head|tail|ls|grep|rg|find|wc|less|more|sed -n|git (?:status|diff|log|show))\b")
-
+    r"^(?:(?:pytest|tox|nox|tsc|eslint|ruff|mypy|flake8|pylint|shellcheck|ctest|"
+    r"jest|vitest|mocha|make)(?:\s|$)"
+    r"|(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:test|build|lint)\b"
+    r"|node\s+(?:--test\b|-e\s|(?:\"[^\"]+\.js\"|'[^']+\.js'|[^\s'\"-][^\s'\"]*\.js)(?:\s|$))"
+    r"|(?:cargo|go|dotnet|mvn)\s+(?:test|build|check|clippy|vet|verify|package)\b"
+    r"|gradlew?\s+.*(?:test|assemble|build|check|lint)"
+    r"|(?:python(?:3(?:\.\d+)?)?|py(?:\s+-3(?:\.\d+)?))\s+"
+    r"(?:-m\s+(?:py_compile|compileall|pytest|unittest)\b|-c\s|"
+    r"(?:\"[^\"]+\.py\"|'[^']+\.py'|[^\s'\"-][^\s'\"]*\.py)(?:\s|$))"
+    r"|(?:bash|sh)\s+\S+\.sh(?:\s|$))",
+    re.IGNORECASE,
+)
+_APENAS_LISTAGEM = re.compile(r"(?:^|\s)(?:--help|-h|--version|--collect-only|--listTests|--dry-run)(?:\s|$)")
 
 @dataclass
 class Turno:
@@ -51,11 +58,17 @@ class Turno:
     codigo_editado: List[str] = field(default_factory=list)
     verificado_depois_da_edicao: bool = False
     falhas_de_verificacao: int = 0
+    revisao_local: int = 0
+    raizes_editadas: set[str] = field(default_factory=set)
+    raizes_verificadas: set[str] = field(default_factory=set)
+    pontos_revisados: set[str] = field(default_factory=set)
     pontos: Dict[str, str] = field(default_factory=dict)   # raiz -> id do ponto
     diff_revisado: bool = False
     cobrancas: int = 0
     sessao_programacao: str = ""
     sessoes_programacao: List[str] = field(default_factory=list)
+    sessoes_com_edicao: dict[str, bool] = field(default_factory=dict)  # id -> na Oracle
+    sessoes_remotas_testadas: set[str] = field(default_factory=set)
 
 
 _turnos: Dict[str, Turno] = {}
@@ -66,8 +79,8 @@ def turno(ident: str) -> Turno:
     with _lock:
         t = _turnos.get(ident)
         if t is None:
-            if len(_turnos) > 200:
-                _turnos.clear()
+            if len(_turnos) >= 200:
+                _turnos.pop(next(iter(_turnos)))
             t = _turnos[ident] = Turno()
         return t
 
@@ -78,36 +91,119 @@ def e_codigo(caminho: str) -> bool:
 
 def registrar_edicao(ident: str, caminhos, ponto: Optional[str] = None, raiz: str = "") -> None:
     t = turno(ident)
-    for c in caminhos:
-        if e_codigo(str(c)) and str(c) not in t.codigo_editado:
-            t.codigo_editado.append(str(c))
-        if e_codigo(str(c)):
-            t.verificado_depois_da_edicao = False
-            t.diff_revisado = False
+    codigo = [str(c) for c in caminhos if e_codigo(c)]
+    if codigo:
+        t.codigo_editado = list(dict.fromkeys([*t.codigo_editado, *codigo]))
+        t.revisao_local += 1
+        t.verificado_depois_da_edicao = False
+        t.diff_revisado = False
+        t.raizes_verificadas.clear()
+        if raiz:
+            t.raizes_editadas.add(raiz)
+        t.pontos_revisados.discard(raiz)
     if ponto and raiz:
         t.pontos.setdefault(raiz, ponto)
 
 
 def e_verificacao(comando: str) -> bool:
-    comando = comando or ""
-    if _SO_LEITURA.match(comando) and not _VERIFICA.search(comando.split("|", 1)[-1]):
+    comando = (comando or "").strip()
+    if comando.startswith("& "):  # Operador de chamada do PowerShell, sem pipeline.
+        comando = comando[2:].lstrip()
+    if any(m.group(1) for m in _OPERADOR_SHELL.finditer(comando)):
         return False
-    return bool(_VERIFICA.search(comando))
+    executavel = _PRIMEIRO_ARGUMENTO.match(comando)
+    if executavel is None or _APENAS_LISTAGEM.search(comando):
+        return False
+    nome = next(parte for parte in executavel.groups() if parte is not None)
+    nome = nome.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for sufixo in (".exe", ".cmd", ".bat"):
+        nome = nome.removesuffix(sufixo)
+    return bool(_VERIFICA.match(nome + comando[executavel.end():]))
 
 
-def registrar_comando(ident: str, comando: str, ok: bool, terminou: bool) -> None:
-    """Um comando de verificação que passou, depois da última edição, libera o fim."""
+def registrar_comando(ident: str, comando: str, ok: bool, terminou: bool, *,
+                       revisao: int | None = None, pasta: Path | None = None) -> None:
+    """Só aceita a saída do processo que iniciou na revisão ainda em trabalho."""
     t = turno(ident)
-    if not t.codigo_editado or not terminou or not e_verificacao(comando):
+    if (not t.codigo_editado or not terminou or not e_verificacao(comando)
+            or (revisao is not None and t.revisao_local != revisao)):
         return
+    if t.raizes_editadas and pasta is not None:
+        raizes = {r for r in t.raizes_editadas if pasta.is_relative_to(Path(r))}
+        if not raizes:
+            return
+    else:
+        raizes = t.raizes_editadas
     if ok:
-        t.verificado_depois_da_edicao = True
+        t.raizes_verificadas.update(raizes)
+        t.verificado_depois_da_edicao = t.raizes_editadas <= t.raizes_verificadas
     else:
         t.falhas_de_verificacao += 1
+        t.raizes_verificadas.difference_update(raizes)
+        t.verificado_depois_da_edicao = False
 
 
-def registrar_revisao(ident: str) -> None:
-    turno(ident).diff_revisado = True
+def observar_verificacao(ident: str, comando: str, pasta: str):
+    if not e_verificacao(comando):
+        return None
+    t = turno(ident)
+    revisao = t.revisao_local
+    diretorio = Path(pasta or Path.cwd()).resolve()
+
+    def registrar(codigo: int) -> None:
+        registrar_comando(ident, comando, codigo == 0, True, revisao=revisao, pasta=diretorio)
+
+    return registrar
+
+
+def registrar_revisao(ident: str, raizes=None) -> None:
+    t = turno(ident)
+    t.pontos_revisados.update(t.pontos if raizes is None else raizes)
+    t.diff_revisado = t.pontos.keys() <= t.pontos_revisados
+
+
+def evidencia_local(ident: str) -> dict:
+    t = _turnos.get(ident)
+    if t is None or not t.revisao_local:
+        return {}
+    return {
+        "codigo_editado": t.codigo_editado, "revisao": t.revisao_local,
+        "raizes": sorted(t.raizes_editadas), "pontos": t.pontos,
+    }
+
+
+def restaurar_evidencia_local(ident: str, evidencia) -> None:
+    if not isinstance(evidencia, dict) or not evidencia.get("revisao"):
+        return
+    t = turno(ident)
+    t.codigo_editado = [c for c in evidencia.get("codigo_editado", []) if isinstance(c, str)]
+    t.raizes_editadas = {r for r in evidencia.get("raizes", []) if isinstance(r, str)}
+    t.pontos = {r: i for r, i in evidencia.get("pontos", {}).items()
+                if isinstance(r, str) and isinstance(i, str)}
+    t.revisao_local = 1
+    # Arquivos externos podem ter mudado enquanto a Emily estava fechada.
+    t.verificado_depois_da_edicao = t.diff_revisado = False
+
+
+def sessoes_editadas(ident: str) -> dict[str, bool]:
+    t = _turnos.get(ident)
+    return dict(t.sessoes_com_edicao) if t else {}
+
+
+def restaurar_ponto_local(ident: str, ponto: str) -> None:
+    t = turno(ident)
+    raizes = {raiz for raiz, antigo in t.pontos.items() if antigo == ponto}
+    if not raizes:
+        return
+    t.codigo_editado = [c for c in t.codigo_editado
+                        if not any(Path(c).is_relative_to(raiz) for raiz in raizes)]
+    t.raizes_editadas.difference_update(raizes)
+    t.raizes_verificadas.difference_update(raizes)
+    for raiz in raizes:
+        t.pontos.pop(raiz)
+    t.pontos_revisados.difference_update(raizes)
+    t.revisao_local += 1
+
 
 
 def atualizar_plano(ident: str, passos: List[dict], explicacao: str = "") -> str:
@@ -135,27 +231,17 @@ def pendencias(ident: str) -> List[str]:
     t = _turnos.get(ident)
     if t is None:
         return []
-    # Depois de uma interrupção, o plano restaurado não pode invalidar o
-    # recibo persistente da sessão. Só consulta quando há uma sessão indicada.
-    sid = getattr(t, "sessao_programacao", "")
-    if sid:
-        try:
-            import programacao as p
-            import programacao_recuperacao as recuperacao
-            # Não depende de a interface já ter trocado o load global: após uma
-            # retomada, a leitura limitada/tolerante precisa valer desde o início.
-            folder, data = recuperacao.carregar_seguro(sid)
-            rev = p.revision(folder, data)
-            aprovado = any(j.get("finalidade") == "teste" and j.get("estado") == "concluido"
-                           and j.get("revisao") == rev for j in recuperacao.jobs(folder, data))
-            if aprovado:
-                t.verificado_depois_da_edicao = True
-            if data.get("aplicacao") or data.get("estado") == "publicado":
-                t.plano = [dict(passo=p["passo"], estado="concluido")
-                           for p in t.plano if p.get("passo")]
-        except Exception:
-            pass
     faltas = []
+    if t.sessoes_com_edicao:
+        import programacao_recuperacao as recuperacao
+        for sid, remoto in t.sessoes_com_edicao.items():
+            if remoto:
+                aprovado = sid in t.sessoes_remotas_testadas
+            else:
+                aprovado = recuperacao.tem_teste_aprovado(sid)
+            if not aprovado:
+                faltas.append(f"a sessão {sid} tem alterações sem teste aprovado na revisão atual. "
+                              "Use programacao_executar com finalidade=teste e acompanhe com programacao_status")
     abertos = [p["passo"] for p in t.plano if p["estado"] != "concluido"]
     if abertos:
         faltas.append("passos do plano ainda abertos: " + "; ".join(abertos[:4])
@@ -198,8 +284,15 @@ def resumo_pontos(ident: str) -> str:
 
 INSTRUCOES = """<programacao>
 Programar é trabalho de engenharia, como no Codex:
-- Antes de editar, leia o código envolvido e as instruções do projeto (AGENTS.md,
-  README, testes). Procure com executar_terminal: rg 'texto', rg --files.
+- Antes da primeira edição em um projeto local, chame inspecionar_projeto com a
+  pasta ou o arquivo envolvido. Leia as instruções retornadas e confira os scripts
+  de teste no manifesto; em subpastas, confira também as instruções locais.
+  Use os caminhos da inspeção. Para vários comandos use executar_terminal com
+  pasta explícita, sem depender de cd de uma chamada anterior. Use rg se estiver
+  disponível, git grep para arquivos rastreados, ou a busca nativa do shell.
+- Quando estiver na cópia de uma sessão, use programacao_ler/buscar/editar dessa
+  sessão e programacao_executar com finalidade=teste. Acompanhe o ID do trabalho
+  até ele terminar e use o resultado da revisão atual.
 - Tarefa com várias etapas: use atualizar_plano com passos curtos e mantenha UM em
   andamento. Marque concluído ao terminar cada um. Mudou o caminho: atualize o plano
   com a explicação.
@@ -210,7 +303,9 @@ Programar é trabalho de engenharia, como no Codex:
   muito errado, restaurar_ponto volta tudo como estava.
 - Depois de editar código, RODE algo que prove a mudança: os testes do projeto, um
   build, ou o programa/trecho afetado. Se falhar, leia a saída inteira, ache a causa
-  e corrija; não tente às cegas. Sem verificação o turno não encerra.
+  e corrija; não tente às cegas. Rode a verificação como comando próprio para
+  preservar seu código de saída. Se receber sessao_id, use processo_ler com o
+  mesmo ID até receber o código de saída. Só diga que passou se houver recibo.
 - Antes de concluir, revise o que mudou com revisar_mudancas.
 - Para validar visualmente uma interface autorizada, use a prévia da sessão ou
   indique a janela ou aba em ver_tela. Se a janela/aba estiver incerta, peça o

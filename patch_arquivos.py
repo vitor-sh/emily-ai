@@ -292,6 +292,10 @@ def aplicar(patch: str, pasta: str = "", verificar=None) -> str:
     if base is not None and not base.is_dir():
         raise ErroPatch(f"A pasta '{pasta}' não existe.")
     novos, antigos, resumo = calcular(patch, base)
+    novos = {p: texto for p, texto in novos.items() if texto != antigos.get(p)}
+    if not novos:
+        return "O patch não alterou o conteúdo dos arquivos."
+    antigos = {p: texto for p, texto in antigos.items() if p in novos}
     if callable(verificar):
         verificar(list(novos))
     gravar(novos, antigos)
