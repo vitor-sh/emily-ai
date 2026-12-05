@@ -12,3 +12,106 @@ def test_repeticao_preserva_primeiro_log_e_estado_atual_sem_reenvio():
     third=message('concluido','log novo','3')
     assert mensagens_economicas([third],cache)==[third]
     assert mensagens_economicas([{'content':'texto normal'}],cache)==[{'content':'texto normal'}]
+
+
+def _troca(indice, texto):
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"c{indice}", "type": "function", "function": {
+                "name": "executar_terminal", "arguments": '{"comando":"python -m unittest"}',
+            }},
+        ]},
+        {"role": "tool", "tool_call_id": f"c{indice}", "content": texto},
+    ]
+
+
+def test_limita_reenvio_de_ferramentas_preservando_pares_e_falas(tmp_path, monkeypatch):
+    import contexto_chat
+    from contexto_ferramentas import compactar_trilha
+    from saida_ferramentas import normalizar_pares
+
+    monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
+    humano = {"role": "user", "content": "Use a pasta de exemplo. Não publique."}
+    rodada = [{"role": "system", "content": "Instruções"}, humano]
+    for i in range(10):
+        rodada.extend(_troca(i, f"relatório {i} " + "dados do teste " * 500))
+    curta = compactar_trilha(rodada, contexto_chat.arquivar_verificado)
+    assert humano in curta and curta[0] == rodada[0]
+    assert len(curta) < len(rodada)
+    assert normalizar_pares(curta) == curta
+    assert curta[-1]["tool_call_id"] == "c9"
+    assert contexto_chat.estimate(curta) < contexto_chat.estimate(rodada) / 2
+    assert any("Arquivo original:" in m.get("content", "") for m in curta)
+    assert any("relatório 0" in p.read_text(encoding="utf-8") for p in tmp_path.glob("*.json"))
+
+
+def test_revisor_recebe_recibos_sem_reenviar_logs_e_persona():
+    from contexto_ferramentas import registro_para_revisao
+
+    rodada = [{"role": "system", "content": "persona não pertinente"},
+              {"role": "user", "content": "Corrija o cálculo."}]
+    rodada.extend(_troca(1, "Código de saída: 0\n" + "compilação " * 9000))
+    registro = registro_para_revisao(rodada)
+    assert registro[0]["content"] == "Corrija o cálculo."
+    assert json.loads(registro[-1]["content"])[0]["resultado"].startswith("Código de saída: 0")
+    assert len(json.dumps(registro)) < 1000 and "persona" not in json.dumps(registro)
+
+
+def test_orcamento_reserva_entrada_e_saida_e_nao_vaza_entre_turnos(monkeypatch):
+    import pytest
+    import llm
+
+    monkeypatch.setenv("EMILY_ORCAMENTO_TURNO_TOKENS", "5000")
+
+    @llm.limitar_tokens_do_turno
+    def rodar():
+        reserva = llm._reserva_do_turno.get()
+        reserva.reservar(3000, 1000)
+        with pytest.raises(llm.ErroOrcamentoTokens):
+            reserva.reservar(800, 201)
+        reserva.reservar(800, 200)
+        assert reserva.restantes == 0
+
+    rodar()
+    assert llm._reserva_do_turno.get() is None
+    rodar()
+
+
+def test_mesa_enxuta_mantem_descoberta_das_demais_ferramentas():
+    import mesa_ferramentas
+    import contexto_chat
+
+    antiga = mesa_ferramentas.mesa_geral(extras_base=mesa_ferramentas.ENTRADA_PROGRAMACAO)
+    nova = mesa_ferramentas.mesa_geral(para_codigo=True)
+    nomes = {item["function"]["name"] for item in nova.esquemas()}
+    assert {"ler_arquivo", "revisar_mudancas", "inspecionar_projeto", "buscar_ferramentas"} <= nomes
+    assert "controlar_luz" not in nomes and nova.permite("controlar_luz")
+    assert contexto_chat.estimate(nova.esquemas()) < contexto_chat.estimate(antiga.esquemas()) / 2
+
+
+def test_recibo_de_uso_libera_apenas_a_reserva_nao_consumida():
+    from types import SimpleNamespace
+    from llm import _ReservaDeTokens
+
+    reserva = _ReservaDeTokens(10000)
+    conciliar = reserva.reservar(3000, 2500)
+    assert reserva.restantes == 4500
+    conciliar(SimpleNamespace(prompt_tokens=2100, completion_tokens=300))
+    assert reserva.restantes == 7600
+    conciliar(SimpleNamespace(prompt_tokens=2100, completion_tokens=300))
+    assert reserva.restantes == 7600
+
+
+def test_compactacao_mantem_texto_quando_arquivo_nao_pode_ser_gravado(tmp_path, monkeypatch):
+    import contexto_chat
+    from contexto_ferramentas import compactar_trilha
+
+    def disco_indisponivel(*args, **kwargs):
+        raise OSError("disco indisponível")
+
+    monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
+    monkeypatch.setattr(contexto_chat, "_save", disco_indisponivel)
+    rodada = [{"role": "user", "content": "Abra o exemplo."}]
+    for i in range(8):
+        rodada.extend(_troca(i, f"Recibo {i}"))
+    assert compactar_trilha(rodada, contexto_chat.arquivar_verificado) == rodada

@@ -1669,7 +1669,7 @@ registrar(Ferramenta(
     grupo="geral",
     somente_leitura=True,
     descricao=("Mapeia uma pasta ou arquivo de código no PC antes de editar: raiz, shell, "
-               "ferramentas disponíveis, estado Git, manifestos e guias AGENTS.md por escopo. "
+               "arquivos e subpastas, Git, ferramentas disponíveis e guias AGENTS.md. "
                "Use ler_arquivo para os manifestos ou guias longos. Não executa nem instala "
                "dependências do projeto."),
     propriedades={"caminho": {"type": "string", "description": "Caminho completo de uma pasta ou arquivo."}},

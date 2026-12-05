@@ -93,9 +93,10 @@ def restore(key, history):
             count = data['count']
             if count > len(history) or _hash(history[:count]) != data['anchor']:
                 return None  # edição/regeneração não retoma o ramo abandonado
-            lista = data.pop('acoes', None) or []
+            lista = (data.get('acoes') or [])[-12:]
+            referencia = {'archive': data['archive']}
             return {'role': 'system', 'meta': data.get('meta') or {},
-                    'content': MARKER + json.dumps(data, ensure_ascii=False) + _orientacao(data.get('meta') or {}) +
+                    'content': MARKER + json.dumps(referencia, ensure_ascii=False) + _orientacao(data.get('meta') or {}) +
                     _resumo_acoes(lista) +
                     '\nSão observações de uma execução incompleta. Confira o pedido humano no histórico. '
                     'Use contexto_recuperar com archive para consultar o registro completo. '

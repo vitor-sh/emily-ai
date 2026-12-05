@@ -4996,7 +4996,7 @@ def _atualizar_horario_system(conteudo: str, agora=None) -> str:
     return conteudo[:m.start()] + nova + conteudo[m.end():]
 
 
-def _mensagens_para_turno(instrucao_extra: str = "") -> List[Message]:
+def _mensagens_para_turno(instrucao_extra: str = "", *, codigo: bool = False) -> List[Message]:
     """Monta system prompt + memória + página fixada + instruções de ferramenta."""
     try:
         import modo_demo
@@ -5004,7 +5004,15 @@ def _mensagens_para_turno(instrucao_extra: str = "") -> List[Message]:
     except Exception:
         em_demo = False
     contexto_memoria = "" if em_demo else mem_module.formatar_para_prompt(memoria_atual)
-    system = _system_base() + "\n\n" + _INSTRUCOES_FERRAMENTAS
+    if codigo and not em_demo:
+        system = "\n\n".join((
+            _base_com_preferencias("Você é a Emily, assistente de programação do Vitor. "
+                                   "Fale em português e mantenha a resposta direta e natural."),
+            politica_agente.PROMPT, politica_agente.ESCOPO_DO_TURNO,
+            _bloco_ambiente(), _bloco_privacidade_discord(),
+        ))
+    else:
+        system = _system_base() + "\n\n" + _INSTRUCOES_FERRAMENTAS
     if instrucao_extra:
         system += "\n\n" + instrucao_extra
     if contexto_memoria and not _memoria_unificada_completa():
@@ -5094,7 +5102,7 @@ class FiltroComentarios:
         return livre
 
 
-TOKENS_SAIDA_CODIGO = int(os.getenv("EMILY_TOKENS_SAIDA_CODIGO", "32000"))
+TOKENS_SAIDA_CODIGO = int(os.getenv("EMILY_TOKENS_SAIDA_CODIGO", "8192"))
 
 
 def _turno_editou_codigo(motor) -> bool:
@@ -5178,6 +5186,7 @@ from diagnostico_execucao import measured as _medir_execucao
 LIMITE_VOLTAS_CODIGO = 300
 
 
+@llm.limitar_tokens_do_turno
 @_medir_execucao("turn")
 def conversar_com_ferramentas(
     mensagem_usuario: str,
@@ -5266,11 +5275,12 @@ def conversar_com_ferramentas(
                     or trabalho_codigo.parece_tarefa_de_codigo(pedido_cru))
     mesa = mesa_ferramentas.mesa_geral(
         abertas=_ferramentas_na_mesa(), rotulo="MODELO",
-        extras_base=mesa_ferramentas.ENTRADA_PROGRAMACAO if turno_codigo else (),
+        para_codigo=turno_codigo,
         excluir=() if permitir_pergunta_interativa else
         {"perguntar_usuario_tarefa", "code_perguntar"})
-    for _dominio in _dominios_na_mesa():
-        mesa.tratar("abrir_ferramentas", {"dominio": _dominio})
+    if not turno_codigo:
+        for _dominio in _dominios_na_mesa():
+            mesa.tratar("abrir_ferramentas", {"dominio": _dominio})
     _abertas_antes = set(mesa.abertas)
 
     motor = laco_ferramentas.Motor(
@@ -5309,20 +5319,18 @@ def conversar_com_ferramentas(
     catalogo = motor.catalogo
     _ms_catalogo = (time.monotonic() - _t_catalogo) * 1000
     _t_prompt = time.monotonic()
-    import programacao
-    instrucao_extra += "\n\n" + programacao.POLICY
-    # Regras de engenharia (plano, patch atômico, verificação, revisão do
-    # diff), no estilo do Codex. Só entram quando o pedido parece código: não
-    # custam tokens numa conversa sobre a luz ou a música.
     if turno_codigo:
-        instrucao_extra += "\n\n" + trabalho_codigo.INSTRUCOES
+        instrucao_extra += "\n\n" + trabalho_codigo.INSTRUCOES + "\n\n" + trabalho_codigo.GUIA_SESSAO
+    elif "programacao" in _dominios_na_mesa():
+        import programacao
+        instrucao_extra += "\n\n" + programacao.POLICY
     import contexto_chat
     instrucao_extra += "\n\n" + contexto_chat.POLICY
     instrucao_extra += "\n\n" + REGRA_COMENTARIO_PROGRESSO
     if canal == "voz":
         instrucao_extra += "\n\n" + EMILY_CONTROLE_VOZ_FISH_AUDIO
 
-    turno: List[Message] = _mensagens_para_turno(instrucao_extra) + list(historico)
+    turno: List[Message] = _mensagens_para_turno(instrucao_extra, codigo=turno_codigo) + list(historico)
     # O main.py roda este laço numa thread própria (gerar), sem o vínculo
     # thread-local de web_turno_vincular. Sem o fallback, cid_interativo ficava
     # vazio e as mensagens do Vitor só chegavam depois da tarefa inteira.
@@ -5374,7 +5382,7 @@ def conversar_com_ferramentas(
     orcamento = OrcamentoAgente(limite_espera=600 if turno_codigo else None)
     # Limite de segurança para ciclos que simulam progresso com saídas novas.
     fim_turno_codigo = _t_inicio_turno + 90 * 60
-    from contexto_ferramentas import arquivar_resultados_antigos, mensagens_economicas
+    from contexto_ferramentas import compactar_trilha, mensagens_economicas, registro_para_revisao
     saidas_recebidas = {}
     # Todo delta do stream passa por aqui: o TTS só aceita frase inteira.
     _primeiro_delta_em = [None]
@@ -5548,7 +5556,7 @@ def conversar_com_ferramentas(
             catalogo_modelo = _catalogo_com_comentario(catalogo, inicial=(volta == 0))
             catalogo_modelo = _filtrar_bloqueios_temporarios(
                 catalogo_modelo, motor.bloqueios_temporarios)
-            turno = arquivar_resultados_antigos(turno, contexto_chat.ROOT, contexto_chat.archive)
+            turno = compactar_trilha(turno, contexto_chat.arquivar_verificado)
             turno, contexto_estado = contexto_chat.prepare(
                 turno, catalogo_modelo, contexto_cfg.modelo, contexto_cfg.max_tokens or 10000,
                 key=cid_interativo or "normal", progress=on_progresso)
@@ -5646,12 +5654,18 @@ def conversar_com_ferramentas(
                 if not chamadas:
                     ident_codigo = motor._contexto_execucao.get("turno_id", "")
                     faltas_codigo = trabalho_codigo.pendencias(ident_codigo)
-                    revisao = politica_agente.revisar_se_preciso(
-                        pedido_cru, texto_do_turno, turno, rota_nome,
-                        execucoes=motor.execucoes,
-                        pendente=bool(pendente_anterior) or bool(faltas_codigo),
-                        pendencias_deterministicas=faltas_codigo,
-                        cancelamento=turno_cancelado, tarefa_codigo=turno_codigo)
+                    if faltas_codigo and not politica_agente.rascunho_operacional_pendente(texto_do_turno) and "?" not in texto_do_turno:
+                        # Arquivos editados sem teste ou revisão são um estado do
+                        # executor. Uma chamada de IA não pode resolver a pendência.
+                        revisao = {"continuar": True, "desfecho": "continuar"}
+                    else:
+                        registro = registro_para_revisao(turno) if turno_codigo else turno
+                        revisao = politica_agente.revisar_se_preciso(
+                            pedido_cru, texto_do_turno, registro, rota_nome,
+                            execucoes=motor.execucoes,
+                            pendente=bool(pendente_anterior) or bool(faltas_codigo),
+                            pendencias_deterministicas=faltas_codigo,
+                            cancelamento=turno_cancelado, tarefa_codigo=turno_codigo)
                     if turno_cancelado.is_set():
                         resposta_final = _encerrar_por_cancelamento(
                             resposta_final or texto_do_turno, "".join(texto_emitido),
@@ -5925,6 +5939,21 @@ def conversar_com_ferramentas(
             if fila_frases:
                 fila_frases.put(None)
             return resposta_cancelada
+        if isinstance(erro, llm.ErroOrcamentoTokens):
+            aguardando_resposta = False
+            _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
+            resposta = (
+                "Atingi o limite de tokens desta tarefa. O trabalho já feito ficou preservado. "
+                "Posso retomar a partir dele quando você pedir."
+            )
+            historico.append({"role": "assistant", "content": resposta})
+            acumulador.descartar()
+            _avisar_progresso(on_progresso, "descartar_rascunho")
+            _avisar_progresso(on_progresso, "erro_modelo", mensagem=resposta)
+            if fila_frases:
+                fila_frases.put(resposta)
+                fila_frases.put(None)
+            return resposta
         print(f"[MODELO] Falha no laço de ferramentas: {erro}")
         aguardando_resposta = False
         _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)

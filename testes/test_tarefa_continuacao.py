@@ -13,7 +13,7 @@ def agent(monkeypatch, tmp_path):
         'name':tool.nome,'parameters':{'type':'object','properties':{'indice':{'type':'integer'}}}}}])
     for name in ['_registrar_memoria_unificada','_envelhecer_dominios','registrar_ferramenta_executada']:
         monkeypatch.setattr(m, name, lambda *a, **k: None)
-    monkeypatch.setattr(m, '_mensagens_para_turno', lambda extra='': [])
+    monkeypatch.setattr(m, '_mensagens_para_turno', lambda extra='', **kwargs: [])
     monkeypatch.setattr(m, '_memoria_unificada_ativa', lambda: True)
     monkeypatch.setattr(m, 'web_turno_cid', lambda: 'conversa-teste')
     monkeypatch.setattr(t, 'ROOT', tmp_path/'pending')
@@ -294,13 +294,8 @@ def test_chamada_duplicada_exige_alternativa_e_depois_restaura(agent, monkeypatc
         propriedades={'indice': {'type': 'integer'}}, obrigatorios=[], somente_leitura=True,
         executar=lambda indice=0: chamadas_b.append(indice) or 'alternativa verificada')
     monkeypatch.setitem(f.CATALOGO, alternativa.nome, alternativa)
-    esquemas = [
-        {'type':'function','function':{'name':original.nome,'parameters':{
-            'type':'object','properties':{'indice':{'type':'integer'}}}}},
-        {'type':'function','function':{'name':alternativa.nome,'parameters':{
-            'type':'object','properties':{'indice':{'type':'integer'}}}}},
-    ]
-    monkeypatch.setattr(f, 'esquemas_com_dominios', lambda *a, **k: esquemas)
+    import mesa_ferramentas
+    monkeypatch.setattr(mesa_ferramentas, "NUCLEO_PROGRAMACAO", (original.nome, alternativa.nome))
 
     resposta = run([
         0,                                      # A executa pela primeira vez

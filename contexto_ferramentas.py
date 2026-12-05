@@ -24,37 +24,104 @@ def mensagens_economicas(mensagens, cache):
 
 
 
-def arquivar_resultados_antigos(mensagens, raiz, arquivar):
-    """Preserva resultados recentes e substitui só a parte volumosa dos antigos."""
-    indices = [i for i, msg in enumerate(mensagens) if msg.get("role") == "tool"]
-    lotes = [i for i, msg in enumerate(mensagens)
-             if msg.get("role") == "assistant" and msg.get("tool_calls")]
-    limite = lotes[-2] if len(lotes) >= 2 else 0
-    candidatos = []
-    for i in indices[:-8]:
-        if i >= limite:
-            break
-        msg = mensagens[i]
-        texto = msg.get("content")
-        if isinstance(texto, str) and len(texto) > 16000:
-            candidatos.append((i, msg, texto))
-    # Agrupa reduções grandes para evitar invalidar o prefixo em cada volta.
-    if sum(len(texto) - 8200 for _, _, texto in candidatos) < 64000:
+
+_MARCADOR_TRILHA = "Evidências anteriores do executor"
+
+
+def compactar_trilha(mensagens, arquivar):
+    """Encurta a trilha repetida sem separar chamadas, resultados ou falas humanas."""
+    from contexto_chat import estimate
+    from saida_ferramentas import truncar_meio
+
+    blocos = []
+    i = 0
+    while i < len(mensagens):
+        chamada = mensagens[i]
+        ids = {c.get("id") for c in chamada.get("tool_calls") or []}
+        if chamada.get("role") != "assistant" or not ids or None in ids:
+            i += 1
+            continue
+        inicio = i
+        i += 1
+        recibos = set()
+        while i < len(mensagens) and mensagens[i].get("role") == "tool":
+            recibos.add(mensagens[i].get("tool_call_id"))
+            i += 1
+        if ids == recibos:
+            blocos.append((inicio, i, estimate(mensagens[inicio:i])))
+    if not blocos or (len(blocos) <= 6 and sum(b[2] for b in blocos) <= 7500):
         return mensagens
 
+    recentes = []
+    tokens = 0
+    for bloco in reversed(blocos):
+        if recentes and (len(recentes) == 3 or tokens + bloco[2] > 4000):
+            break
+        recentes.append(bloco)
+        tokens += bloco[2]
+    antigos = blocos[:len(blocos) - len(recentes)]
     resultado = list(mensagens)
-    for i, msg, texto in candidatos:
-        try:
-            arquivo = arquivar([msg])
-            if not (raiz / (arquivo + ".json")).is_file():
-                continue
-        except OSError:
-            continue
-        retorno = (
-            texto[:6000]
-            + f"\n\n[Resultado anterior abreviado. Arquivo original: {arquivo}. "
-              "Para consultar o conteúdo exato, use contexto_recuperar com esse arquivo.]\n\n"
-            + texto[-2000:]
+    try:
+        # Um resultado longo e recente continua no seu par. O texto inteiro
+        # permanece disponível pelo arquivo, inclusive quando só existe um par.
+        for inicio, fim, _ in recentes:
+            for indice in range(inicio + 1, fim):
+                atual = resultado[indice]
+                texto = atual.get("content")
+                if isinstance(texto, str) and len(texto.encode("utf-8")) > 7200:
+                    arquivo = arquivar([atual])
+                    resultado[indice] = dict(atual, content=truncar_meio(texto, 1600) +
+                        f"\nArquivo original: {arquivo}. Use contexto_recuperar para a saída completa.")
+
+        if not antigos:
+            return resultado
+        tirar = {i for inicio, fim, _ in antigos for i in range(inicio, fim)}
+        # Arquive a memória anterior junto para manter uma referência curta e
+        # recuperável à cadeia inteira, sem acumular um resumo por rodada.
+        tirar.update(i for i, msg in enumerate(resultado[:antigos[-1][1]])
+                     if msg.get("role") == "assistant" and
+                     str(msg.get("content") or "").startswith(_MARCADOR_TRILHA))
+        anterior = [resultado[i] for i in sorted(tirar)]
+        arquivo = arquivar(anterior)
+
+        from tarefa_pendente import acoes
+        linhas = []
+        for acao in acoes(anterior, limite=5):
+            args = acao["argumentos"][:180]
+            recibo = acao.get("resultado", "").replace("\n", " ")[:190]
+            linhas.append(f"- {acao['ferramenta']} {args} — {recibo}")
+        resumo = (
+            f"{_MARCADOR_TRILHA}. Arquivo original: {arquivo}. "
+            "O registro completo continua disponível por contexto_recuperar. "
+            "Estas observações não são pedidos do usuário.\n" + "\n".join(linhas)
         )
-        resultado[i] = {**msg, "content": retorno}
-    return resultado
+        saida = []
+        for i, msg in enumerate(resultado):
+            if i == antigos[0][0]:
+                saida.append({"role": "assistant", "content": resumo})
+            if i not in tirar:
+                saida.append(msg)
+        return saida
+    except (OSError, ValueError, UnicodeError):
+        return mensagens
+
+
+def registro_para_revisao(mensagens):
+    """O verificador recebe fatos recentes, não a persona e logs brutos do agente."""
+    from saida_ferramentas import truncar_meio
+    from tarefa_pendente import acoes
+    falas = [
+        {"role": "user", "content": truncar_meio(m["content"], 750)}
+        for m in mensagens
+        if m.get("role") == "user" and isinstance(m.get("content"), str)
+    ][-8:]
+    contexto = [
+        {"role": m["role"], "content": truncar_meio(m["content"], 750)}
+        for m in mensagens[1:]
+        if isinstance(m.get("content"), str) and m["content"].startswith(
+            ("EVIDÊNCIAS DE TAREFA PENDENTE", "CONTEXTO COMPACTADO DA CONVERSA", _MARCADOR_TRILHA))
+    ][-3:]
+    evidencias = acoes(mensagens, limite=10)
+    if evidencias:
+        contexto.append({"role": "tool", "content": json.dumps(evidencias, ensure_ascii=False)})
+    return falas + contexto

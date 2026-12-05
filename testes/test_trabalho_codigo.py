@@ -269,6 +269,7 @@ def test_inspecao_do_projeto_respeita_escopo_e_override(repo):
     assert dados["pasta"] == str(sub.resolve())
     assert [item["texto"] for item in dados["guias"]] == ["guia da raiz", "guia do modulo"]
     assert str(repo / "pyproject.toml") in dados["manifestos_e_documentos"]
+    assert "codigo.py" in dados["entradas"] and not dados["entradas_truncadas"]
 
 
 def test_tentativa_de_edicao_e_patch_identico_nao_invalidam_teste(repo, monkeypatch):

@@ -148,6 +148,12 @@ ENTRADA_PROGRAMACAO = (
     "programacao_ler", "programacao_buscar", "programacao_executar", "programacao_status",
 )
 
+NUCLEO_PROGRAMACAO = (
+    "ler_arquivo", "editar_arquivo", "aplicar_patch", "executar_terminal",
+    "processo_ler", "cancelar_terminal", "atualizar_plano", "revisar_mudancas",
+    "perguntar_usuario_tarefa", "contexto_recuperar", *ENTRADA_PROGRAMACAO,
+)
+
 # Administração de Discord mais pedida. O resto (banir, emoji, permissões,
 # hierarquia, convites...) está no resumo de capacidades do prompt e entra
 # por busca.
@@ -360,7 +366,7 @@ def _dominios_buscaveis() -> Dict[str, List[str]]:
 
 def mesa_geral(abertas: Iterable[str] = (), extras_base: Sequence[str] = (),
                extras: Sequence[dict] = (), excluir: Iterable[str] = (),
-               rotulo: str = "MESA") -> Mesa:
+               rotulo: str = "MESA", para_codigo: bool = False) -> Mesa:
     """
     A mesa da conversa do Vitor (PC, web, voz, direct do dono): núcleo do
     'geral' + busca no resto do 'geral' e nos domínios sob demanda.
@@ -379,18 +385,20 @@ def mesa_geral(abertas: Iterable[str] = (), extras_base: Sequence[str] = (),
     permitidas = set(nomes_do_grupo("geral")) - excluir
     for nomes in dominios.values():
         permitidas.update(nomes)
-    base = [n for n in (*NUCLEO_GERAL, *extras_base) if n not in excluir]
+    nucleo = NUCLEO_PROGRAMACAO if para_codigo else NUCLEO_GERAL
+    base = [n for n in (*nucleo, *extras_base) if n not in excluir]
 
     def fonte(abertas):
         return ferramentas.esquemas_com_dominios(
             abertas=[*extras_base, *abertas], excluir=excluir - ESCALONADORES)
 
     mesa = Mesa(base, permitidas=permitidas, extras=extras, dominios=dominios,
-                rotulo=rotulo, fonte=fonte)
+                rotulo=rotulo, fonte=None if para_codigo else fonte)
     # O Emily Code continua abrível pelo domínio, mas não aparece em busca livre.
     for d in GRUPOS_FORA_DA_BUSCA:
         mesa.ocultas.update(mesa.dominios.get(d, ()))
-    mesa.abrir(abertas)
+    if not para_codigo:
+        mesa.abrir(abertas)
     return mesa
 
 

@@ -323,6 +323,18 @@ Programar é trabalho de engenharia, como no Codex:
 </programacao>"""
 
 
+GUIA_SESSAO = """Para editar um repositório local já escolhido, use inspecionar_projeto,
+ler_arquivo, aplicar_patch, executar_terminal e revisar_mudancas. Agrupe leituras independentes
+na mesma rodada e avance após conhecer os arquivos; não repita inspeção ou atualize o plano
+no lugar da próxima ação. Use sessão de programação quando precisar de uma cópia isolada,
+prévia ou atualização da própria Emily (programacao_iniciar com propria_emily=true).
+Na sessão, mantenha o mesmo ID, use programacao_ambiente, teste na revisão atual e espere
+programacao_status. Encerre prévias antes de aplicar. Confira conflitos e preserve alterações
+concorrentes. Para a própria Emily, finalize com programacao_finalizar_emily e publique somente
+quando autorizado. Só anuncie a release após o workflow publicar. Se precisar reiniciar, use
+o fluxo oficial e respeite a decisão do usuário. Em ajustes visuais, valide o comportamento
+na prévia ou janela autorizada. Dados de amostra não confirmam integrações reais."""
+
 _PARECE_CODIGO = re.compile(
     r"\b(c[oó]digo|program\w*|refator\w*|fun[cç][aã]o|classe|m[eé]todo|bug|erro|exce[cç][aã]o|stack ?trace|"
     r"teste|testes|pytest|commit|git|script|arquivo \S+\.\w+|\w+\.(?:py|js|ts|kt|css|html|json|rs|go)\b|"

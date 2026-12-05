@@ -1,6 +1,7 @@
 """Dependências de testes da Emily, compartilhadas sem alterar a cópia de fontes."""
 import hashlib
 import http.client
+from itertools import islice
 import os
 from pathlib import Path
 import re
@@ -77,6 +78,16 @@ def inspecionar_projeto(caminho: str) -> dict:
         "comandos_disponiveis": [nome for nome in ferramentas if shutil.which(nome)],
         "guias": guias, "manifestos_e_documentos": arquivos,
     }
+    try:
+        with os.scandir(pasta) as entradas:
+            visiveis = list(islice((entrada for entrada in entradas
+                                     if not entrada.name.startswith(".")
+                                     and entrada.name not in {"node_modules", "__pycache__"}), 41))
+        dados["entradas"] = sorted(entrada.name + ("/" if entrada.is_dir(follow_symlinks=False) else "")
+                                   for entrada in visiveis[:40])
+        dados["entradas_truncadas"] = len(visiveis) > 40
+    except OSError:
+        pass
     if repo:
         try:
             estado = subprocess.run(

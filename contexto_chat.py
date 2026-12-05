@@ -148,6 +148,13 @@ def archive(messages):
             print(f'[CONTEXTO] não consegui arquivar o original ({type(erro).__name__}: {erro})',flush=True)
     return ident
 
+def arquivar_verificado(messages):
+    arquivo = archive(messages)
+    if not (ROOT / (arquivo + ".json")).is_file():
+        raise OSError("Não foi possível preservar o contexto original.")
+    return arquivo
+
+
 def recover(arquivo, consulta='', inicio=0, limite=12000):
     if not re.fullmatch('[0-9a-f]{64}',str(arquivo)):raise ValueError('Arquivo de contexto inválido')
     data=json.loads((ROOT/(arquivo+'.json')).read_text(encoding='utf-8'))

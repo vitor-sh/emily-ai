@@ -98,6 +98,83 @@ class ErroResposta(ErroLLM):
     """O provedor respondeu, mas a resposta não tinha conteúdo utilizável."""
 
 
+class ErroOrcamentoTokens(ErroLLM):
+    """A próxima tentativa excederia o orçamento do turno."""
+
+
+from contextvars import ContextVar
+from functools import wraps
+
+
+class _ReservaDeTokens:
+    def __init__(self, limite: int):
+        self.restantes = limite
+        self._lock = threading.Lock()
+
+    def reservar(self, entrada: int, saida: int):
+        estimativa = entrada + saida
+        with self._lock:
+            if estimativa > self.restantes:
+                raise ErroOrcamentoTokens("Limite de tokens atingido antes de enviar uma nova chamada.")
+            self.restantes -= estimativa
+        conciliada = False
+
+        def conciliar(uso):
+            nonlocal conciliada
+            prompt = getattr(uso, "prompt_tokens", None)
+            resposta = getattr(uso, "completion_tokens", None)
+            if type(prompt) is not int or type(resposta) is not int or prompt <= 0 or resposta < 0:
+                return
+            with self._lock:
+                if not conciliada:
+                    self.restantes += estimativa - prompt - resposta
+                    conciliada = True
+
+        return conciliar
+
+
+_reserva_do_turno = ContextVar("emily_reserva_tokens", default=None)
+_conciliar_tentativa = ContextVar("emily_conciliar_tokens", default=None)
+
+
+class _StreamComMedicao:
+    def __init__(self, stream, conciliar):
+        self._stream = stream
+        self._iterador = iter(stream)
+        self._conciliar = conciliar
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        pedaco = next(self._iterador)
+        self._conciliar(getattr(pedaco, "usage", None))
+        return pedaco
+
+    def close(self):
+        fechar = getattr(self._stream, "close", None)
+        if callable(fechar):
+            fechar()
+
+
+def limitar_tokens_do_turno(func):
+    """Limita o total estimado de entrada mais a saída reservada por tentativa."""
+    @wraps(func)
+    def executar(*args, **kwargs):
+        if _reserva_do_turno.get() is not None:
+            return func(*args, **kwargs)
+        try:
+            limite = int(os.getenv("EMILY_ORCAMENTO_TURNO_TOKENS", "180000"))
+        except ValueError:
+            limite = 180000
+        token = _reserva_do_turno.set(_ReservaDeTokens(max(4096, limite)))
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _reserva_do_turno.reset(token)
+    return executar
+
+
 class ErroContextoExcedido(ErroLLM):
     """O provedor recusou a requisição porque ela excedeu a janela de contexto."""
 
@@ -913,10 +990,16 @@ class ProvedorOpenAI(Provedor):
         if extra_body:
             corpo["extra_body"] = extra_body
 
+        conciliar = _conciliar_tentativa.get()
         try:
             if stream:
                 corpo["stream"] = True
+                if conciliar and self.nome == "openai" and _modelo_codex_local(modelo):
+                    # Este endpoint da Emily fornece o recibo no último evento.
+                    corpo["stream_options"] = {"include_usage": True}
                 resposta = cliente.chat.completions.create(**corpo)
+                if conciliar:
+                    resposta = _StreamComMedicao(resposta, conciliar)
                 # Com ferramentas na jogada, quem consome precisa poder
                 # descobrir se veio texto ou pedido de ferramenta.
                 if ferramentas:
@@ -924,6 +1007,8 @@ class ProvedorOpenAI(Provedor):
                 return self._iterar_stream(resposta)
 
             resposta = cliente.chat.completions.create(**corpo)
+            if conciliar:
+                conciliar(getattr(resposta, "usage", None))
             if ferramentas:
                 return self._resposta_de(resposta)
             return self._texto_de(resposta)
@@ -3205,6 +3290,16 @@ def chamar(
 
     modelo_primario = modelo or cfg.modelo
     tokens_final = max_tokens if max_tokens is not None else cfg.max_tokens
+    reserva = _reserva_do_turno.get()
+    entrada_reservada = 0
+    if reserva is not None:
+        from contexto_chat import estimate
+        tokens_final = tokens_final or 4096
+        entrada = [m.bruta if m.bruta is not None else
+                   {"role": m.papel, "content": m.texto,
+                    "imagens": [{"type": "image_url"} for _ in (m.imagens or [])]}
+                   for m in canonicas]
+        entrada_reservada = estimate(entrada) + estimate(ferramentas or [])
     temp_final = temperatura if temperatura is not None else cfg.temperatura
     raciocinio_final = raciocinio if raciocinio is not None else cfg.raciocinio
     if raciocinio_final not in PARAMS_RACIOCINIO:
@@ -3284,9 +3379,17 @@ def chamar(
             if recuperacao is not None and not recuperacao.reservar_tentativa():
                 limitador_atual.devolver()
                 break
+            conciliar = None
+            if reserva is not None:
+                try:
+                    conciliar = reserva.reservar(entrada_reservada, tokens_final)
+                except ErroOrcamentoTokens:
+                    limitador_atual.devolver()
+                    raise
             try:
                 inicio = time.monotonic()
                 contexto_http = _recuperacao_http.set(recuperacao)
+                contexto_uso = _conciliar_tentativa.set(conciliar)
                 try:
                     resultado = provedor_atual.chamar(
                         mensagens=canonicas,
@@ -3300,6 +3403,7 @@ def chamar(
                         proibir_ferramenta=proibir_ferramenta,
                     )
                 finally:
+                    _conciliar_tentativa.reset(contexto_uso)
                     _recuperacao_http.reset(contexto_http)
                 # Log SEMPRE (não só em debug) quando há ferramentas: é o caminho
                 # onde a latência percebida mora — um turno com ferramenta são
