@@ -1573,7 +1573,7 @@ function _codeAtualizarExecucao() {
     if (txt) txt.textContent = pendente ? 'Executando' : 'Pronta';
   }
   const campo = $('#code-campo');
-  if (campo) campo.disabled = pendente && !perguntaNoComposer('code');
+  if (campo) campo.disabled = false;
 }
 
 function _codeAtualizarProjeto(caminho = '') {
@@ -1898,7 +1898,7 @@ async function codeEnviar() {
     if (!cid) { toast('Não consegui criar a sessão de código', 'erro'); return; }
     _codeConversaAtiva = cid;
   }
-  if (_codeEstaPendente(cid)) return;
+  const complemento = _codePendentes.has(cid);
   _codePendentes.add(cid);
   _codeAtualizarExecucao();
 
@@ -1908,10 +1908,10 @@ async function codeEnviar() {
 
   // Placeholder da conversa de origem. O data-cid impede uma resposta antiga
   // de remover o indicador de outra sessão.
-  const pensando = _codeAdicionarPensando(cid);
+  const pensando = complemento ? null : _codeAdicionarPensando(cid);
   const ack = await tenta('emily_code_enviar', texto, cid);
   if (!ack || ack.ok === false) {
-    _codePendentes.delete(cid);
+    if (!complemento) _codePendentes.delete(cid);
     pensando?.remove();
     _codeAtualizarExecucao();
     codeRenderMensagem('emily', ack?.erro || 'Deu problema no Emily Code.', { animar: true, cid });
@@ -4335,6 +4335,7 @@ async function enviar() {
     return;
   }
 
+  const cidOrigem = ESTADO.atual || '';
   const anexos = ESTADO.anexos.slice();
   if (anexos.length) {
     if (ESTADO.enviandoAnexos) return;
@@ -4345,7 +4346,7 @@ async function enviar() {
     ESTADO.enviandoAnexos = true;
     let cid;
     try {
-      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto);
+      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto, cidOrigem);
     } finally {
       ESTADO.enviandoAnexos = false;
     }
@@ -4398,8 +4399,8 @@ async function enviar() {
     if (!complemento) { digitando(true); definirOcupada(true); }
     // O enviar() agora devolve o cid da conversa (criado na primeira mensagem)
     // — é ele que ata esta sessão à conversa, pra o ESTADO.atual saber qual é.
-    let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId);
-    if (!cid) cid = await tenta('enviar', texto, false, 'digitado', requisicaoId,
+    let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem);
+    if (!cid) cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem,
                                  { __teto: 30000 });
     if (!aindaAqui(geracao)) { recarregarConversas(); return; }
     if (cid) ESTADO.atual = cid;
@@ -4624,6 +4625,12 @@ function mostrarPerguntaUsuario(d) {
 }
 
 function emilyCodeEvento(d) {
+  if (d.tipo === 'comentario') {
+    if (_naTelaCode && d.cid === _codeConversaAtiva) {
+      codeRenderMensagem('emily', d.texto, { animar: true, cid: d.cid });
+    }
+    return;
+  }
   if (d.tipo === 'resposta_pergunta') {
     if (_naTelaCode && d.cid === _codeConversaAtiva) codeRenderMensagem('user', d.texto, { animar: true, cid: d.cid });
     return;
@@ -4649,7 +4656,7 @@ function emilyCodeEvento(d) {
   if (d.tipo === 'resposta') {
     // Só conclui o estado pendente da conversa que originou este evento.
     const eraPendente = !d.cid || _codePendentes.has(d.cid);
-    if (d.cid) _codePendentes.delete(d.cid);
+    if (d.cid && !d.continua) _codePendentes.delete(d.cid);
     if (!_naTelaCode) {
       if (d.conversas) recarregarCodeConversas();
       return;

@@ -919,9 +919,12 @@ def _executar_turno_com_ferramentas(texto: str, canal: str) -> str:
     respostas = []
     erros = []
     janela.progresso_evento("inicio", {})
+    cid_turno = modelo.web_turno_cid() if canal == "web" else ""
 
     def gerar():
         try:
+            if cid_turno:
+                modelo.web_turno_vincular(cid_turno)
             resposta = modelo.conversar_com_ferramentas(
                 texto,
                 callback=lambda frase: janela.atualizar_status("falando", frase),

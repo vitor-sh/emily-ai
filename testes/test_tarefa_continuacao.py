@@ -36,7 +36,9 @@ def agent(monkeypatch, tmp_path):
             def texto(self): return iter([self.step if isinstance(self.step,str) else ''])
         def request(messages, **kw):
             request.kwargs.append(kw.copy())
-            requests.append(messages.copy());return Flow(next(seq))
+            requests.append(messages.copy())
+            passo = next(seq)
+            return Flow(passo() if callable(passo) else passo)
         request.kwargs = []
         monkeypatch.setattr(llm,'chamar_com_ferramentas',request)
         if structured:
@@ -340,3 +342,35 @@ def test_teto_cobre_ciclo_com_resultados_sempre_diferentes(agent, monkeypatch):
     assert "limite de segurança" in resposta
     assert len(requests) == 5
     assert tarefa.restore(":conversa-teste", modelo.historico) is not None
+
+
+def test_refatoracao_longa_recebe_correcoes_sem_disparar_escrita_antiga(agent, monkeypatch):
+    run, m, t, requests = agent
+    import ferramentas as f
+    cid = "conversa-teste"
+    executadas = []
+    ferramenta = f.CATALOGO["teste_etapa_continuacao"]
+    monkeypatch.setattr(ferramenta, "executar", lambda indice=0: executadas.append(indice) or f"arquivo {indice} conferido")
+    assert m.web_turno_receber(cid, "Refatore o projeto.") == "novo"
+
+    def trocar_rumo():
+        assert m.web_turno_receber(cid, "Preserve a API antiga; siga com os testes.") == "adicionada"
+        return 999
+
+    def corrigir_teste():
+        assert m.web_turno_receber(cid, "Inclua o teste de compatibilidade também.") == "adicionada"
+        return 998
+
+    try:
+        passos = [*range(26), trocar_rumo, *range(26, 63), corrigir_teste,
+                  *range(63, 85), "Refatoração e testes concluídos."]
+        resposta = run(passos, [{"continuar": False, "tarefa_encerrada": True}],
+                       pedido="Refatore o código e rode os testes.")
+        assert resposta == "Refatoração e testes concluídos."
+        assert executadas == list(range(85))
+        assert any("Preserve a API antiga" in str(p.get("content")) for p in requests[27])
+        assert any("teste de compatibilidade" in str(p.get("content")) for p in requests[-1])
+        assert not m.web_turno_pendente(cid)
+        assert t.restore(":" + cid, m.historico) is None
+    finally:
+        m.web_turno_liberar(cid)

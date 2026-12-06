@@ -333,7 +333,7 @@ def _iniciar(args: dict) -> dict:
     return p.execute('iniciar', args)
 
 
-def execute(operation, args=None, progress=None):
+def execute(operation, args=None, progress=None, interromper_espera=None):
     args = dict(args or {})
     with p.LOCK:
         try:
@@ -401,7 +401,7 @@ def execute(operation, args=None, progress=None):
             if operation == 'status':
                 # Jobs com ID também precisam da leitura tolerante: o núcleo
                 # antigo exige campos ausentes em recibos de versões anteriores.
-                result = recuperacao.aguardar_status(folder, data, args)
+                result = recuperacao.aguardar_status(folder, data, args, interromper_espera)
                 if args.get('trabalho'):
                     result = _recibo_foco(folder, data, result)
             elif operation == 'testar_mudanca':

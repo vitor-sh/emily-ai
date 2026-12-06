@@ -28,6 +28,7 @@ Regras que esse módulo segue
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import random
@@ -134,7 +135,19 @@ class _ReservaDeTokens:
 
 
 _reserva_do_turno = ContextVar("emily_reserva_tokens", default=None)
+_cache_do_prompt = ContextVar('emily_cache_do_prompt', default='')
 _conciliar_tentativa = ContextVar("emily_conciliar_tokens", default=None)
+
+
+def chave_cache_conversa(cid: str) -> str:
+    """Chave estável por conversa, sem mandar o identificador local ao provedor."""
+    return "emily-" + hashlib.sha256(cid.encode("utf-8")).hexdigest()[:32] if cid else ""
+
+
+def _tokens_do_cache(uso):
+    detalhes = getattr(uso, "prompt_tokens_details", None)
+    tokens = getattr(detalhes, "cached_tokens", None)
+    return tokens if type(tokens) is int and tokens >= 0 else None
 
 
 class _StreamComMedicao:
@@ -987,6 +1000,14 @@ class ProvedorOpenAI(Provedor):
                 corpo["reasoning_effort"] = valor
             else:
                 extra_body[chave] = valor
+        chave_cache = _cache_do_prompt.get()
+        encaminha_cache = (self.nome == "openai" and _modelo_codex_local(modelo)
+                            or self.base_url.rstrip("/") == "https://api.openai.com/v1")
+        with _lock_rejeitados:
+            rejeitados = _params_rejeitados.get(_chave_rejeicao(self.nome, modelo), set())
+            cache_aceito = "prompt_cache_key" not in rejeitados
+        if chave_cache and encaminha_cache and cache_aceito:
+            extra_body["prompt_cache_key"] = chave_cache
         if extra_body:
             corpo["extra_body"] = extra_body
 
@@ -1014,7 +1035,7 @@ class ProvedorOpenAI(Provedor):
             return self._texto_de(resposta)
 
         except Exception as e:
-            self._tratar_erro(e, modelo, list(extras.keys()))
+            self._tratar_erro(e, modelo, list(dict.fromkeys([*extras, *extra_body])))
             raise  # _tratar_erro sempre levanta; isso é só pro type checker
 
     @staticmethod
@@ -1306,6 +1327,10 @@ class FluxoComFerramentas:
         self._timeout_leitura = float(timeout_leitura)
         # Reembrulha o stream cru com o cancelamento/timeout da chamada real.
         self._definir_stream(self._stream_bruto)
+
+    def fechar(self) -> None:
+        self._esgotado = True
+        self._stream.fechar()
 
     def definir_limite_decisao_texto(self, limite: int) -> None:
         """Ajusta quanto texto é necessário para decidir, antes do consumo.
@@ -3248,6 +3273,7 @@ def chamar(
     on_retry: Optional[Callable[[int, int], None]] = None,
     recuperacao: Optional[RecuperacaoRede] = None,
     cancelamento=None,
+    chave_cache: str = "",
     _recuperar_texto: bool = True,
 ) -> RespostaLLM:
     """
@@ -3382,7 +3408,16 @@ def chamar(
             conciliar = None
             if reserva is not None:
                 try:
-                    conciliar = reserva.reservar(entrada_reservada, tokens_final)
+                    debitar = reserva.reservar(entrada_reservada, tokens_final)
+
+                    def conciliar(uso, *, debitar=debitar, modelo_medido=modelo_final,
+                                  provedor_medido=_provedor_id, envio=time.monotonic()):
+                        debitar(uso)
+                        entrada = getattr(uso, "prompt_tokens", None)
+                        if type(entrada) is int:
+                            _evento_execucao("model_tokens", f"{provedor_medido}:{modelo_medido}", envio,
+                                             input_tokens=entrada, cached_input_tokens=_tokens_do_cache(uso),
+                                             output_tokens=getattr(uso, "completion_tokens", None))
                 except ErroOrcamentoTokens:
                     limitador_atual.devolver()
                     raise
@@ -3390,6 +3425,7 @@ def chamar(
                 inicio = time.monotonic()
                 contexto_http = _recuperacao_http.set(recuperacao)
                 contexto_uso = _conciliar_tentativa.set(conciliar)
+                contexto_cache = _cache_do_prompt.set(chave_cache)
                 try:
                     resultado = provedor_atual.chamar(
                         mensagens=canonicas,
@@ -3403,6 +3439,7 @@ def chamar(
                         proibir_ferramenta=proibir_ferramenta,
                     )
                 finally:
+                    _cache_do_prompt.reset(contexto_cache)
                     _conciliar_tentativa.reset(contexto_uso)
                     _recuperacao_http.reset(contexto_http)
                 # Log SEMPRE (não só em debug) quando há ferramentas: é o caminho
@@ -3430,7 +3467,7 @@ def chamar(
                             proibir_ferramenta=proibir_ferramenta,
                             provedor=provedor, raciocinio=raciocinio,
                             on_retry=on_retry, recuperacao=recuperacao,
-                            cancelamento=cancelamento,
+                            cancelamento=cancelamento, chave_cache=chave_cache,
                         )
                         return novo._stream_bruto
                     resultado.configurar_reconexao(
@@ -3539,6 +3576,7 @@ def chamar_com_ferramentas(
     on_retry: Optional[Callable[[int, int], None]] = None,
     recuperacao: Optional[RecuperacaoRede] = None,
     cancelamento=None,
+    chave_cache: str = "",
 ) -> Union[Resposta, "FluxoComFerramentas"]:
     """
     Chamada com catálogo de ferramentas. O modelo decide se responde em texto
@@ -3580,6 +3618,7 @@ def chamar_com_ferramentas(
                 on_retry=on_retry,
                 recuperacao=recuperacao,
                 cancelamento=cancelamento,
+                **({'chave_cache': chave_cache} if chave_cache else {}),
             )
             if tentativa_externa and on_retry:
                 on_retry(0, recuperacao.max_tentativas)

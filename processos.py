@@ -223,7 +223,7 @@ def iniciar(argv: List[str], comando: str, cwd: Optional[str] = None,
     return proc
 
 
-def _coletar(proc: Processo, esperar_ms: int, cancelar=None) -> None:
+def _coletar(proc: Processo, esperar_ms: int, cancelar=None, interromper_espera=None) -> None:
     """Espera até terminar, até o prazo, ou até um cancelamento."""
     prazo = time.monotonic() + esperar_ms / 1000
     while not proc.fim.is_set():
@@ -233,6 +233,8 @@ def _coletar(proc: Processo, esperar_ms: int, cancelar=None) -> None:
         if cancelar is not None and cancelar.is_set():
             _matar(proc, forte=True)
             proc.fim.wait(2)
+            break
+        if interromper_espera and interromper_espera():
             break
         proc.evento.wait(min(0.2, resto))
         proc.evento.clear()
@@ -305,7 +307,7 @@ def _notificar_resultado(proc: Processo, codigo: Optional[int]) -> None:
 
 def rodar(argv: List[str], comando: str, esperar_ms=None, cancelar=None,
           entrada: str = "", cwd: Optional[str] = None, ao_iniciar=None,
-          interativo: bool = False, ao_resultado=None):
+          interativo: bool = False, ao_resultado=None, interromper_espera=None):
     """Inicia e espera até esperar_ms. Devolve (texto, ok, terminou, codigo)."""
     esperar_ms = _limitar(esperar_ms, ESPERA_MIN_MS, ESPERA_MAX_MS, ESPERA_PADRAO_MS)
     inicio = time.monotonic()
@@ -321,7 +323,7 @@ def rodar(argv: List[str], comando: str, esperar_ms=None, cancelar=None,
                  fechar=not interativo)
     proc.lendo = True
     try:
-        _coletar(proc, esperar_ms, cancelar)
+        _coletar(proc, esperar_ms, cancelar, interromper_espera)
     finally:
         proc.lendo = False
         proc.ultimo_uso = time.monotonic()
@@ -362,7 +364,7 @@ _TECLAS = {"ctrl-c": "\x03", "ctrl-d": "\x04", "enter": "\r", "esc": "\x1b",
            "esquerda": "\x1b[D", "espaco": " ", "q": "q"}
 
 
-def ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False) -> tuple:
+def ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False, interromper_espera=None) -> tuple:
     """Acompanha um processo em segundo plano. Devolve (texto, ok)."""
     try:
         ident = int(sessao_id)
@@ -412,7 +414,7 @@ def ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False) -> tu
                               LEITURA_VAZIA_MIN_MS)
     proc.lendo = True
     try:
-        _coletar(proc, esperar_ms)
+        _coletar(proc, esperar_ms, interromper_espera=interromper_espera)
     finally:
         proc.lendo = False
         proc.ultimo_uso = time.monotonic()

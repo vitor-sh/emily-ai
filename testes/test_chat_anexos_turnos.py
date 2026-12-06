@@ -133,7 +133,7 @@ def test_pergunta_factual_com_imagem_mantem_resposta_no_chat(monkeypatch):
     monkeypatch.setattr(modelo, '_pedido_confirmado_apos_pergunta', lambda texto, _: pedidos.append(texto) or '')
     monkeypatch.setattr(modelo, '_pedido_pendente_para_retentativa', lambda *_: '')
     monkeypatch.setattr(modelo, '_promessa_pendente_consumir', lambda: 'Abra o navegador')
-    monkeypatch.setattr(modelo, '_mensagens_para_turno', lambda *_: [])
+    monkeypatch.setattr(modelo, '_mensagens_para_turno', lambda *_, **__: [])
     monkeypatch.setattr(modelo, '_registrar_memoria_unificada', lambda *_a, **_k: None)
     monkeypatch.setattr(modelo, '_memoria_unificada_ativa', lambda: True)
     monkeypatch.setattr(modelo, '_envelhecer_dominios', lambda: None)

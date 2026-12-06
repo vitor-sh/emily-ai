@@ -530,9 +530,13 @@ _TEXTO_CONFIRMAR = (
     "chame de novo com o MESMO comando e confirmado=true.")
 
 
+MSG_REAVALIAR = "Chegou uma nova instrução antes do comando. Reavalie o comando com a mensagem atual."
+
+
 def executar(comando: str, confirmado: bool = False, entrada: str = "",
              autorizacao_direta: bool = False, cancelar_evento=None, aprovar=None,
-             esperar_ms=None, interativo: bool = False, pasta: str = "", ao_resultado=None):
+             esperar_ms=None, interativo: bool = False, pasta: str = "", ao_resultado=None,
+             interromper_espera=None):
     """
     Roda o comando ou explica por que não rodou.
 
@@ -594,6 +598,9 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
             _log(f"autorização direta do dono: {cmd[:120]}")
         else:
             resposta = _perguntar(aprovar, cmd, decisao.motivo, decisao.prefixo, pasta=pasta)
+            if resposta == "reavaliar" or (interromper_espera and interromper_espera()):
+                descartar_pendente()
+                return MSG_REAVALIAR, False
             if resposta == "nao":
                 descartar_pendente()
                 return ("O Vitor NEGOU este comando. Não tente de novo nem por outro "
@@ -624,6 +631,10 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
 
     def rodar(com_sandbox: bool):
         extras = {}
+        if interromper_espera:
+            if interromper_espera():
+                return MSG_REAVALIAR, False
+            extras["interromper_espera"] = interromper_espera
         if pasta:
             extras["pasta"] = pasta
         if ao_resultado is not None:
@@ -653,6 +664,8 @@ def executar(comando: str, confirmado: bool = False, entrada: str = "",
     motivo = ("a sandbox impediu: ele precisa escrever fora das pastas liberadas "
               "(Emily, Downloads e temporárias)")
     resposta = _perguntar(aprovar, cmd, motivo, decisao.prefixo, escalada=True, pasta=pasta)
+    if resposta == "reavaliar" or (interromper_espera and interromper_espera()):
+        return MSG_REAVALIAR, False
     if resposta == "nao":
         return (texto + "\n\nO Vitor NÃO autorizou rodar fora da sandbox. Diga que não "
                 "deu e pergunte como ele prefere seguir.", False)
@@ -691,7 +704,7 @@ def _perguntar(aprovar, cmd: str, motivo: str, prefixo, escalada: bool = False,
     except Exception as e:  # noqa: BLE001 - sem cartão, vale o vaivém antigo
         _log(f"não consegui perguntar: {e}")
         return ""
-    return resposta if resposta in ("sim", "sempre", "nao", "chat") else ""
+    return resposta if resposta in ("sim", "sempre", "nao", "chat", "reavaliar") else ""
 
 
 def _liberar_no_chat(cmd: str) -> None:
@@ -702,7 +715,8 @@ def _liberar_no_chat(cmd: str) -> None:
 
 
 def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None, sandbox: bool = False,
-                esperar_ms=None, interativo: bool = False, pasta: str = "", ao_resultado=None):
+                esperar_ms=None, interativo: bool = False, pasta: str = "", ao_resultado=None,
+                interromper_espera=None):
     _log(f"executando{' na sandbox' if sandbox else ''}: {cmd[:120]}")
 
     if _E_LINUX:
@@ -743,7 +757,8 @@ def _rodar_shell(cmd: str, entrada: str = "", cancelar_evento=None, sandbox: boo
         texto, ok, terminou, codigo = processos.rodar(
             argv, cmd, esperar_ms=esperar_ms, cancelar=cancelar_evento, entrada=entrada,
             ao_iniciar=ao_iniciar, interativo=interativo, cwd=pasta or None,
-            ao_resultado=ao_resultado)
+            ao_resultado=ao_resultado,
+            **({"interromper_espera": interromper_espera} if interromper_espera else {}))
     except FileNotFoundError:
         return (f"{argv[0]} não foi encontrado nesta máquina.", False)
     except OSError as e:

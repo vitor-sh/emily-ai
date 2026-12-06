@@ -106,6 +106,11 @@ class OrcamentoAgente:
             self.sem_avanco += 1
         return avancou
 
+    def nova_instrucao(self):
+        """Dá espaço para a nova direção, preservando as ações já observadas."""
+        self.sem_avanco = 0
+        self.ultima_atividade = self.ultima_evidencia = self.clock()
+
     def interromper(self):
         return (self.sem_avanco >= self.repeticoes or
                 self.clock() - self.ultima_atividade >= self.inatividade)

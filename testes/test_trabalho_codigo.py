@@ -400,3 +400,27 @@ def test_fim_de_codigo_local_exige_revisao_e_respeita_entregas_adicionais(tmp_pa
     assert tc.verificacao_local_concluida(turno, pedido)
     assert not tc.verificacao_local_concluida(turno, pedido + " Publique também no GitHub.")
     assert not tc.verificacao_local_concluida(turno, "Corrija o código sem erros e publique a release.")
+
+
+def test_busca_direta_pagina_preserva_escopo_e_respeita_git(tmp_path):
+    import subprocess
+    from programacao_ambiente import buscar_no_projeto
+
+    raiz = tmp_path / "pasta com espaços"
+    raiz.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=raiz, check=True)
+    (raiz / ".gitignore").write_text("ignorado.py\n", encoding="utf-8")
+    (raiz / "ignorado.py").write_text("DESTAQUE\n", encoding="utf-8")
+    (raiz / "a.py").write_text("linha inicial\ndestaque um\nDESTAQUE dois\n", encoding="utf-8")
+    (raiz / "b.js").write_text("destaque fora do filtro\n", encoding="utf-8")
+    outra = tmp_path / "vinzinho.py"
+    outra.write_text("destaque\n", encoding="utf-8")
+
+    pagina = buscar_no_projeto(str(raiz), "destaque", "*.py", limite=1)
+    assert pagina["resultados"] == [{"arquivo":"a.py", "linha":2, "trecho":"destaque um"}]
+    assert pagina["proximo"] == 1
+    segunda = buscar_no_projeto(str(raiz), "destaque", "*.py", inicio=1)
+    assert segunda["resultados"] == [{"arquivo":"a.py", "linha":3, "trecho":"DESTAQUE dois"}]
+    assert segunda["proximo"] is None
+    literal = buscar_no_projeto(str(raiz), "DESTAQUE", "*.py", distinguir_maiusculas=True)
+    assert literal["resultados"] == segunda["resultados"]

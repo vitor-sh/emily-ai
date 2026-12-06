@@ -32,7 +32,7 @@ PROGRAMAS = frozenset({
 })
 ARQUIVOS = frozenset({
     "abrir_pasta", "abrir_arquivo", "criar_pasta", "criar_arquivo_txt", "mover_arquivo",
-    "copiar_arquivo", "procurar_no_pc", "ler_arquivo", "inspecionar_projeto", "editar_arquivo", "aplicar_patch",
+    "copiar_arquivo", "procurar_no_pc", "ler_arquivo", "inspecionar_projeto", "buscar_no_projeto", "editar_arquivo", "aplicar_patch",
     "revisar_mudancas", "restaurar_ponto", "renomear_arquivo", "deletar_arquivo",
     "extrair_arquivo", "organizar_downloads", "limpar_disco", "analisar_disco",
 })

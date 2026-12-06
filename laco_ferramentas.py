@@ -276,7 +276,7 @@ class Motor:
             # Repetir a leitura é o contrato dos processos em segundo plano.
             return None
         argumentos = assinatura_argumentos(c.argumentos)
-        if c.nome in {"ler_arquivo", "inspecionar_projeto", "revisar_mudancas"}:
+        if c.nome in {"ler_arquivo", "inspecionar_projeto", "buscar_no_projeto", "revisar_mudancas"}:
             argumentos = f"arquivos:{self._revisao_mutacoes}:{argumentos}"
         if c.nome in {"programacao_executar", "programacao_testar_mudanca"} or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
             # Mesmo teste após corrigir a cópia é trabalho novo, não duplicação.
@@ -426,6 +426,9 @@ class Motor:
     def _registrar_resultado(self, c, execucao: Execucao) -> None:
         """Liga uma chamada ao seu resultado e avança a revisão após mutação real."""
         assinatura = self._assinaturas_por_id.get(str(c.id))
+        if assinatura is not None and execucao.resultado.erro == "instrucao_nova":
+            self.ja_executadas.discard(assinatura)
+            return
         if assinatura is not None:
             self._resultados_anteriores[assinatura] = str(execucao.resultado.texto or "")
         if execucao.resultado.ok and execucao.resultado.mudou:
@@ -439,6 +442,7 @@ class Motor:
         antes=None,
         depois=None,
         parar=None,
+        reavaliar=None,
     ) -> List[Execucao]:
         """
         Executa as chamadas de UMA resposta do modelo, na ordem pedida.
@@ -456,16 +460,17 @@ class Motor:
         i = 0
         while i < len(pendentes):
             c = pendentes[i]
-            if parar is not None and parar.is_set():
-                # Botão de parar: o que ainda não rodou volta como abortado,
-                # para o par chamada/resultado continuar válido (Codex:
-                # "aborted by user").
+            cancelado = parar is not None and parar.is_set()
+            nova_instrucao = bool(reavaliar and reavaliar())
+            if cancelado or nova_instrucao:
+                motivo = ("O Vitor parou a tarefa antes desta ferramenta rodar." if cancelado
+                          else "Esta ferramenta não iniciou. Reavalie a ação com a nova mensagem.")
+                erro = "abortado" if cancelado else "instrucao_nova"
                 for resto in pendentes[i:]:
                     saida.append(Execucao(
                         nome=resto.nome, id_chamada=resto.id, argumentos=resto.args(),
                         resultado=ferramentas.ResultadoFerramenta(
-                            texto="abortado: o Vitor parou a tarefa antes desta ferramenta rodar.",
-                            ok=False, mudou=False, erro="abortado")))
+                            texto=motivo, ok=False, mudou=False, erro=erro)))
                 break
             self._log(f"Ferramenta pedida: {c.nome}({c.argumentos})")
 
@@ -533,7 +538,7 @@ class Motor:
             saida.append(execucao)
             i += 1
 
-        self.execucoes.extend(saida)
+        self.execucoes.extend(e for e in saida if e.resultado.erro not in {"instrucao_nova", "abortado"})
         return saida
 
     def mensagens(self, execucoes: Sequence[Execucao]) -> List[dict]:

@@ -1,4 +1,5 @@
 """Dependências de testes da Emily, compartilhadas sem alterar a cópia de fontes."""
+from fnmatch import fnmatchcase
 import hashlib
 import http.client
 from itertools import islice
@@ -104,6 +105,86 @@ def inspecionar_projeto(caminho: str) -> dict:
         except (OSError, subprocess.SubprocessError):
             pass
     return dados
+
+
+def buscar_no_projeto(pasta: str, texto: str, padrao: str = "", distinguir_maiusculas=False,
+                     inicio=0, limite=30) -> dict:
+    """Busca literal paginada, sem depender de sintaxe do shell ou de rg."""
+    raiz = pasta_local(pasta)
+    if not isinstance(texto, str) or not texto.strip() or len(texto) > 500 or "\n" in texto:
+        raise ValueError("Use um trecho de texto de uma linha, com até 500 caracteres.")
+    inicio = max(0, int(inicio))
+    limite = max(1, min(60, int(limite)))
+    max_arquivos = 5000
+    ignorados = {".git", "node_modules", "__pycache__", "dist", "build", "vendor", ".venv"}
+
+    def permitido(relativo):
+        return not any(parte.startswith(".") or parte in ignorados for parte in relativo.parts)
+
+    def caminhos():
+        if shutil.which("git"):
+            try:
+                git = subprocess.run(
+                    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+                    cwd=raiz, capture_output=True, timeout=4,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if git.returncode == 0:
+                    yield from map(Path, sorted(set(os.fsdecode(git.stdout).split("\0")) - {""}))
+                    return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for pasta_atual, pastas, arquivos in os.walk(raiz):
+            pasta_atual = Path(pasta_atual)
+            pastas[:] = sorted(nome for nome in pastas if permitido(Path(nome))
+                               and not getattr(pasta_atual / nome, "is_junction", lambda: False)())
+            for nome in sorted(arquivos):
+                yield (pasta_atual / nome).relative_to(raiz)
+
+    alvo = texto if distinguir_maiusculas else texto.casefold()
+    prazo = time.monotonic() + 5
+    achados = []
+    vistos = 0
+    parcial = False
+    for numero_arquivo, relativo in enumerate(caminhos()):
+        if numero_arquivo >= max_arquivos or time.monotonic() >= prazo:
+            parcial = True
+            break
+        if not permitido(relativo):
+            continue
+        nome = relativo.as_posix()
+        if padrao and not (fnmatchcase(nome, padrao) or fnmatchcase(relativo.name, padrao)):
+            continue
+        arquivo = raiz / relativo
+        try:
+            # Repositórios também podem versionar links. Nunca siga o alvo.
+            real = arquivo.resolve()
+            if (os.path.normcase(str(real)) != os.path.normcase(str(arquivo))
+                    or not real.is_relative_to(raiz) or not real.is_file()):
+                continue
+            with real.open("rb") as fp:
+                dados = fp.read(512 * 1024 + 1)
+        except (OSError, RuntimeError):
+            continue
+        if len(dados) > 512 * 1024 or b"\0" in dados:
+            continue
+        for linha, conteudo in enumerate(dados.decode("utf-8-sig", errors="replace").splitlines(), 1):
+            comparavel = conteudo if distinguir_maiusculas else conteudo.casefold()
+            coluna = comparavel.find(alvo)
+            if coluna < 0:
+                continue
+            vistos += 1
+            if vistos <= inicio:
+                continue
+            if len(achados) == limite:
+                return {"pasta": str(raiz), "resultados": achados, "proximo": inicio + limite}
+            de = max(0, coluna - 65)
+            achados.append({"arquivo": nome, "linha": linha, "trecho": conteudo[de:de + 240]})
+    resultado = {"pasta": str(raiz), "resultados": achados, "proximo": None}
+    if parcial:
+        resultado["parcial"] = True
+        resultado["orientacao"] = "Restrinja a busca a uma subpasta ou use o filtro de arquivo."
+    return resultado
 
 
 def preparar_node(job, job_path, env, out):

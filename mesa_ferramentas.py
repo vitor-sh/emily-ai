@@ -148,8 +148,14 @@ ENTRADA_PROGRAMACAO = (
     "programacao_ler", "programacao_buscar", "programacao_executar", "programacao_status",
 )
 
+ENTRADA_EMILY_CODE = (
+    "code_projeto", "code_listar_arquivos", "code_ler_arquivo", "code_buscar",
+    "code_editar_transacao", "code_executar_comando_fundo", "code_ver_saida_processo",
+    "code_git_diff", "code_perguntar",
+)
+
 NUCLEO_PROGRAMACAO = (
-    "ler_arquivo", "editar_arquivo", "aplicar_patch", "executar_terminal",
+    "ler_arquivo", "buscar_no_projeto", "editar_arquivo", "aplicar_patch", "executar_terminal",
     "processo_ler", "cancelar_terminal", "atualizar_plano", "revisar_mudancas",
     "perguntar_usuario_tarefa", "contexto_recuperar", *ENTRADA_PROGRAMACAO,
 )

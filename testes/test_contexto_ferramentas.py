@@ -115,3 +115,34 @@ def test_compactacao_mantem_texto_quando_arquivo_nao_pode_ser_gravado(tmp_path, 
     for i in range(8):
         rodada.extend(_troca(i, f"Recibo {i}"))
     assert compactar_trilha(rodada, contexto_chat.arquivar_verificado) == rodada
+
+
+def test_cache_usa_chave_estavel_em_rota_compativel_e_nao_vaza_cid(monkeypatch):
+    from types import SimpleNamespace
+    import llm
+
+    capturadas = []
+    def criar(**corpo):
+        capturadas.append(corpo)
+        return iter(())
+
+    cliente = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=criar)))
+    monkeypatch.setattr(llm, "_cliente_para_tentativa", lambda cliente, stream: cliente)
+    monkeypatch.setitem(llm.PROVEDORES_CONFIG, "openai", SimpleNamespace(tipo="omniroute_codex"))
+    compativel = llm.ProvedorOpenAI("openai", "http://localhost:20128/v1", "CHAVE")
+    outro = llm.ProvedorOpenAI("outro", "https://provedor.example/v1", "CHAVE")
+    monkeypatch.setattr(compativel, "_obter_cliente", lambda: cliente)
+    monkeypatch.setattr(outro, "_obter_cliente", lambda: cliente)
+    chave = llm.chave_cache_conversa("meu-identificador-do-chat")
+    assert chave == llm.chave_cache_conversa("meu-identificador-do-chat")
+    assert chave != llm.chave_cache_conversa("outro-chat")
+    assert "meu-identificador" not in chave
+    marcado = llm._cache_do_prompt.set(chave)
+    try:
+        mensagens = llm.normalizar_mensagens([{"role":"user","content":"Continue."}])
+        for provedor in (compativel, outro):
+            provedor.chamar(mensagens, "cx/gpt-6.2-sol", 512, None, "baixo", True)
+    finally:
+        llm._cache_do_prompt.reset(marcado)
+    assert capturadas[0]["extra_body"]["prompt_cache_key"] == chave
+    assert "prompt_cache_key" not in capturadas[1].get("extra_body", {})

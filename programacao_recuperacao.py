@@ -390,7 +390,7 @@ def status(folder: Path, data: dict, jid: str):
         return resultado
 
 
-def aguardar_status(folder: Path, data: dict, args: dict) -> dict:
+def aguardar_status(folder: Path, data: dict, args: dict, interromper_espera=None) -> dict:
     jid = str(args.get("trabalho") or "")
     espera = min(30, max(0, float(args.get("aguardar_segundos", 15 if jid else 0))))
     fim = time.monotonic() + espera
@@ -402,6 +402,8 @@ def aguardar_status(folder: Path, data: dict, args: dict) -> dict:
         espera = max(espera, 3)
         fim = time.monotonic() + espera
     while jid and resultado["estado"] in RODANDO and time.monotonic() < fim:
+        if interromper_espera and interromper_espera():
+            break
         time.sleep(.2)
         resultado = status(folder, data, jid)
     return resultado

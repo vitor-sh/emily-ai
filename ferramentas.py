@@ -490,6 +490,10 @@ def _pedir_aprovacao_ferramenta(f, argumentos: dict, decisao, contexto: dict):
         except Exception as e:  # noqa: BLE001
             _log(f"não consegui abrir a aprovação: {e}")
             resposta = ""
+    instrucao_nova = contexto.get("instrucao_nova")
+    if resposta == "reavaliar" or (resposta != "nao" and callable(instrucao_nova) and instrucao_nova()):
+        return ResultadoFerramenta(texto="Chegou uma nova instrução. A aprovação ficou sem efeito.",
+                                   ok=False, mudou=False, erro="instrucao_nova")
     if resposta == "nao":
         return ResultadoFerramenta(
             texto=("O Vitor NEGOU esta ação. Não tente de novo nem por outro caminho; "
@@ -737,6 +741,10 @@ def _executar_estruturado(nome: str, argumentos: dict,
         if hospedado_na_oracle() and f.grupo == "discord":
             return executar_na_oracle(nome, argumentos, contexto)
 
+    instrucao_nova = contexto.get("instrucao_nova")
+    if callable(instrucao_nova) and instrucao_nova():
+        return ResultadoFerramenta(texto="Esta chamada não iniciou. Reavalie com a nova mensagem.",
+                                   ok=False, mudou=False, erro="instrucao_nova")
     argumentos_log = dict(argumentos)
     if nome == "criar_arquivo_txt" and "conteudo" in argumentos_log:
         argumentos_log["conteudo"] = f"<{len(str(argumentos_log['conteudo']))} caracteres>"
@@ -750,6 +758,8 @@ def _executar_estruturado(nome: str, argumentos: dict,
                 exec_args["cancelar_evento"] = contexto["cancelar_terminal_evento"]
             if nome == "executar_terminal":
                 exec_args["turno"] = str(contexto.get("turno_id") or "")
+                if callable(instrucao_nova):
+                    exec_args["interromper_espera"] = instrucao_nova
                 aprovar = contexto.get("aprovar")
                 if not callable(aprovar) and contexto.get("cartao_aprovacao"):
                     try:
@@ -768,8 +778,12 @@ def _executar_estruturado(nome: str, argumentos: dict,
                     except Exception:  # noqa: BLE001
                         aprovar = None
                 exec_args["aprovar"] = aprovar
+            if nome == "processo_ler" and callable(instrucao_nova):
+                exec_args["interromper_espera"] = instrucao_nova
             if nome in _ACOES_SESSAO_PROGRAMACAO:
                 exec_args["_turno_id"] = str(contexto.get("turno_id") or "")
+                if nome == "programacao_status" and callable(instrucao_nova):
+                    exec_args["_interromper_espera"] = instrucao_nova
             if nome == "programacao_comentar":
                 exec_args["progress"] = contexto.get("on_progresso")
             if nome in ("editar_arquivo", "aplicar_patch", "atualizar_plano",
@@ -1546,7 +1560,7 @@ registrar(Ferramenta(
 def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = "",
                        autorizacao_direta: bool = False, cancelar_evento=None, aprovar=None,
                        esperar_ms=None, interativo: bool = False, pasta: str = "",
-                       turno: str = ""):
+                       turno: str = "", interromper_espera=None):
     import terminal
     ao_resultado = None
     if turno:
@@ -1562,6 +1576,7 @@ def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = ""
         autorizacao_direta=autorizacao_direta,
         **({"pasta": pasta} if pasta else {}),
         **({"ao_resultado": ao_resultado} if ao_resultado is not None else {}),
+        **({"interromper_espera": interromper_espera} if interromper_espera else {}),
         **({"esperar_ms": esperar_ms} if esperar_ms is not None else {}),
         **({"interativo": True} if interativo else {}),
         **({"cancelar_evento": cancelar_evento} if cancelar_evento is not None else {}),
@@ -1570,6 +1585,8 @@ def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = ""
     # se fosse consulta(), a máquina de promessa contaria bloqueio como
     # tarefa cumprida.
     if not ok:
+        if texto == terminal.MSG_REAVALIAR:
+            return ResultadoFerramenta(texto=texto, ok=False, mudou=False, erro="instrucao_nova")
         return recusa(texto)
     return consulta(texto) if ao_resultado is not None else texto
 
@@ -1676,6 +1693,33 @@ registrar(Ferramenta(
     obrigatorios=["caminho"],
     aviso="",
     executar=_inspecionar_projeto,
+))
+
+
+def _buscar_no_projeto(pasta: str, texto: str, padrao: str = "", distinguir_maiusculas=False,
+                       inicio=0, limite=30):
+    from programacao_ambiente import buscar_no_projeto
+    try:
+        dados = buscar_no_projeto(pasta, texto, padrao, distinguir_maiusculas, inicio, limite)
+    except (ValueError, OSError, TypeError, RuntimeError) as exc:
+        return recusa(str(exc))
+    return consulta(json.dumps(dados, ensure_ascii=False))
+
+
+registrar(Ferramenta(
+    nome="buscar_no_projeto", grupo="geral", somente_leitura=True,
+    descricao=("Busca texto literal no projeto local e retorna arquivo, linha e trecho. "
+               "Use ler_arquivo para o contexto. Respeita os ignorados do Git quando disponível. "
+               "Para continuar, passe proximo em inicio."),
+    propriedades={
+        "pasta": {"type": "string", "description": "Caminho absoluto da pasta ou subpasta."},
+        "texto": {"type": "string", "description": "Texto literal a encontrar."},
+        "padrao": {"type": "string", "description": "Filtro opcional, como *.py ou src/*.js."},
+        "distinguir_maiusculas": {"type": "boolean"},
+        "inicio": {"type": "integer"},
+        "limite": {"type": "integer"},
+    },
+    obrigatorios=["pasta", "texto"], aviso="", executar=_buscar_no_projeto,
 ))
 
 
@@ -1914,9 +1958,11 @@ registrar(Ferramenta(
 ))
 
 
-def _processo_ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False):
+def _processo_ler(sessao_id, enviar: str = "", esperar_ms=None, parar: bool = False,
+                  interromper_espera=None):
     import processos
-    texto, ok = processos.ler(sessao_id, enviar=enviar, esperar_ms=esperar_ms, parar=bool(parar))
+    texto, ok = processos.ler(sessao_id, enviar=enviar, esperar_ms=esperar_ms, parar=bool(parar),
+                             **({"interromper_espera": interromper_espera} if interromper_espera else {}))
     if not ok:
         return recusa(texto)
     # Ler a saída não muda nada; mandar texto ou parar, sim.
@@ -1943,8 +1989,7 @@ registrar(Ferramenta(
     },
     obrigatorios=["sessao_id"],
     aviso="",
-    executar=lambda sessao_id, enviar="", esperar_ms=None, parar=False:
-        _processo_ler(sessao_id, enviar, esperar_ms, parar),
+    executar=_processo_ler,
 ))
 
 
@@ -6789,6 +6834,7 @@ def _registrar_programacao():
     import programacao_diario
     def execute(op, progress=None, **args):
         turno_id = str(args.pop('_turno_id', '') or '')
+        interromper_espera = args.pop('_interromper_espera', None)
         remoto = (op not in {'simular', 'finalizar_emily'} and not args.get('propria_emily')
                   and _programar_pela_oracle())
         if remoto and args.get('sessao'):
@@ -6796,7 +6842,8 @@ def _registrar_programacao():
             import programacao_recuperacao
             remoto = not programacao_recuperacao.existe_localmente(args['sessao'])
         data = (_programacao_na_oracle(op, args) if remoto
-                else programacao.execute(op, args, progress=progress))
+                else programacao.execute(op, args, progress=progress,
+                    **({"interromper_espera": interromper_espera} if interromper_espera else {})))
         if data.get('ok') and args.get('sessao'):
             data.setdefault('sessao', args['sessao'])
         # O portão de engenharia acompanha a sessão persistente, inclusive
@@ -7674,6 +7721,9 @@ def _pedir_permissoes_chat(itens=None, motivo: str = "", aprovar=None) -> str:
     resposta = aprovar({"tipo": "ferramenta", "titulo": "Liberar isto até o fim deste chat?",
                         "detalhe": detalhe[:2000], "motivo": str(motivo or "")[:300],
                         "sempre": "", "chat": "Liberar neste chat"}) or ""
+    if resposta == "reavaliar":
+        return ResultadoFerramenta(texto="A aprovação ficou sem efeito com a nova mensagem.",
+                                   ok=False, mudou=False, erro="instrucao_nova")
     if resposta == "nao":
         return "O Vitor NEGOU. Nada foi liberado; siga perguntando cada ação."
     if resposta not in ("sim", "chat"):

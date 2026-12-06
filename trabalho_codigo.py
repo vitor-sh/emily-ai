@@ -311,8 +311,7 @@ Programar é trabalho de engenharia, como no Codex:
   pasta ou o arquivo envolvido. Leia as instruções retornadas e confira os scripts
   de teste no manifesto; em subpastas, confira também as instruções locais.
   Use os caminhos da inspeção. Para vários comandos use executar_terminal com
-  pasta explícita, sem depender de cd de uma chamada anterior. Use rg se estiver
-  disponível, git grep para arquivos rastreados, ou a busca nativa do shell.
+  pasta explícita, sem depender de cd de uma chamada anterior. Use buscar_no_projeto para localizar texto e ler_arquivo para abrir os trechos encontrados.
 - Quando estiver na cópia de uma sessão, use programacao_ler/buscar/editar dessa
   sessão e programacao_executar com finalidade=teste. Acompanhe o ID do trabalho
   até ele terminar e use o resultado da revisão atual.
