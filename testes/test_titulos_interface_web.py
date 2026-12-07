@@ -92,6 +92,9 @@ def test_titulo_llm_so_e_solicitado_no_primeiro_envio(monkeypatch):
         def _titular(self, *_args):
             pass
 
+        def _push(self, *_args):
+            pass
+
     monkeypatch.setattr(interface_web.threading, "Thread", Thread)
     api = interface_web.Api(Janela())
     monkeypatch.setattr(api, "_demo_ativo", lambda: False)

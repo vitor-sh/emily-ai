@@ -237,9 +237,16 @@ def test_cliente_groq_e_criado_apenas_ao_transcrever(monkeypatch):
 
     cliente = object()
     monkeypatch.setenv("GROQ_API_KEY", "chave-de-teste")
-    monkeypatch.setattr(voz, "Groq", lambda *, api_key: cliente if api_key == "chave-de-teste" else None)
+    criacoes = []
+
+    def criar_cliente(**opcoes):
+        criacoes.append(opcoes)
+        return cliente
+
+    monkeypatch.setattr(voz, "Groq", criar_cliente)
     assert voz._obter_cliente_groq() is cliente
     assert voz._obter_cliente_groq() is cliente
+    assert criacoes == [{"api_key": "chave-de-teste", "timeout": 12.0, "max_retries": 1}]
 
 
 def test_call_preprocessa_antes_do_upload_groq(monkeypatch):

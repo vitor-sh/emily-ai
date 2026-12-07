@@ -37,6 +37,7 @@ def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
     terminou = threading.Event()
     cid = "conversa-de-voz"
     chamadas = []
+    estilo_coletado = []
 
     def pela_voz(texto):
         chamadas.append(("voz", texto))
@@ -60,7 +61,7 @@ def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
         _titular=lambda *_: None, _turno_ao_vivo_encerrar=encerrar,
     )
     monkeypatch.setattr(interface_web, "_api_registrada", None)
-    monkeypatch.setattr("estilo_vitor.coletar", lambda *_: None)
+    monkeypatch.setattr("estilo_vitor.coletar", lambda *dados: estilo_coletado.append(dados))
     api = interface_web.Api(janela)
     try:
         assert interface_web.encaminhar_voz_chat("Pedido pelo atalho")
@@ -68,6 +69,10 @@ def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
         assert api.enviar("Mais um detalhe", origem="ptt_web", cid_destino=cid) == cid
         assert api.enviar("Gravei em outro chat", origem="ptt_web", cid_destino="outro") is None
         assert chamadas == [("voz", "Pedido pelo atalho")]
+        assert estilo_coletado == [
+            ("Pedido pelo atalho", "fala", "ptt_pc"),
+            ("Mais um detalhe", "fala", "ptt_web"),
+        ]
         mensagens = [dados for evento, dados in eventos if evento == "msg"]
         assert len(mensagens) == 2
         assert mensagens[0]["cid"] == cid and mensagens[0]["novo_chat"]

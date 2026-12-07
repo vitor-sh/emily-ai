@@ -194,9 +194,7 @@ def test_autoria_call_e_pontos_de_entrada():
     assert "turno.user_id == dono" in corpo
     assert '"call"' in corpo
     assert "escuta_call.observar(_coletar_estilo_vitor_na_call)" in ler("discord_bot.py")
-    assert 'self.enviar(txt.strip(), origem="ptt")' in ler("interface_web.py")
     assert 'origem == "digitado"' in ler("interface_web.py")
-    assert 'coletar(entrada, "fala", "ptt_pc")' in ler("main.py")
     assert 'coletar(txt, "escrita", "qt")' in ler("interface.py")
 
 
