@@ -401,8 +401,9 @@ class ApiPrimeiroInicio:
             cfg = self._config(dados).get("microfone", {"ativo": False})
             if not cfg["ativo"]:
                 raise ErroConfiguracao("Ative o microfone para testar sua chave Groq.")
+            from transcricao_groq import MODELO
             resposta = self._request({"base": "https://api.groq.com/openai/v1", "chave": cfg["chave"]}, "GET", "/models")
-            if not isinstance(resposta.get("data"), list) or not any(isinstance(m, dict) and m.get("id") == "whisper-large-v3-turbo" for m in resposta["data"]):
+            if not isinstance(resposta.get("data"), list) or not any(isinstance(m, dict) and m.get("id") == MODELO for m in resposta["data"]):
                 raise ErroConfiguracao("O modelo Whisper não está disponível nesta conta Groq.")
             with self._lock:
                 self._microfone_validado = (_assinatura_voz(cfg), time.monotonic())

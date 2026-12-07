@@ -213,7 +213,8 @@ def test_ptt_preprocessa_antes_do_upload_groq(monkeypatch):
         @staticmethod
         def create(**kwargs):
             visto["upload"] = kwargs["file"].getvalue()
-            return SimpleNamespace(text="teste certo")
+            visto["opcoes"] = kwargs
+            return SimpleNamespace(text="Cê tá me ouvindo, véi? Abre o VS Code, não o Discord.")
 
     monkeypatch.setattr(audio_preprocessing, "preprocess_audio", preprocessar)
     monkeypatch.setattr(
@@ -222,7 +223,11 @@ def test_ptt_preprocessa_antes_do_upload_groq(monkeypatch):
     )
     audio = sr.AudioData(b"\x01\x00" * 100, 16000, 2)
 
-    assert voz._transcrever_audio(audio) == "teste certo"
+    assert voz._transcrever_audio(audio) == "Cê tá me ouvindo, véi? Abre o VS Code, não o Discord."
+    assert visto["opcoes"]["model"] == "whisper-large-v3"
+    assert visto["opcoes"]["language"] == "pt"
+    for termo in ("cê", "véi", "tá ligado", "VS Code", "OmniRoute"):
+        assert termo in visto["opcoes"]["prompt"]
     assert visto["pre"][1]["source"] == "ptt"
     assert visto["upload"] == wav_limpo
 
@@ -271,6 +276,7 @@ def test_call_preprocessa_antes_do_upload_groq(monkeypatch):
         @staticmethod
         def create(**kwargs):
             visto["upload"] = kwargs["file"].getvalue()
+            visto["opcoes"] = kwargs
             return Resposta()
 
     monkeypatch.setattr(audio_preprocessing, "preprocess_audio", preprocessar)
@@ -286,6 +292,8 @@ def test_call_preprocessa_antes_do_upload_groq(monkeypatch):
         "source": "discord_call",
     }
     assert visto["upload"] == wav_limpo
+    assert visto["opcoes"]["model"] == "whisper-large-v3"
+    assert visto["opcoes"]["response_format"] == "verbose_json"
 
 
 def test_modelos_entram_nos_dois_builds():

@@ -1332,11 +1332,13 @@ def _transcrever_audio(audio: sr.AudioData = None, wav: bytes = None) -> str:
             return ''
         buffer = io.BytesIO(wav)
         buffer.name = 'audio.wav'
+        from transcricao_groq import DICA_PTT, MODELO
         transcricao = _obter_cliente_groq().audio.transcriptions.create(
             file=buffer,
-            model='whisper-large-v3-turbo',
-            language='pt',
-            prompt='Assistente pessoal Emily conversando com Vitor. Comandos comuns: abre, fecha, move, copia, pesquisa, mostra, analisa. Termos comuns: VS Code, Hollow Knight, Palworld, Python, GitHub, Chrome, Discord, pasta, arquivo, Desktop, Downloads, terminal, código, função, erro, print, loop, variável, zé ruela, paiosa, cara, para, namoral, mano, tá ligado, Dying Light, radiância, Nightmare Grimm, Área de trabalho, véi, Claude.',
+            model=MODELO,
+            language="pt",
+            prompt=DICA_PTT,
+            temperature=0.0,
         )
         return transcricao.text.strip()
     except Exception as e:

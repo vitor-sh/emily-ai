@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -265,3 +266,22 @@ def test_extensao_antiga_vira_aviso_de_recarregar():
     import ferramentas
     r = ferramentas._resposta_extensao({"tipo": "erro", "mensagem": "Ação desconhecida: cdp_tecla"}, "x")
     assert "recarregar" in str(r)
+
+
+
+def test_whisper_de_arquivos_usa_v3_completo_e_detecta_idioma(monkeypatch, tmp_path):
+    audio = tmp_path / "amostra.ogg"
+    audio.write_bytes(b"audio")
+    pedidos = []
+
+    def transcrever(**kwargs):
+        pedidos.append(kwargs)
+        return SimpleNamespace(text="Cê tá ouvindo?", segments=[], language="portuguese")
+
+    monkeypatch.setenv("GROQ_API_KEY", "teste")
+    monkeypatch.setattr("groq.Groq", lambda **_: SimpleNamespace(
+        audio=SimpleNamespace(transcriptions=SimpleNamespace(create=transcrever))))
+    assert np_._whisper_groq(audio, "")["idioma"] == "portuguese"
+    assert pedidos[0]["model"] == "whisper-large-v3"
+    assert "language" not in pedidos[0]
+    assert pedidos[0]["response_format"] == "verbose_json"

@@ -247,6 +247,7 @@ def preparar_pedacos(origem: Path, pasta: Path, segundos: int = PEDACO_SEGUNDOS)
 
 def _whisper_groq(caminho: Path, idioma: str) -> dict:
     from groq import Groq
+    from transcricao_groq import MODELO
     chave = os.getenv("GROQ_API_KEY", "").strip()
     if not chave:
         try:
@@ -262,7 +263,7 @@ def _whisper_groq(caminho: Path, idioma: str) -> dict:
     with open(caminho, "rb") as arquivo:
         r = Groq(api_key=chave).audio.transcriptions.create(
             file=(caminho.name, arquivo.read()),
-            model="whisper-large-v3-turbo",
+            model=MODELO,
             response_format="verbose_json",
             temperature=0.0,
             **({"language": idioma} if idioma else {}),

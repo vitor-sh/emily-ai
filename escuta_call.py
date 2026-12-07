@@ -33,7 +33,7 @@ vale mandar pra transcrição.
 POR QUE TRANSCREVER TUDO É BARATO E ISSO MUDA O PROJETO
 ──────────────────────────────────────────────────────
 A intuição de que "seis pessoas é informação demais" vale pra LLM e não vale pra
-transcrição. O Groq roda whisper-large-v3-turbo a mais de 160x tempo real por
+transcrição. O Groq roda Whisper Large V3 a mais de 160x tempo real por
 cerca de US$ 0,04 a hora de áudio. Uma call de duas horas com seis pessoas tem
 perto de uma hora de fala real: alguns centavos.
 
@@ -458,9 +458,10 @@ def transcrever(pcm: bytes) -> str:
     arquivo = io.BytesIO(wav)
     arquivo.name = "call.wav"
     try:
+        from transcricao_groq import MODELO
         resposta = _groq().audio.transcriptions.create(
             file=arquivo,
-            model="whisper-large-v3-turbo",
+            model=MODELO,
             language="pt",
             # Só manda prompt se existir um. Mandar string vazia não é o mesmo
             # que não mandar, e o padrão agora é não mandar.

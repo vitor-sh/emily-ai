@@ -68,7 +68,7 @@ Nenhuma chave do autor entra no pacote público.
   sujeita a Fair Use, sem SLA; textos podem ser usados para melhoria dos modelos:
   https://fish.audio/blog/s2-1-pro-free-api/.
 - **Groq/Whisper:** criar chave em https://console.groq.com/keys. O teste confere
-  autenticação e disponibilidade de `whisper-large-v3-turbo`, sem gravar áudio.
+  autenticação e disponibilidade de `whisper-large-v3`, sem gravar áudio.
   O áudio capturado pelo atalho de falar é enviado ao Groq. Validar dispositivo,
   permissões de captura/atalho e transcrição real antes da publicação.
 - **Discord:** bot próprio via https://discord.com/developers/applications,

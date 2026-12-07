@@ -201,7 +201,7 @@ def test_interface_fluxo_real_rolagem_e_responsividade(tmp_path, provedor, taman
     http = ThreadingHTTPServer(("127.0.0.1", 0), partial(Assets, directory=str(raiz / "web")))
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
-    api = inicio.ApiPrimeiroInicio(tmp_path / "perfil", request=lambda cfg, *args: {"data": [{"id":"whisper-large-v3-turbo"}]} if cfg["base"].startswith("https://api.groq") else inicio._request(cfg, *args), audio_fish=lambda cfg: b"ID3amostra", verificar_discord=lambda cfg: None)
+    api = inicio.ApiPrimeiroInicio(tmp_path / "perfil", request=lambda cfg, *args: {"data": [{"id":"whisper-large-v3"}]} if cfg["base"].startswith("https://api.groq") else inicio._request(cfg, *args), audio_fish=lambda cfg: b"ID3amostra", verificar_discord=lambda cfg: None)
     capturas = raiz / "public-release/output/primeiro-inicio"
     capturas.mkdir(parents=True, exist_ok=True)
     try:
@@ -311,7 +311,7 @@ def test_integracoes_validacao_persistencia_e_isolamento(tmp_path, monkeypatch):
     chamadas = []
     def request(cfg, *args):
         chamadas.append((cfg, args))
-        return {"data": [{"id": "whisper-large-v3-turbo"}]} if args[0] == 'GET' else {"choices": [{"message": {"content": "oi"}}]}
+        return {"data": [{"id": "whisper-large-v3"}]} if args[0] == 'GET' else {"choices": [{"message": {"content": "oi"}}]}
     api = inicio.ApiPrimeiroInicio(tmp_path, request=request, audio_fish=lambda cfg: b'ID3amostra', verificar_discord=lambda cfg: None)
     cfg = dados()
     cfg['voz'] = {'ativa': True, 'chave': 'fish-teste'}
