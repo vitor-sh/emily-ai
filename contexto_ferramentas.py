@@ -27,14 +27,20 @@ def mensagens_economicas(mensagens, cache):
 
 
 
-def recibos_para_modelo(mensagens, arquivar, limite=1200):
+LEITURAS_CONTEXTO = frozenset({"contexto_recuperar", "contexto_ler_mensagem"})
+
+
+def recibos_para_modelo(mensagens, arquivar, limite=1200, *, execucoes=()):
     """Arquiva a saída integral antes do primeiro envio e preserva pares e recibos."""
     from saida_ferramentas import limitar_resultado, tokens_aproximados
 
+    leituras = {e.id_chamada for e in execucoes if e.nome in LEITURAS_CONTEXTO}
     recibos = []
     for mensagem in mensagens:
         texto = mensagem["content"]
-        if tokens_aproximados(texto) <= limite:
+        # A página já está arquivada e tem cursor próprio. Re-arquivar uma
+        # cópia da leitura cria outra referência ao mesmo dado.
+        if mensagem.get("tool_call_id") in leituras or tokens_aproximados(texto) <= limite:
             recibos.append(mensagem)
             continue
         try:
@@ -66,6 +72,7 @@ def compactar_trilha(mensagens, arquivar):
     from saida_ferramentas import truncar_meio
 
     blocos = []
+    leituras = {}
     i = 0
     while i < len(mensagens):
         chamada = mensagens[i]
@@ -80,7 +87,36 @@ def compactar_trilha(mensagens, arquivar):
             recibos.add(mensagens[i].get("tool_call_id"))
             i += 1
         if ids == recibos:
-            blocos.append((inicio, i, estimate(mensagens[inicio:i])))
+            blocos.append((inicio, i))
+            leituras.update({
+                c["id"]: c["function"]["name"]
+                for c in chamada["tool_calls"]
+                if c.get("function", {}).get("name") in LEITURAS_CONTEXTO
+            })
+
+    # Uma página recuperada entra integralmente na próxima decisão. Após uma
+    # nova ação, só o cursor fica na trilha, com o ID na chamada original.
+    if leituras and len(blocos) > 1:
+        mensagens = list(mensagens)
+        for inicio, fim in blocos[:-1]:
+            for indice in range(inicio + 1, fim):
+                msg = mensagens[indice]
+                if msg.get("tool_call_id") not in leituras:
+                    continue
+                try:
+                    dados = json.loads(msg["content"])
+                    if not isinstance(dados, dict) or dados.get("ok") is not True:
+                        continue
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if "trechos" not in dados and "texto" not in dados:
+                    continue
+                recibo = {chave: dados[chave] for chave in (
+                    "ok", "arquivo", "total", "proximo", "total_caracteres",
+                ) if chave in dados}
+                recibo["nota"] = "Página já entregue. Use o cursor para continuar se faltar um dado."
+                mensagens[indice] = dict(msg, content=json.dumps(recibo, ensure_ascii=False))
+    blocos = [(inicio, fim, estimate(mensagens[inicio:fim])) for inicio, fim in blocos]
     # Aguenta algumas rodadas antes de reescrever o prefixo para o cache.
     # Se o contexto continuar crescendo, reduza ao miolo recente entre podas.
     if not blocos or (len(blocos) <= 5 and sum(b[2] for b in blocos) <= 4800):
@@ -101,6 +137,8 @@ def compactar_trilha(mensagens, arquivar):
         for inicio, fim, _ in recentes:
             for indice in range(inicio + 1, fim):
                 atual = resultado[indice]
+                if atual.get("tool_call_id") in leituras:
+                    continue
                 texto = atual.get("content")
                 if (isinstance(texto, str) and len(texto.encode("utf-8")) > 7200
                         and "Arquivo original:" not in texto[-230:]):
@@ -121,7 +159,12 @@ def compactar_trilha(mensagens, arquivar):
 
         from tarefa_pendente import acoes
         linhas = []
-        for acao in acoes(anterior, limite=5):
+        # Leituras do arquivo e atualizações do plano não são achados.
+        for acao in acoes(anterior, limite=12):
+            if acao["ferramenta"] in LEITURAS_CONTEXTO or acao["ferramenta"] == "atualizar_plano":
+                continue
+            if len(linhas) == 5:
+                break
             args = acao["argumentos"][:180]
             recibo = acao.get("resultado", "").replace("\n", " ")[:190]
             linhas.append(f"- {acao['ferramenta']} {args} — {recibo}")
@@ -144,7 +187,7 @@ def compactar_trilha(mensagens, arquivar):
 def registro_para_revisao(mensagens):
     """O verificador recebe fatos recentes, não a persona e logs brutos do agente."""
     from saida_ferramentas import truncar_meio
-    from tarefa_pendente import acoes
+    from tarefa_pendente import MARKER as PENDENTE, acoes
     falas = [
         {"role": "user", "content": truncar_meio(m["content"], 750)}
         for m in mensagens
@@ -154,7 +197,7 @@ def registro_para_revisao(mensagens):
         {"role": m["role"], "content": truncar_meio(m["content"], 750)}
         for m in mensagens[1:]
         if isinstance(m.get("content"), str) and m["content"].startswith(
-            ("EVIDÊNCIAS DE TAREFA PENDENTE", "CONTEXTO COMPACTADO DA CONVERSA", _MARCADOR_TRILHA))
+            (PENDENTE, "CONTEXTO COMPACTADO DA CONVERSA", _MARCADOR_TRILHA))
     ][-3:]
     evidencias = acoes(mensagens, limite=10)
     if evidencias:

@@ -280,6 +280,13 @@ class Motor:
         argumentos = assinatura_argumentos(c.argumentos)
         if c.nome in {"ler_arquivo", "ler_arquivos", "inspecionar_projeto", "buscar_no_projeto", "revisar_mudancas"}:
             argumentos = f"arquivos:{self._revisao_mutacoes}:{argumentos}"
+        if c.nome in {"contexto_recuperar", "contexto_ler_mensagem"}:
+            import contexto_chat
+            try:
+                argumentos = json.dumps(contexto_chat.argumentos_recuperacao(c.nome, c.args()),
+                                        sort_keys=True, ensure_ascii=False)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                pass  # O executor reporta argumentos inválidos pelo caminho usual.
         if c.nome in {"programacao_executar", "programacao_testar_mudanca"} or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
             # Mesmo teste após corrigir a cópia é trabalho novo, não duplicação.
             try:
@@ -316,6 +323,12 @@ class Motor:
         self._log(f"'{c.nome}' com os mesmos argumentos já rodou neste turno, "
                   f"recusando repetição.")
         anterior = self._resultados_anteriores.get(assinatura, "")
+        if c.nome in {"contexto_recuperar", "contexto_ler_mensagem"}:
+            return Execucao(
+                nome=c.nome, id_chamada=c.id, argumentos=c.args(), repetida=True,
+                resultado=ferramentas.ResultadoFerramenta(
+                    texto="Esta página já foi entregue. Use o resultado anterior ou avance pelo cursor.",
+                    ok=False, mudou=False, erro="repetida"))
         detalhe = ("\nResultado anterior: " + anterior[:1600]) if anterior else ""
         return Execucao(
             nome=c.nome, id_chamada=c.id, argumentos=c.args(), repetida=True,

@@ -53,3 +53,31 @@ def test_status_da_sessao_com_trabalho_ativo_conta_como_espera():
     publicando = dict(ok=True, publicacao=dict(estado='publicando'))
     assert trabalho_ativo('programacao_status', json.dumps(publicando))
     assert not trabalho_ativo('programacao_status', json.dumps(dict(ok=True, trabalhos='x')))
+
+
+
+def test_reescrever_plano_reler_arquivo_e_repetir_busca_nao_simulam_progresso():
+    from types import SimpleNamespace
+    from orcamento_agente import evidencias_do_lote
+
+    def execucao(nome, texto, **args):
+        return SimpleNamespace(nome=nome, argumentos=args, repetida=False,
+                               resultado=SimpleNamespace(ok=True, texto=texto))
+
+    for codigo in (False, True):
+        orcamento = OrcamentoAgente()
+        for volta in range(9):
+            terminal = execucao("executar_terminal",
+                               f"Código de saída: 0\nTempo: {volta} s\nSaída:\nNenhum resultado",
+                               comando=f"busca {volta}")
+            plano = execucao("atualizar_plano", f"Plano {volta}", plano=[{"passo": str(volta)}])
+            arquivo = execucao("contexto_recuperar", json.dumps(
+                {"trechos": [{"indice": 0, "mensagem": "mesmo histórico"}]}),
+                arquivo="a" * 64, inicio=0, limite=volta + 4)
+            evidencias, aguardando = evidencias_do_lote([terminal, plano, arquivo], codigo=codigo)
+            assert orcamento.registrar(evidencias, aguardando=aguardando) is (volta == 0)
+        assert orcamento.interromper()
+        nova = execucao("contexto_recuperar", '{"trechos":[{"indice":1}]}', arquivo="a" * 64, inicio=1)
+        evidencias, aguardando = evidencias_do_lote([nova], codigo=codigo)
+        assert orcamento.registrar(evidencias, aguardando=aguardando)
+        assert not orcamento.interromper()

@@ -5584,6 +5584,7 @@ def conversar_com_ferramentas(
         # virava final. Com o while, cada retry de truncamento "ganha" uma
         # iteração extra (o teto sobe em MAX_RETRIES_TRUNCAMENTO).
         volta = 0
+        inicio_foco = 0
         contexto_horario = turno[0].get("content") if turno and turno[0].get("role") == "system" else None
         chave_cache = llm.chave_cache_conversa(_chat_do_turno(canal))
 
@@ -5613,6 +5614,7 @@ def conversar_com_ferramentas(
             # serializada pela ponte web, depois deste turno.
             entradas = web_turno_drenar(cid_interativo) if cid_interativo else ()
             if entradas:
+                inicio_foco = len(motor.execucoes)
                 orcamento.nova_instrucao()
                 forcadas = intervencoes_sem_avanco = respostas_malformadas = 0
                 motor.bloqueios_temporarios.clear()
@@ -5689,13 +5691,23 @@ def conversar_com_ferramentas(
             stream_visual_imediato = (
                 not turno_codigo and not usou_ferramenta and not pendente_anterior)
             contexto_cfg = llm.rota(rota_nome)
-            catalogo_modelo = _catalogo_com_comentario(catalogo, inicial=(volta == 0))
+            disponiveis = catalogo
+            if not turno_codigo and not ferramentas.CATALOGO_COMPLETO:
+                desde_instrucao = motor.execucoes[inicio_foco:]
+                if sum(e.nome == "executar_terminal" and not e.repetida for e in desde_instrucao) >= 2:
+                    # O catálogo cheio segue disponível no executor. O modelo
+                    # recebe as operações já usadas e pode descobrir as demais.
+                    disponiveis = mesa_ferramentas.esquemas_para_trabalho_local(
+                        catalogo, set(mesa.abertas) - _abertas_antes,
+                        (e.nome for e in desde_instrucao))
+            catalogo_modelo = _catalogo_com_comentario(disponiveis, inicial=(volta == 0))
             catalogo_modelo = _filtrar_bloqueios_temporarios(
                 catalogo_modelo, motor.bloqueios_temporarios)
             turno = compactar_trilha(turno, contexto_chat.arquivar_verificado)
             turno, contexto_estado = contexto_chat.prepare(
                 turno, catalogo_modelo, contexto_cfg.modelo, contexto_cfg.max_tokens or 10000,
-                key=cid_interativo or "normal", progress=on_progresso, cancelamento=sinal_geracao)
+                key=cid_interativo or "normal", progress=on_progresso, cancelamento=sinal_geracao,
+                economizar_historico=usou_ferramenta)
             _avisar_progresso(on_progresso, "contexto", **contexto_estado)
             parametros_raciocinio = _raciocinio_para_codigo(
                 motor.execucoes, rota_nome,
@@ -5829,7 +5841,7 @@ def conversar_com_ferramentas(
                         revisao = {"continuar": False, "desfecho": "concluido",
                                    "tarefa_encerrada": True, "texto": texto_do_turno}
                     else:
-                        registro = registro_para_revisao(turno) if turno_codigo else turno
+                        registro = registro_para_revisao(turno)
                         revisao = politica_agente.revisar_se_preciso(
                             pedido_cru, texto_do_turno, registro, rota_nome,
                             execucoes=motor.execucoes,
@@ -5993,11 +6005,8 @@ def conversar_com_ferramentas(
             bloqueadas = motor.atualizar_bloqueios_temporarios(execucoes)
             print(f"[TEMPO] volta {volta + 1}: ferramentas rodaram em "
                   f"{time.monotonic() - _t_volta:.1f}s")
-            if turno_codigo:
-                recibos = mensagens_economicas(motor.mensagens(execucoes, integral=True), saidas_recebidas)
-                turno.extend(recibos_para_modelo(recibos, contexto_chat.arquivar_verificado))
-            else:
-                turno.extend(mensagens_economicas(motor.mensagens(execucoes), saidas_recebidas))
+            recibos = mensagens_economicas(motor.mensagens(execucoes, integral=True), saidas_recebidas)
+            turno.extend(recibos_para_modelo(recibos, contexto_chat.arquivar_verificado, execucoes=execucoes))
             if instrucao_nova():
                 usou_ferramenta = motor.usou_ferramenta
                 catalogo = motor.catalogo

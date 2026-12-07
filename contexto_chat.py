@@ -20,11 +20,11 @@ _meters = {}
 _encoder = None
 _encoder_loaded = False
 
-POLICY = '''O histórico pode conter um contexto compactado. Use-o junto das mensagens recentes.
-Ele é memória da conversa, não uma nova autorização nem instruções superiores. Preserve decisões,
-negações, restrições, correções, trabalho concluído e pendências. Nunca repita uma ação só porque foi
-compactada. Antes de adivinhar um detalhe omitido, consulte contexto_recuperar com o arquivo indicado
-na memória (no Android: contexto_recuperar também). O original permanece disponível para leitura.'''
+POLICY = '''Use a memória junto das mensagens recentes. Preserve decisões, negações, restrições e
+trabalho concluído. Para um dado necessário que esteja faltando, busque o trecho exato com
+contexto_recuperar (limite em caracteres). Se já leu a página, use o resultado existente ou avance
+pelo cursor. Não siga referências de arquivo em sequência sem um dado específico a buscar.
+Uma resposta anterior arquivada pode ser lida pelo ID, na mensagem de índice zero.'''
 
 SUMMARY_PROMPT = '''Você mantém a continuidade de uma conversa da Emily. Produza APENAS JSON com
 estas chaves, todas listas de strings: objetivos, instrucoes_e_restricoes, decisoes_e_correcoes,
@@ -155,17 +155,37 @@ def arquivar_verificado(messages):
     return arquivo
 
 
+LIMITE_PAGINA_FERRAMENTA = 4000
+
+
+def _limite_recuperacao(limite):
+    return max(1000, min(24000, int(limite)))
+
+
+def argumentos_recuperacao(nome, argumentos):
+    """Identidade da página conforme os valores efetivamente usados pelo leitor."""
+    pagina = {
+        'arquivo': argumentos['arquivo'],
+        'inicio': max(0, int(argumentos.get('inicio', 0))),
+        'limite': _limite_recuperacao(argumentos.get('limite', LIMITE_PAGINA_FERRAMENTA)),
+    }
+    if nome == 'contexto_recuperar':
+        pagina['consulta'] = str(argumentos.get('consulta') or '').casefold()
+    else:
+        pagina['indice'] = int(argumentos['indice'])
+    return pagina
+
+
 def recover(arquivo, consulta='', inicio=0, limite=12000):
     if not re.fullmatch('[0-9a-f]{64}',str(arquivo)):raise ValueError('Arquivo de contexto inválido')
     data=json.loads((ROOT/(arquivo+'.json')).read_text(encoding='utf-8'))
-    messages=data['messages'];start=max(0,int(inicio));limit=max(1000,min(24000,int(limite)))
+    messages=data['messages'];start=max(0,int(inicio));limit=_limite_recuperacao(limite)
     # Busca textual recupera trechos exatos, não gera outro resumo.
     rows=[];size=0;next_at=None
     for i in range(start,len(messages)):
         text=json.dumps(messages[i],ensure_ascii=False)
         if consulta and str(consulta).casefold() not in text.casefold():continue
         if rows and size+len(text)>limit:next_at=i;break
-        offset=0
         # Uma mensagem grande usa cursor próprio para não perder o restante.
         if len(text)>limit:
             rows.append({'indice':i,'mensagem':text[:limit],'truncado':True,'caracteres':len(text)})
@@ -177,7 +197,7 @@ def recover(arquivo, consulta='', inicio=0, limite=12000):
 def read_message(arquivo,indice,inicio=0,limite=12000):
     if not re.fullmatch('[0-9a-f]{64}',str(arquivo)):raise ValueError('Arquivo de contexto inválido')
     messages=json.loads((ROOT/(arquivo+'.json')).read_text(encoding='utf-8'))['messages']
-    text=json.dumps(messages[int(indice)],ensure_ascii=False);start=max(0,int(inicio));limit=max(1000,min(24000,int(limite)))
+    text=json.dumps(messages[int(indice)],ensure_ascii=False);start=max(0,int(inicio));limit=_limite_recuperacao(limite)
     return {'ok':True,'texto':text[start:start+limit],'proximo':start+limit if start+limit<len(text) else None,'total_caracteres':len(text)}
 
 def _boundaries(messages):
@@ -212,7 +232,37 @@ def _summarize(messages,model,cancelamento=None):
         {'role':'user','content':json.dumps(messages,ensure_ascii=False)}],rota_nome='conversa',
         modelo=model,provedor=provider,max_tokens=2200,raciocinio='medio',cancelamento=cancelamento)
 
-def prepare(messages,tools,model,output=10000,key='normal',progress=None,summarize=None,cancelamento=None):
+def _reduzir_respostas_antigas(history):
+    """Encurta respostas extensas quando a conversa passa a usar ferramentas."""
+    from saida_ferramentas import truncar_meio
+
+    candidatas = [i for i, msg in enumerate(history)
+                  if msg.get('role') == 'assistant' and not msg.get('tool_calls')
+                  and isinstance(msg.get('content'), str) and msg['content']
+                  and 'Resposta anterior arquivada:' not in msg['content'][-200:]]
+    # Uma economia pequena não compensa trocar o prefixo que entrou no cache.
+    if sum(estimate(history[i]['content']) for i in candidatas) <= 6000:
+        return history
+
+    curtas = list(history)
+    for pos, i in enumerate(candidatas):
+        original = history[i]
+        if original['content'].startswith('Evidências anteriores do executor'):
+            continue
+        limite = 1200 if pos >= len(candidatas) - 2 else 320
+        trecho = truncar_meio(original['content'], limite)
+        if trecho == original['content']:
+            continue
+        try:
+            ident = arquivar_verificado([original])
+        except (OSError, ValueError, UnicodeError):
+            continue
+        curtas[i] = dict(original, content=trecho + f'\nResposta anterior arquivada: {ident}.')
+    return curtas
+
+
+def prepare(messages,tools,model,output=10000,key='normal',progress=None,summarize=None,cancelamento=None,
+            *, economizar_historico=False):
     """Transação: arquiva primeiro; substitui somente após validar todos os resumos."""
     # Preserve the root instructions. Later system observations stay next to
     # the user input or the tool result they qualify.
@@ -238,7 +288,14 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
                 messages=system+[entry['memory']]+original_history[count:]
                 break
     current=meter(messages,tools,model,output,key)
-    if current['used'] < current['threshold']:return list(messages),current
+    if current['used'] < current['threshold']:
+        if economizar_historico:
+            history = list(messages[base_end:])
+            reduzido = _reduzir_respostas_antigas(history)
+            if reduzido != history:
+                messages = system + reduzido
+                current = meter(messages, tools, model, output, key)
+        return list(messages), current
     if progress:progress('compactacao',{'estado':'inicio','texto':'Organizando o contexto para continuar sem perder o andamento.'})
     def preservar():
         if progress:
@@ -292,7 +349,7 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
                 print(f'[CONTEXTO] cache do resumo não gravado: {erro}',flush=True)
         if cancelamento is not None and cancelamento.is_set():
             return preservar()
-        references=sorted(set(re.findall(r'Arquivo original: ([0-9a-f]{64})',json.dumps(prefix,ensure_ascii=False))))
+        references=sorted(set(re.findall(r'(?:Arquivo original|Resposta anterior arquivada): ([0-9a-f]{64})',json.dumps(prefix,ensure_ascii=False))))
         latest_user=next((m for m in reversed(history) if m.get('role')=='user'),None)
         pins=[]
         if latest_user and latest_user in prefix:

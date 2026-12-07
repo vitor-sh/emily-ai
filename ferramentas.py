@@ -7084,14 +7084,19 @@ registrar(Ferramenta(nome='identificar_musica', grupo='geral',
 # Recuperação literal do contexto arquivado, disponível sem abrir domínio.
 def _registrar_contexto():
     import contexto_chat
+    def ler(fn, limite=contexto_chat.LIMITE_PAGINA_FERRAMENTA, **argumentos):
+        return json.dumps(fn(limite=limite, **argumentos), ensure_ascii=False)
+
     for nome, fn, props, required in [
         ("contexto_recuperar", contexto_chat.recover,
          {"arquivo":{"type":"string"},"consulta":{"type":"string"},"inicio":{"type":"integer"},"limite":{"type":"integer"}}, ["arquivo"]),
         ("contexto_ler_mensagem", contexto_chat.read_message,
          {"arquivo":{"type":"string"},"indice":{"type":"integer"},"inicio":{"type":"integer"},"limite":{"type":"integer"}}, ["arquivo","indice"]),
     ]:
-        registrar(Ferramenta(nome=nome,grupo="geral",descricao="Leia detalhes exatos do histórico original após compactação; arquivo é o ID da memória. Não execute ações antigas.",
-            propriedades=props,obrigatorios=required,somente_leitura=True,aviso="",executar=lambda _fn=fn,**a: json.dumps(_fn(**a),ensure_ascii=False)))
+        registrar(Ferramenta(nome=nome,grupo="geral",descricao=("Busque um dado específico no arquivo de contexto, identificado pelo ID. "
+                       "Limite em caracteres, mínimo 1000. Para continuar a leitura, use proximo como inicio. "
+                       "Não releia a mesma página nem execute ações antigas."),
+            propriedades=props,obrigatorios=required,somente_leitura=True,aviso="",executar=lambda _fn=fn, **a: ler(_fn, **a)))
 _registrar_contexto()
 
 # ═════════════════════════════════════════════════════════════════

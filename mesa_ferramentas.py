@@ -180,6 +180,20 @@ NUCLEO_DISCORD = (
 GRUPOS_FORA_DA_BUSCA = frozenset({"code"})
 
 
+def esquemas_para_trabalho_local(catalogo, descobertas, usadas):
+    """Mantém operações locais e descoberta quando a tarefa já está no terminal."""
+    nomes = set(NUCLEO_PROGRAMACAO) | {
+        NOME_BUSCA, "contexto_ler_mensagem", "descobrir_comando",
+        "cancelar_terminal", "pedir_permissoes_chat", "restaurar_ponto",
+    }
+    nomes.update(descobertas)
+    nomes.update(usadas)
+    if not any(esquema.get("function", {}).get("name") == NOME_BUSCA for esquema in catalogo):
+        return catalogo
+    return [esquema for esquema in catalogo
+            if esquema.get("function", {}).get("name") in nomes]
+
+
 def nomes_do_grupo(grupo: str) -> List[str]:
     import ferramentas
     return ferramentas.nomes_do_grupo(grupo)
@@ -217,7 +231,7 @@ def esquema_busca(dominios: Sequence[str] = (), ocultas: Sequence[str] = ()) -> 
     direto (a mesa carrega a ferramenta permitida chamada pelo nome).
     """
     dominios = sorted(set(dominios))
-    texto_dominio = (" Ou passe 'dominio' para trazer um conjunto inteiro: "
+    texto_dominio = (" Ou restrinja a busca pelo tipo de ferramenta com 'dominio': "
                      + ", ".join(dominios) + ".") if dominios else ""
     if ocultas:
         texto_dominio += (" Também existem, e podem ser chamadas direto pelo nome: "
@@ -226,7 +240,7 @@ def esquema_busca(dominios: Sequence[str] = (), ocultas: Sequence[str] = ()) -> 
         "consulta": {"type": "string",
                      "description": "O que você precisa fazer, em poucas palavras."},
         "limite": {"type": "integer",
-                   "description": f"Quantas trazer (padrão {LIMITE_BUSCA})."},
+                   "description": f"Quantas ferramentas carregar (padrão {LIMITE_BUSCA})."},
     }
     if dominios:
         props["dominio"] = {"type": "string", "enum": dominios}
@@ -320,26 +334,34 @@ class Mesa:
         if nome == NOME_ABRIR and not dominio:
             dominio = str(args.get("consulta") or "").strip().lower()
 
-        if dominio:
-            if dominio not in self.dominios:
-                existentes = ", ".join(sorted(self.dominios)) or "nenhum"
-                return (f"O conjunto '{dominio}' não está disponível neste canal. "
-                        f"Disponíveis: {existentes}. Busque pelo que precisa com 'consulta'.")
-            novos = self.abrir(self.dominios[dominio])
-            print(f"[{self.rotulo}] domínio '{dominio}' aberto ({len(novos)} ferramentas)")
-            return (f"Pronto: as ferramentas de '{dominio}' estão disponíveis agora "
-                    f"({len(self.dominios[dominio])}). Chame a que resolve o pedido.")
-
         consulta = str(args.get("consulta") or "").strip()
-        if not consulta:
-            return "Diga em 'consulta' o que você precisa fazer."
         try:
             limite = int(args.get("limite") or LIMITE_BUSCA)
         except (TypeError, ValueError):
             limite = LIMITE_BUSCA
         limite = max(1, min(LIMITE_BUSCA_MAX, limite))
-        achadas = _indice_global().buscar(consulta, limite,
-                                          dentro=self.permitidas - self.ocultas)
+        if dominio:
+            if dominio not in self.dominios:
+                existentes = ", ".join(sorted(self.dominios)) or "nenhum"
+                return (f"O conjunto '{dominio}' não está disponível neste canal. "
+                        f"Disponíveis: {existentes}. Busque pelo que precisa com 'consulta'.")
+            nomes = self.dominios[dominio]
+            if nome == NOME_ABRIR or (not consulta and not args.get("limite")):
+                novos = self.abrir(nomes)
+                print(f"[{self.rotulo}] domínio '{dominio}' aberto ({len(novos)} ferramentas)")
+                return (f"Pronto: as ferramentas de '{dominio}' estão disponíveis agora. "
+                        "Chame a que resolve o pedido.")
+            if not consulta:
+                novos = self.abrir([n for n in nomes if not self.tem(n)][:limite])
+                carregadas = ", ".join(novos) or "nenhuma nova"
+                return (f"Ferramentas carregadas de '{dominio}': {carregadas}. "
+                        "Para carregar só a ferramenta certa, busque com 'consulta' ou chame "
+                        "diretamente pelo nome. Disponíveis no domínio: " + ", ".join(nomes))
+
+        if not consulta:
+            return "Diga em 'consulta' o que você precisa fazer."
+        escopo = set(self.dominios[dominio]) if dominio else self.permitidas - self.ocultas
+        achadas = _indice_global().buscar(consulta, limite, dentro=escopo)
         if not achadas:
             return (f"Nenhuma ferramenta casou com '{consulta}'. Tente outras palavras, "
                     "ou resolva com o terminal/as ferramentas que já estão disponíveis.")

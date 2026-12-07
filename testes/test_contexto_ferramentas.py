@@ -237,3 +237,93 @@ def test_orcamento_padrao_comporta_consultas_em_varias_etapas(monkeypatch):
         assert reserva.restantes > 0
 
     checar()
+
+
+
+def test_pagina_recuperada_vai_inteira_uma_vez_sem_criar_outra_copia(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import contexto_chat
+    from contexto_ferramentas import compactar_trilha, recibos_para_modelo
+    from saida_ferramentas import normalizar_pares
+
+    monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
+    pagina = json.dumps({"ok": True, "arquivo": "a" * 64, "total": 8, "proximo": 2,
+                         "trechos": [{"indice": 1, "mensagem": "diagnóstico " * 2000}]})
+    chamada, resposta = _troca(1, pagina)
+    chamada["tool_calls"][0]["function"]["name"] = "contexto_recuperar"
+    execucao = SimpleNamespace(id_chamada="c1", nome="contexto_recuperar")
+    recibo, = recibos_para_modelo([resposta], contexto_chat.arquivar_verificado, execucoes=[execucao])
+
+    assert compactar_trilha([chamada, recibo], contexto_chat.arquivar_verificado)[-1] == resposta
+    trilha = compactar_trilha([chamada, recibo, *_troca(2, "teste passou")],
+                              contexto_chat.arquivar_verificado)
+    assert normalizar_pares(trilha) == trilha
+    dados = json.loads(trilha[1]["content"])
+    assert dados["proximo"] == 2 and dados["arquivo"] == "a" * 64
+    assert "trechos" not in dados and not list(tmp_path.glob("*.json"))
+
+
+def test_historico_extenso_e_reduzido_sem_perder_pedidos_humanos(tmp_path, monkeypatch):
+    import contexto_chat
+
+    monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
+    humano = {"role": "user", "content": "Procure o arquivo de configuração, sem editar."}
+    antiga = {"role": "assistant", "content": "relatório detalhado " * 3000}
+    atual = {"role": "user", "content": "Confirme o nome exato."}
+    trilha = [{"role": "system", "content": "Instruções"}, humano, antiga, atual]
+    trilha.extend(_troca(1, "resultado novo"))
+
+    argumentos = {"tools": [], "model": "cx/gpt-6.2-sol", "economizar_historico": True}
+    curta, medidor = contexto_chat.prepare(trilha, **argumentos)
+    assert curta[1] == humano and curta[3] == atual and curta[-2:] == trilha[-2:]
+    assert medidor["used"] < contexto_chat.estimate(trilha) / 3
+    arquivo = curta[2]["content"].rsplit(" ", 1)[-1].rstrip(".")
+    original = contexto_chat.read_message(arquivo, 0, limite=24000)
+    assert original["texto"].startswith('{"role": "assistant", "content": "relatório detalhado')
+    assert original["proximo"] is not None and trilha[2] == antiga
+    assert contexto_chat.prepare(curta, **argumentos)[0] == curta
+
+
+def test_limites_equivalentes_nao_releem_a_mesma_pagina():
+    from laco_ferramentas import Motor
+    from llm import ChamadaFerramenta
+
+    motor = Motor(catalogo=[], rotulo="TESTE")
+    arquivo = "a" * 64
+    def chamada(ident, **args):
+        return ChamadaFerramenta(ident, "contexto_recuperar", json.dumps(dict(arquivo=arquivo, **args)))
+
+    assert motor._barrar_repetida(chamada("a", limite=12, consulta="Teste")) is None
+    assert motor._barrar_repetida(chamada("b", limite=4, inicio=0, consulta="teste")).repetida
+    assert motor._barrar_repetida(chamada("c", limite=8, inicio=1, consulta="teste")) is None
+
+
+
+def test_busca_por_dominio_respeita_limite_e_nao_bloqueia_ferramentas_ocultas():
+    import mesa_ferramentas as mf
+
+    mesa = mf.mesa_geral()
+    anteriores = {e["function"]["name"] for e in mesa.esquemas()}
+    resposta = mesa.tratar(mf.NOME_BUSCA, {"dominio": "programacao", "limite": 8})
+    novas = {e["function"]["name"] for e in mesa.esquemas()} - anteriores
+    assert len(novas) == 8
+    restantes = set(mesa.dominios["programacao"]) - novas - anteriores
+    assert restantes and all(mesa.permite(n) and n in resposta for n in restantes)
+
+    mesa = mf.mesa_geral()
+    mesa.tratar(mf.NOME_BUSCA, {"dominio": "programacao", "consulta": "listar sessões", "limite": 1})
+    assert len(mesa.abertas) == 1 and mesa.abertas[0].startswith("programacao_")
+
+
+def test_catalogo_durante_trabalho_local_mantem_descoberta_e_permissoes():
+    import mesa_ferramentas as mf
+
+    mesa = mf.mesa_geral()
+    mesa.tratar(mf.NOME_BUSCA, {"dominio": "programacao", "limite": 2})
+    completos = mesa.esquemas()
+    locais = mf.esquemas_para_trabalho_local(completos, mesa.abertas, ["abrir_pasta"])
+    nomes = {e["function"]["name"] for e in locais}
+    assert set(mesa.abertas) <= nomes
+    assert {"executar_terminal", "pedir_permissoes_chat", "abrir_pasta", mf.NOME_BUSCA} <= nomes
+    assert "controlar_tomada" not in nomes and mesa.permite("controlar_tomada")
+    assert len(locais) < len(completos) / 2

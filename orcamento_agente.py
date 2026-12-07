@@ -39,13 +39,36 @@ def evidencias_do_lote(execucoes, *, codigo=False):
         nome = execucao.nome
         texto = execucao.resultado.texto or ""
         argumentos = execucao.argumentos or {}
+        if nome == "atualizar_plano":
+            continue  # O plano registra o avanço, o próprio texto não o comprova.
+        if nome in {"contexto_recuperar", "contexto_ler_mensagem"}:
+            # Alterar o tamanho ou filtro da mesma página não produz avanço.
+            try:
+                arquivo = argumentos["arquivo"]
+                dados = json.loads(texto)
+                if nome == "contexto_recuperar":
+                    paginas = [(linha["indice"], 0) for linha in dados["trechos"]]
+                else:
+                    inicio = max(0, int(argumentos.get("inicio", 0)))
+                    paginas = [(int(argumentos["indice"]), inicio)] if dados["texto"] else []
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            for pagina in paginas:
+                assinatura = json.dumps([arquivo, pagina], ensure_ascii=False)
+                evidencias.append(hashlib.sha256(assinatura.encode()).digest())
+            continue
         if nome in {"executar_terminal", "processo_ler"}:
             if texto.startswith("Processo ainda rodando, sessao_id: "):
                 aguardando = True
             if texto.startswith(("Processo ainda rodando, sessao_id: ", "Código de saída: ")):
                 # A linha com duração muda a cada leitura sem mudar o trabalho.
                 linhas = texto.split("\n", 2)
-                texto = "\n".join(linhas[::2])
+                if len(linhas) > 1 and linhas[1].startswith("Tempo: "):
+                    texto = "\n".join(linhas[::2])
+            # Comandos diferentes que voltam ao mesmo estado e à mesma saída
+            # não renovam a busca. Entradas interativas continuam distintas.
+            escopo = ("pasta", "sessao_id", "entrada", "enviar")
+            argumentos = {chave: argumentos[chave] for chave in escopo if argumentos.get(chave)}
         if nome in STATUS_PROGRAMACAO:
             if trabalho_ativo(nome, texto):
                 aguardando = True
@@ -69,7 +92,8 @@ def evidencias_do_lote(execucoes, *, codigo=False):
             # Duas consultas com filtros diferentes que devolvem o mesmo
             # resultado não são dois avanços. Preserve o escopo de arquivos.
             argumentos = {chave: argumentos[chave] for chave in (
-                "caminho", "arquivo", "sessao", "trabalho", "projeto",
+                "caminho", "arquivo", "sessao", "trabalho", "projeto", "pasta",
+                "sessao_id", "entrada", "enviar",
             ) if chave in argumentos}
         assinatura = json.dumps([nome, argumentos, texto], sort_keys=True, default=str)
         evidencias.append(hashlib.sha256(assinatura.encode()).digest())
