@@ -69,10 +69,10 @@ def test_cancelamento_salva_ponto_em_vez_de_apagar(tmp_path, monkeypatch):
                             execucoes=[_exec("programacao_status", {"sessao": "s9"})])
     antes = list(modelo.historico)
     try:
-        texto = modelo._encerrar_por_cancelamento("", "", motor, "k3", hist + [], hist)
+        texto = modelo._encerrar_por_cancelamento(motor, "k3", hist + [], hist)
     finally:
         modelo.historico[:] = antes
-    assert "Parei aqui" in texto
+    assert texto == ""
     msg = tp.restore("k3", hist)
     assert msg and "s9" in msg["content"]
 

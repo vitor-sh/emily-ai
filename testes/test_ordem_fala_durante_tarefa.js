@@ -92,6 +92,28 @@ w.novaMsg('user', 'e aí?');
 w._recolherAtividade();
 assert.deepEqual(ordem(), ['user:outra tarefa', 'user:e aí?']);
 
+// Parar conserva os passos, inclusive o que estava sem resultado.
+fluxo.innerHTML = '';
+w.ESTADO.trechosAtividade = []; w.ESTADO.progresso = null;
+w.novaMsg('user', 'Refatore o projeto');
+w.progresso('inicio');
+w.progresso('ferramenta', { nome: 'ler_arquivo', args: { caminho: 'app.py' } });
+w.progresso('resultado', { nome: 'ler_arquivo', ok: true, resultado: 'arquivo lido' });
+w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'pytest -q' } });
+w.progresso('parada');
+const parado = w.ESTADO.progresso;
+assert.ok(parado.isConnected);
+assert.ok(parado.classList.contains('aberto'));
+assert.match(parado.textContent, /Interrompido antes do resultado/);
+assert.match(parado.textContent, /Concluído/);
+assert.equal(w.$$('.de-emily', fluxo).length, 0);
+w.progresso('inicio');
+w.progresso('ferramenta', { nome: 'ler_arquivo' });
+assert.notEqual(w.ESTADO.progresso, parado);
+assert.ok(parado.isConnected);
+w.progresso('fim');
+assert.equal(parado.isConnected, false);
+
 async function testarEnvio() {
   const avisos = [];
   w.perguntaNoComposer = () => null;

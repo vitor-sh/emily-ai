@@ -620,8 +620,13 @@ def execute(operation, args=None, progress=None):
             if operation == 'cancelar':
                 jid=args.get('trabalho')
                 if jid not in data['jobs']: raise ValueError('Trabalho não encontrado.')
-                path=folder/f'{jid}.json'; job=json.loads(path.read_text());job['cancelar']=True;save(path,job)
-                return dict(ok=True,mensagem='Cancelamento solicitado; confira status.')
+                path = folder / f'{jid}.json'
+                job = json.loads(path.read_text())
+                if job['estado'] in {'iniciando', 'executando'}:
+                    # Sinal próprio para não perder a parada quando o worker
+                    # grava a mudança de fase ao mesmo tempo.
+                    path.with_suffix('.cancel').touch()
+                return dict(ok=True, mensagem='Cancelamento solicitado; confira status.')
             if operation == 'android': return android(folder,data,args)
             if operation == 'ver_imagem':
                 import base64, modelo

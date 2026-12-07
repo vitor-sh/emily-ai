@@ -89,30 +89,28 @@ def test_botao_parar_aborta_o_que_falta_e_para_o_turno(monkeypatch):
     assert len(motor.mensagens(ex))==3  # todo tool_call tem resultado
 
 
-def test_cancelar_turno_fecha_com_marca(monkeypatch):
-    import modelo as m, llm, ferramentas as f, politica_agente as p, json
-    tool=f.Ferramenta(nome='teste_cancela_turno',descricao='t',grupo='geral',somente_leitura=True,
-                      executar=lambda: m.cancelar_turno() or 'ok')
-    monkeypatch.setitem(f.CATALOGO,tool.nome,tool)
-    monkeypatch.setattr(f,'esquemas_com_dominios',lambda *a,**kw:[{'type':'function','function':{'name':tool.nome,'parameters':{'type':'object','properties':{}}}}])
-    for name in ['_registrar_memoria_unificada','_envelhecer_dominios','registrar_ferramenta_executada']:
-        monkeypatch.setattr(m,name,lambda *a,**kw:None)
-    monkeypatch.setattr(m,'_mensagens_para_turno',lambda extra='':[])
-    monkeypatch.setattr(m,'_memoria_unificada_ativa',lambda:True)
-    pedidos=[]
-    class Flow:
-        preambulo=''
-        def __init__(self):self.chamadas=[llm.ChamadaFerramenta(id='1',nome=tool.nome,argumentos='{}')]
-        def quer_ferramenta(self):return True
-    monkeypatch.setattr(llm,'chamar_com_ferramentas',lambda *a,**kw:pedidos.append(1) or Flow())
-    antes=m.historico.copy()
+def test_cancelar_turno_fecha_sem_resposta_e_sem_repetir_a_chamada(monkeypatch):
+    import llm
+    import modelo as m
+
+    pedidos = []
+
+    def chamada(*args, **kwargs):
+        pedidos.append(1)
+        m.cancelar_turno()
+        raise llm.ErroTransporte("Fluxo fechado")
+
+    monkeypatch.setattr(m, "_mensagens_para_turno", lambda *a, **kw: [])
+    monkeypatch.setattr(llm, "chamar_com_ferramentas", chamada)
+    antes = m.historico.copy()
     try:
         m.historico.clear()
-        r=m.conversar_com_ferramentas('Faz uma tarefa longa.',canal='web')
-        assert 'Parei aqui' in r and len(pedidos)==1
-        assert any('interrompeu a tarefa' in str(x.get('content')) for x in m.historico)
+        assert m.conversar_com_ferramentas("Faz uma tarefa longa.", canal="web") == ""
+        assert len(pedidos) == 1
+        assert any("interrompeu a tarefa" in str(x.get("content")) for x in m.historico)
+        assert not any(x.get("role") == "assistant" for x in m.historico)
     finally:
-        m.historico[:]=antes
+        m.historico[:] = antes
         m.turno_cancelado.clear()
 
 

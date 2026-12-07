@@ -387,3 +387,52 @@ def test_cartao_antigo_nao_consumira_resposta_apos_mudanca_de_pedido(monkeypatch
         assert "respondida" not in p
     finally:
         modelo.web_turno_liberar(cid)
+
+
+
+def test_parar_sinaliza_antes_de_esperar_limpeza_e_preserva_pedido(monkeypatch, tmp_path):
+    import conversas
+    import interface_web
+    import modelo
+    import voz
+
+    monkeypatch.setattr(conversas, "ARQUIVO", tmp_path / "conversas.json")
+    monkeypatch.setattr(conversas, "_cache", None)
+    monkeypatch.setattr(conversas, "_cache_id", None)
+    cid = conversas.criar("Refatore a função")
+    conversas.acrescentar(cid, "user", "Refatore a função")
+    eventos = []
+    limpar = threading.Event()
+    j = interface_web.JanelaEmily.__new__(interface_web.JanelaEmily)
+    monkeypatch.setattr(interface_web, "_api_registrada", None)
+    j._cid = cid
+    j._push = lambda evento, dados: eventos.append((evento, dados))
+    api = interface_web.Api(j)
+    assert modelo.web_turno_receber(cid, "Refatore a função") == "novo"
+    j._turno_ao_vivo_iniciar(cid)
+    id_turno = modelo.web_turno_id(cid)
+
+    def cleanup():
+        limpar.wait(3)
+        api._parada_recursos.set()
+
+    monkeypatch.setattr(api, "_cancelar_recursos_chat", cleanup)
+    try:
+        assert api.parar_tudo(id_turno) == {"ok": True, "turno": True}
+        assert modelo.turno_cancelado.is_set() and voz.parar_fala.is_set()
+        assert not api._parada_recursos.is_set()
+        assert api.continuar_turno_parado(cid) is False
+        limpar.set()
+        api._concluir_turno_web(cid)
+        assert eventos[-1][1]["parado"]
+        assert conversas.turno_pendente_visivel(cid)["parado"]
+        assert [m["papel"] for m in conversas.abrir(cid)] == ["user"]
+        chamadas = []
+        monkeypatch.setattr(api, "enviar", lambda texto, **opts: chamadas.append((texto, opts)) or cid)
+        assert api.continuar_turno_parado(cid)
+        assert chamadas[0][1] == {"origem": "retomar", "cid_destino": cid}
+    finally:
+        limpar.set()
+        modelo.web_turno_liberar(cid)
+        modelo.turno_cancelado.clear()
+        voz.parar_fala.clear()

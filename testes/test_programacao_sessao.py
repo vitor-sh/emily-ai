@@ -159,3 +159,26 @@ def test_definicoes_mantem_contrato():
     ]
     iniciar = next(d for d in s.DEFINITIONS if d[0] == 'iniciar')
     assert 'nova' in iniciar[2]
+
+
+
+def test_parada_da_conversa_sinaliza_worker_da_sessao(project):
+    import modelo
+    from types import SimpleNamespace
+
+    sid = nova()["sessao"]
+    folder, _ = p.load(sid)
+    (folder / "workspace/teste_lento.py").write_text(
+        "import time\ntime.sleep(20)\nfrom pathlib import Path\nPath('fim.txt').touch()\n")
+    job = call("executar", sid, comando="python -B teste_lento.py", finalidade="teste")
+    assert job["ok"], job
+    jid = job["trabalho"]
+    recibo = SimpleNamespace(nome="programacao_executar", resultado=SimpleNamespace(
+        texto=json.dumps({"sessao": sid, "trabalho": jid, "ok": True})))
+    try:
+        modelo._parar_trabalhos_programacao([recibo])
+        final = call("status", sid, trabalho=jid, aguardar_segundos=5)
+        assert final["estado"] == "cancelado", final
+        assert not (folder / "workspace/fim.txt").exists()
+    finally:
+        call("cancelar", sid, trabalho=jid)

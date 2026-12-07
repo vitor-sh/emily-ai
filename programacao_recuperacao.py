@@ -397,7 +397,8 @@ def aguardar_status(folder: Path, data: dict, args: dict, interromper_espera=Non
     resultado = status(folder, data, jid)
     # Quando cancelar já gravou o pedido, dê ao worker a chance de encerrar
     # e confirmar o estado terminal dentro da espera solicitada.
-    cancelamento = bool(jid and (_ler_job(folder, jid) or {}).get("cancelar"))
+    cancelamento = bool(jid and (
+        (folder / f"{jid}.cancel").is_file() or (_ler_job(folder, jid) or {}).get("cancelar")))
     if cancelamento:
         espera = max(espera, 3)
         fim = time.monotonic() + espera

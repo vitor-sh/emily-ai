@@ -782,8 +782,12 @@ def _executar_estruturado(nome: str, argumentos: dict,
                 exec_args["interromper_espera"] = instrucao_nova
             if nome in _ACOES_SESSAO_PROGRAMACAO:
                 exec_args["_turno_id"] = str(contexto.get("turno_id") or "")
-                if nome == "programacao_status" and callable(instrucao_nova):
-                    exec_args["_interromper_espera"] = instrucao_nova
+                if nome == "programacao_status":
+                    cancelar = contexto.get("cancelar_terminal_evento")
+                    if cancelar is not None or callable(instrucao_nova):
+                        exec_args["_interromper_espera"] = lambda: (
+                            (cancelar is not None and cancelar.is_set())
+                            or (callable(instrucao_nova) and instrucao_nova()))
             if nome == "programacao_comentar":
                 exec_args["progress"] = contexto.get("on_progresso")
             if nome in ("editar_arquivo", "aplicar_patch", "atualizar_plano",
@@ -6847,19 +6851,34 @@ def _programar_pela_oracle() -> bool:
         return bool(oracle_url() and token_dono())
 
 
-def _programacao_na_oracle(op: str, args: dict) -> dict:
+def _programacao_na_oracle(op: str, args: dict, *, timeout=(5, 250)) -> dict:
     import requests
     from emily_remote import oracle_url, token_dono
     try:
         resposta = requests.post(oracle_url() + "/programacao/nuvem",
                                  headers={"Authorization": "Bearer " + token_dono()},
                                  json={"operacao": op, "argumentos": args},
-                                 timeout=(5, 250))
+                                 timeout=timeout)
         dados = resposta.json()
     except (requests.RequestException, ValueError) as exc:
         return {"ok": False, "erro": "Não consegui falar com a cópia do código na Oracle: "
                 + type(exc).__name__}
     return dados if isinstance(dados, dict) else {"ok": False, "erro": "resposta inválida da Oracle"}
+
+
+def _status_programacao_oracle(args: dict, interromper_espera) -> dict:
+    """Evita prender a parada atrás de uma consulta longa ao worker remoto."""
+    import time
+
+    espera = min(30, max(0, float(args.get("aguardar_segundos", 15))))
+    fim = time.monotonic() + espera
+    consulta = {**args, "aguardar_segundos": 0}
+    while True:
+        resultado = _programacao_na_oracle("status", consulta, timeout=(2, 3))
+        if (resultado.get("estado") not in {"iniciando", "executando"}
+                or interromper_espera() or time.monotonic() >= fim):
+            return resultado
+        time.sleep(0.3)
 
 
 # Programação no chat comum: mesmo catálogo e autorização semântica das demais ações.
@@ -6880,9 +6899,13 @@ def _registrar_programacao():
             # Uma sessão local continua local mesmo se a pasta fonte for movida.
             import programacao_recuperacao
             remoto = not programacao_recuperacao.existe_localmente(args['sessao'])
-        data = (_programacao_na_oracle(op, args) if remoto
-                else programacao.execute(op, args, progress=progress,
-                    **({"interromper_espera": interromper_espera} if interromper_espera else {})))
+        if remoto and op == "status" and args.get("trabalho") and interromper_espera:
+            data = _status_programacao_oracle(args, interromper_espera)
+        elif remoto:
+            data = _programacao_na_oracle(op, args)
+        else:
+            data = programacao.execute(op, args, progress=progress,
+                **({"interromper_espera": interromper_espera} if interromper_espera else {}))
         if data.get('ok') and args.get('sessao'):
             data.setdefault('sessao', args['sessao'])
         # O portão de engenharia acompanha a sessão persistente, inclusive

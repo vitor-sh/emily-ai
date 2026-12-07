@@ -4390,16 +4390,9 @@ def _checkpoint_da_falha(chave_tarefa, ancora, turno, motor) -> None:
 
 
 def cancelar_turno() -> None:
-    turno_cancelado.set()
-    # Também acorda uma abertura de requisição que ainda não virou Fluxo:
-    # nesse estágio não existe iterator para o consumidor fechar.
-    try:
-        llm.fechar_pools_http()
-    except Exception as erro:
-        print(f"[MODELO] limpeza de rede do cancelamento falhou: {erro}")
-    # Mensagens que estavam esperando entrar na tarefa parada não viram outra
-    # tarefa sozinhas depois do stop.
+    """Sinaliza primeiro, inclusive a leitura bloqueada do fluxo do chat."""
     with _web_turno_lock:
+        turno_cancelado.set()
         _web_turno_novas.clear()
         if _web_turno_sinal is not None:
             _web_turno_sinal.set()
@@ -4424,9 +4417,31 @@ _web_turno_andamento = ""
 _web_turno_thread = threading.local()
 
 
-def _encerrar_por_cancelamento(resposta_final: str, emitido: str, motor, chave_tarefa,
-                               turno=None, ancora=None) -> str:
-    """Fecha o turno parado: marca no histórico e devolve o que já tinha saído."""
+def _parar_trabalhos_programacao(execucoes) -> None:
+    """Cancela somente testes e prévias identificados neste turno."""
+    import ferramentas
+    import programacao_recuperacao
+    import programacao_sessao
+
+    for execucao in execucoes:
+        if execucao.nome not in {"programacao_executar", "programacao_previa"}:
+            continue
+        try:
+            recibo = json.loads(execucao.resultado.texto)
+            sessao, trabalho = recibo.get("sessao"), recibo.get("trabalho")
+            if not (sessao and trabalho) or recibo.get("reutilizado"):
+                continue
+            args = {"sessao": sessao, "trabalho": trabalho}
+            if programacao_recuperacao.existe_localmente(sessao):
+                programacao_sessao.execute("cancelar", args)
+            else:
+                ferramentas._programacao_na_oracle("cancelar", args, timeout=(2, 3))
+        except (ValueError, AttributeError, OSError) as erro:
+            print(f"[MODELO] não consegui sinalizar o trabalho de programação: {type(erro).__name__}")
+
+
+def _encerrar_por_cancelamento(motor, chave_tarefa, turno=None, ancora=None) -> str:
+    """Preserva o ponto de retomada e encerra sem uma fala da Emily."""
     print("[MODELO] turno interrompido pelo botão de parar")
     try:
         import tarefa_pendente
@@ -4438,12 +4453,14 @@ def _encerrar_por_cancelamento(resposta_final: str, emitido: str, motor, chave_t
             tarefa_pendente.clear(chave_tarefa)
     except Exception:  # noqa: BLE001
         pass
-    feitas = [e.nome for e in getattr(motor, "execucoes", []) if not e.escalonou and not e.repetida]
+    execucoes = [e for e in getattr(motor, "execucoes", []) if not e.escalonou and not e.repetida]
+    if execucoes:
+        _parar_trabalhos_programacao(execucoes)
+    feitas = [e.nome for e in execucoes]
     nota = _MARCA_INTERROMPIDO + (f" Já tinham rodado: {', '.join(feitas[-8:])}." if feitas else "")
     historico.append({"role": "user", "content": f"{_PREFIXO_REGISTRO} {nota}"})
     _limitar_historico()
-    texto = (resposta_final or emitido or "").strip()
-    return (texto + "\n\n" if texto else "") + "_Parei aqui, como você pediu._"
+    return ""
 
 
 # Vai como system, antes da fala dele: diz ao modelo que a mensagem chegou no
@@ -4533,6 +4550,7 @@ def web_turno_receber(cid: str, texto: str | AnexosDuranteTurno, registrar=None,
             _web_turno_novas.append(texto)
             _web_turno_sinal.set()
             return "adicionada"
+        turno_cancelado.clear()
         _web_turno_cid = cid
         _web_turno_sinal = threading.Event()
         _web_turno_id = uuid.uuid4().hex
@@ -5299,7 +5317,11 @@ def conversar_com_ferramentas(
 
     _t_inicio_turno = time.monotonic()
     _turno_pool_memoria = memory_pool if memory_pool in ("general", "code") else "general"
-    turno_cancelado.clear()
+    if web_turno_cid():
+        if turno_cancelado.is_set():
+            return ""
+    else:
+        turno_cancelado.clear()
 
     # Anexos enriquecem a mensagem com OCR/conteúdo de arquivo, mas a política
     # operacional deve olhar o que o Vitor realmente pediu. Caso contrário uma
@@ -5312,6 +5334,8 @@ def conversar_com_ferramentas(
 
     # Atalhos fechados só recebem o pedido literal, nunca texto enriquecido de anexos.
     import comandos_rapidos
+    if turno_cancelado.is_set():
+        return ""
     if not mensagem_classificacao or mensagem_classificacao == mensagem_usuario:
         direta = comandos_rapidos.try_execute(
             mensagem_usuario,
@@ -5347,8 +5371,13 @@ def conversar_com_ferramentas(
     # domínios abertos antes.
     import mesa_ferramentas
     import trabalho_codigo
+    pedido_codigo = pedido_cru
+    if web_turno_cid():
+        import conversas
+        if pedido_cru == conversas.PEDIDO_RETOMAR_TURNO:
+            pedido_codigo = conversas.contexto_retomada(web_turno_cid()) or pedido_cru
     turno_codigo = (canal == "emily_code" or memory_pool == "code"
-                    or trabalho_codigo.parece_tarefa_de_codigo(pedido_cru))
+                    or trabalho_codigo.parece_tarefa_de_codigo(pedido_codigo))
     mesa = mesa_ferramentas.mesa_geral(
         abertas=_ferramentas_na_mesa(), rotulo="MODELO",
         para_codigo=turno_codigo,
@@ -5568,9 +5597,6 @@ def conversar_com_ferramentas(
             # Rascunho DESTA volta que já foi pra tela (e talvez pra fala).
             rascunho_exibido = ""
             if turno_cancelado.is_set():
-                resposta_final = _encerrar_por_cancelamento(
-                    resposta_final, "".join(texto_emitido), motor, chave_tarefa,
-                    turno, ancora_tarefa)
                 break
             if turno_codigo and (volta >= LIMITE_VOLTAS_CODIGO or time.monotonic() >= fim_turno_codigo):
                 resposta_final = (
@@ -5786,9 +5812,6 @@ def conversar_com_ferramentas(
                         chamadas = texto_chamadas
 
                 if turno_cancelado.is_set():
-                    resposta_final = _encerrar_por_cancelamento(
-                        resposta_final or texto_do_turno, "".join(texto_emitido), motor, chave_tarefa,
-                        turno, ancora_tarefa)
                     break
                 if not chamadas:
                     ident_codigo = motor._contexto_execucao.get("turno_id", "")
@@ -5816,9 +5839,6 @@ def conversar_com_ferramentas(
                     if descartar_se_chegou_instrucao():
                         continue
                     if turno_cancelado.is_set():
-                        resposta_final = _encerrar_por_cancelamento(
-                            resposta_final or texto_do_turno, "".join(texto_emitido),
-                            motor, chave_tarefa, turno, ancora_tarefa)
                         break
                     if revisao.get("revisao_indisponivel"):
                         rascunho_pendente = (
@@ -6038,11 +6058,8 @@ def conversar_com_ferramentas(
                 print(f"[MODELO] Não foi possível gravar evidências da tarefa: {erro_checkpoint}")
             volta += 1
 
-        # Parado no meio do stream (o laço saiu por outro caminho): marca igual.
-        if turno_cancelado.is_set() and "_Parei aqui" not in resposta_final:
-            resposta_final = _encerrar_por_cancelamento(
-                resposta_final, "".join(texto_emitido), motor, chave_tarefa,
-                turno, ancora_tarefa)
+        if turno_cancelado.is_set():
+            return _encerrar_por_cancelamento(motor, chave_tarefa, turno, ancora_tarefa)
 
         # Turno fechado: gasta a validade dos domínios e das ferramentas
         # trazidas. Fica aqui, e não no fim do laço de voltas, porque a
@@ -6100,13 +6117,7 @@ def conversar_com_ferramentas(
 
     except llm.ErroLLM as erro:
         if turno_cancelado.is_set():
-            resposta_cancelada = _encerrar_por_cancelamento(
-                resposta_final, "".join(texto_emitido), motor, chave_tarefa,
-                turno, ancora_tarefa)
-            acumulador.finalizar()
-            if fila_frases:
-                fila_frases.put(None)
-            return resposta_cancelada
+            return _encerrar_por_cancelamento(motor, chave_tarefa, turno, ancora_tarefa)
         if isinstance(erro, llm.ErroOrcamentoTokens):
             aguardando_resposta = False
             _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
@@ -6144,6 +6155,8 @@ def conversar_com_ferramentas(
             fila_frases.put(None)
         return resposta_erro
     except Exception as erro:
+        if turno_cancelado.is_set():
+            return _encerrar_por_cancelamento(motor, chave_tarefa, turno, ancora_tarefa)
         print(f"[MODELO] Erro inesperado no laço de ferramentas: {type(erro).__name__}: {erro}")
         aguardando_resposta = False
         _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor)
@@ -6164,6 +6177,8 @@ def conversar_com_ferramentas(
             fila_frases.put(None)
         return resposta_erro
     finally:
+        if turno_cancelado.is_set() and fila_frases is not None:
+            fila_frases.put(None)
         _ttft_ms = ((_primeiro_delta_em[0] - _t_inicio_turno) * 1000
                     if _primeiro_delta_em[0] is not None else -1)
         print(

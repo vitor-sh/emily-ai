@@ -4343,3 +4343,5 @@ body.modo-config .config .casa-temp {
 .plano-lista li { color: var(--txt-2); }
 .plano-lista li.plano-concluido { color: var(--txt-3); text-decoration: line-through; }
 .plano-lista li.plano-em_andamento { color: var(--txt); font-weight: 600; }
+
+.continuar-turno-parado { margin: 8px 0 16px; }

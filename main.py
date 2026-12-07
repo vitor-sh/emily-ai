@@ -438,16 +438,6 @@ def _voz_delegacao_rapida_ativa() -> bool:
         return True
 
 
-def _executar_turno_voz_pc(texto: str) -> str:
-    """Seleciona somente a rota do PTT, mantendo o chat e o Android intactos."""
-    global ultimo_uso_usuario
-    ultimo_uso_usuario = time.time()   # PTT também conta como "PC em uso"
-    _presenca_pc.registrar_uso_emily()
-    if _voz_delegacao_rapida_ativa():
-        return _executar_turno_voz_rapido(texto)
-    return _executar_turno_com_ferramentas(texto, canal="voz")
-
-
 def _pc_livre_para_aviso_delegacao() -> bool:
     """Aviso espontâneo pode falar; nunca abre microfone nem interrompe um turno."""
     return (
@@ -927,19 +917,6 @@ def _executar_turno_com_ferramentas(texto: str, canal: str) -> str:
     return _executar_turno_com_audio(texto, gerar)
 
 
-def _executar_turno_voz_rapido(texto: str) -> str:
-    """Luna na frente, com delegação em segundo plano."""
-    modelo.turno_cancelado.clear()
-
-    def gerar(fila, progresso):
-        return _orquestrador_voz.responder(
-            texto, fila_frases=fila,
-            on_delta=lambda pedaco: progresso("delta", {"texto": pedaco}),
-            on_progresso=progresso)
-
-    return _executar_turno_com_audio(texto, gerar)
-
-
 def _executar_turno_com_audio(texto: str, gerar) -> str:
     """A tela acompanha o modelo, enquanto o áudio tem seu próprio ciclo."""
     fila_frases = queue.Queue()
@@ -953,14 +930,15 @@ def _executar_turno_com_audio(texto: str, gerar) -> str:
     janela.atualizar_status("pensando")
 
     def progresso_modelo(fase, dados):
-        if not geracao_encerrada.is_set():
+        if not geracao_encerrada.is_set() and (
+                not modelo.turno_cancelado.is_set() or fase == "resultado"):
             # O texto da voz segue o mesmo streaming do texto digitado.
             if fase == "delta" and dados.get("acompanhar_fala"):
                 dados = {**dados, "acompanhar_fala": False}
             janela.progresso_evento(fase, dados)
 
     def progresso_audio(fase, dados):
-        if not audio_encerrado.is_set():
+        if not audio_encerrado.is_set() and not modelo.turno_cancelado.is_set():
             janela.progresso_evento(fase, dados)
 
     def gerar_resposta():
@@ -977,11 +955,14 @@ def _executar_turno_com_audio(texto: str, gerar) -> str:
 
     def anunciar_audio(_frase):
         registrar_atividade_audio()
-        if not audio_encerrado.is_set() and not audio_em_reproducao.is_set() and not voz.mudo.is_set():
+        if (not modelo.turno_cancelado.is_set() and not audio_encerrado.is_set()
+                and not audio_em_reproducao.is_set() and not voz.mudo.is_set()):
             audio_em_reproducao.set()
             janela.atualizar_status("falando")
 
     def falar():
+        if modelo.turno_cancelado.is_set():
+            return
         try:
             voz.falar_stream(fila_frases, anunciar_audio, on_progresso=progresso_audio,
                              on_atividade=registrar_atividade_audio)
@@ -997,24 +978,23 @@ def _executar_turno_com_audio(texto: str, gerar) -> str:
     thread_falar.start()
 
     def aguardar(thread, *, audio=False):
-        cancelado_desde = None
         inicio = time.monotonic()
         while thread.is_alive():
-            if modelo.turno_cancelado.is_set():
-                if cancelado_desde is None:
-                    cancelado_desde = time.monotonic()
-                elif time.monotonic() - cancelado_desde >= 10:
-                    return False
+            # A geração retém a reserva até fechar o checkpoint e a última
+            # ferramenta. O áudio não é requisito para liberar um turno parado.
+            if audio and modelo.turno_cancelado.is_set():
+                return False
             if audio and time.monotonic() - max(inicio, ultima_atividade_audio[0]) >= 20:
                 return False
             thread.join(timeout=0.25)
         return True
 
-    geracao_terminou = aguardar(thread_gerar)
+    aguardar(thread_gerar)
     geracao_encerrada.set()
     resposta_final = respostas[0] if respostas else ""
-    if not geracao_terminou and not resposta_final and not erros:
-        resposta_final = "_Parei aqui, como você pediu._"
+    if modelo.turno_cancelado.is_set():
+        resposta_final = ""
+        erros.clear()
     if resposta_final and not erros:
         janela.progresso_evento("resposta", {"texto": resposta_final})
     if modelo.turno_cancelado.is_set() or erros:
@@ -1034,21 +1014,8 @@ def _executar_turno_com_audio(texto: str, gerar) -> str:
 
 
 def processar_voz_chat(texto: str) -> None:
-    """Callback comum da transcrição aceita pelo chat."""
-    if not modelo.TOOL_CALLING_ATIVO:
-        processar_texto_digitado(texto, por_voz=True)
-        return
-    emily_ocupada.set()
-    try:
-        _executar_turno_voz_pc(texto)
-    except Exception as erro:
-        print(f"[VOZ] Erro no turno: {type(erro).__name__}: {erro}")
-        janela.progresso_evento("erro_modelo", {
-            "mensagem": "Não consegui responder à mensagem de voz. Tente novamente."})
-    finally:
-        restaurar_status()
-        janela.progresso_evento("fim", {})
-        emily_ocupada.clear()
+    """A transcrição passa pelo mesmo executor e pelas mesmas confirmações."""
+    processar_texto_digitado(texto, por_voz=True)
 
 
 def _registrar_entrada_voz_no_chat(texto: str) -> None:
@@ -2485,8 +2452,6 @@ atexit.register(encerrar_tudo)
 if modelo.TOOL_CALLING_ATIVO:
     _registrar_ferramentas_de_modo()
     if not _SEM_SERVICOS:
-        if _voz_delegacao_rapida_ativa():
-            _orquestrador_voz.aquecer_async()
         _orquestrador_voz.iniciar_monitor(
             pode_falar=_pc_livre_para_aviso_delegacao,
             falar=_falar_aviso_delegacao,

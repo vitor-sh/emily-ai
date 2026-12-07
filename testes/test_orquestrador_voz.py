@@ -416,17 +416,13 @@ def test_executor_forte_usa_terra_e_catalogo_completo(monkeypatch):
     assert etapas
 
 
-def test_main_separa_voz_rapida_do_chat_digitado():
+def test_main_usa_o_mesmo_executor_para_voz_e_digitacao():
     rodar = ast.unparse(_funcao("main.py", "rodar_emily"))
-    seletor = ast.unparse(_funcao("main.py", "_executar_turno_voz_pc"))
     texto = ast.unparse(_funcao("main.py", "processar_texto_digitado"))
-
     voz = ast.unparse(_funcao("main.py", "processar_voz_chat"))
     assert "encaminhar_voz_chat(entrada)" in rodar
-    assert "_executar_turno_voz_pc(texto)" in voz
-    assert "_executar_turno_voz_rapido(texto)" in seletor
-    assert "_executar_turno_com_ferramentas(texto, canal='voz')" in seletor
-    assert "_executar_turno_voz_rapido" not in texto
+    assert "processar_texto_digitado(texto, por_voz=True)" in voz
+    assert "silenciar_turno = not por_voz and not _falar_texto_digitado()" in texto
     assert "_executar_turno_com_ferramentas(texto, canal='web')" in texto
 
 

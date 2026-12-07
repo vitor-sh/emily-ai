@@ -38,29 +38,12 @@ def test_preferencia_persiste_e_pode_mudar_sem_reiniciar(tmp_path, monkeypatch):
         preferencias.recarregar()
 
 
-def test_turno_ptt_escolhe_modelo_selecionado_com_todas_as_ferramentas():
+def test_turno_ptt_usa_executor_do_chat_com_audio():
     chamadas = []
-    estado = {"rapido": True}
-    import time
-    ambiente = {
-        # Desde 14/10 o PTT também marca o PC como em uso (presenca_pc).
-        "time": time,
-        "_presenca_pc": SimpleNamespace(registrar_uso_emily=lambda: None),
-        "ultimo_uso_usuario": 0,
-        "preferencias": SimpleNamespace(obter=lambda chave, padrao: estado["rapido"]),
-        "_executar_turno_voz_rapido": lambda texto: chamadas.append(("rapido", texto)) or "Luna",
-        "_executar_turno_com_ferramentas": lambda texto, canal: (
-            chamadas.append(("completo", texto, canal)) or "Selecionado"),
-    }
-    exec(_funcoes_main("_voz_delegacao_rapida_ativa", "_executar_turno_voz_pc"), ambiente)
-    turno = ambiente["_executar_turno_voz_pc"]
-    assert turno("oi") == "Luna"
-    estado["rapido"] = False
-    assert turno("abre a página") == "Selecionado"
-    estado["rapido"] = True
-    assert turno("voltei") == "Luna"
-    assert chamadas == [("rapido", "oi"), ("completo", "abre a página", "voz"),
-                        ("rapido", "voltei")]
+    ambiente = {"processar_texto_digitado": lambda texto, **kw: chamadas.append((texto, kw))}
+    exec(_funcoes_main("processar_voz_chat"), ambiente)
+    ambiente["processar_voz_chat"]("edita o script e roda os testes")
+    assert chamadas == [("edita o script e roda os testes", {"por_voz": True})]
 
 
 def test_monitor_de_delegacao_nao_fala_quando_toggle_desligado():
@@ -78,8 +61,7 @@ def test_monitor_de_delegacao_nao_fala_quando_toggle_desligado():
 
 
 @__import__("pytest").mark.skipif(not (RAIZ / "EmilyAPP2" / "app" / "build.gradle.kts").is_file(), reason="EmilyAPP2 fora do checkout")
-def test_toggle_so_aparece_nas_configuracoes_do_pc():
+def test_chat_principal_nao_oferece_a_rota_de_voz_legada():
     js = (RAIZ / "web" / "app.js").read_text(encoding="utf-8")
-    assert "linhaChave('voz_delegacao_rapida'" in js
-    assert "a.voz_delegacao_rapida ?? true" in js
+    assert "linhaChave('voz_delegacao_rapida'" not in js
     assert "voz_delegacao_rapida" not in (RAIZ / "EmilyAPP2" / "app" / "build.gradle.kts").read_text()

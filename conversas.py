@@ -514,7 +514,7 @@ def turno_pendente(cid: str) -> Optional[dict]:
 def _pendencia_e_tarefa(pendente: object) -> bool:
     """Só ações reais ganham o aviso de tarefa interrompida no chat."""
     return bool(isinstance(pendente, dict) and (
-        pendente.get("tarefa") or pendente.get("etapas")
+        pendente.get("parado") or pendente.get("tarefa") or pendente.get("etapas")
         or pendente.get("conferir_acao")
         or pendente.get("passo") == "Regenerando a resposta"
     ))
@@ -523,6 +523,9 @@ def _pendencia_e_tarefa(pendente: object) -> bool:
 def turno_pendente_visivel(cid: str) -> Optional[dict]:
     pendente = turno_pendente(cid)
     return pendente if _pendencia_e_tarefa(pendente) else None
+
+
+PEDIDO_RETOMAR_TURNO = "Continue a tarefa anterior. Confira o estado atual antes de repetir qualquer ação."
 
 
 def contexto_retomada(cid: str) -> str:
@@ -580,6 +583,16 @@ def atualizar_turno_pendente(cid: str, *, passo: str = "", situacao: str = "",
                 alvo["resultado"] = str(etapa.get("resultado") or "")[:500]
         pendente["quando"] = time.time()
         _salvar()
+
+
+def marcar_turno_parado(cid: str, trilha: list) -> None:
+    """Mantém o pedido e a atividade mesmo sem uma resposta da Emily."""
+    with _lock, _bloqueio_entre_processos():
+        c = _achar(cid)
+        pendente = (c or {}).get("turno_pendente")
+        if isinstance(pendente, dict):
+            pendente.update(parado=True, trilha=trilha)
+            _salvar()
 
 
 def dispensar_turno_pendente(cid: str) -> bool:

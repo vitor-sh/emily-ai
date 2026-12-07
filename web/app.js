@@ -3257,6 +3257,11 @@ function progresso(fase, dados = {}) {
   }
 
   if (fase === 'inicio') {
+    $('#fluxo-in .continuar-turno-parado')?.remove();
+    if (ESTADO.progresso?.dataset.parado === '1') {
+      (ESTADO.trechosAtividade ||= []).push(ESTADO.progresso);
+      ESTADO.progresso = null;
+    }
     definirOcupada(true);
     ESTADO.acoesFimTarefa = [];
     ESTADO.sessaoTesteFocado = '';
@@ -3265,6 +3270,18 @@ function progresso(fase, dados = {}) {
     ESTADO.emilyBolhaDoTurno = null;
     restaurarAberturaAutomaticaNavegador();
     digitando(true);
+    return;
+  }
+  if (fase === 'parada') {
+    digitando(false);
+    const paineis = [...(ESTADO.trechosAtividade || []), ESTADO.progresso].filter(p => p?.isConnected);
+    paineis.forEach(p => {
+      if (p.dataset.parado === '1') return;
+      _finalizarProgresso(p);
+      p.dataset.parado = '1';
+      p.classList.add('aberto');
+    });
+    emilyFecha();
     return;
   }
   if (fase === 'fim') {
@@ -3999,7 +4016,38 @@ async function abrirConversa(cid) {
   }
 }
 
+function mostrarContinuarTurnoParado(cid) {
+  const fluxo = $('#fluxo-in');
+  if (!fluxo || fluxo.querySelector('.continuar-turno-parado')) return;
+  const linha = document.createElement('div');
+  linha.className = 'continuar-turno-parado';
+  const botao = document.createElement('button');
+  botao.type = 'button';
+  botao.className = 'btn pequeno';
+  botao.textContent = 'Continuar';
+  linha.appendChild(botao);
+  fluxo.appendChild(linha);
+  botao.onclick = async () => {
+    botao.disabled = true;
+    if (await tenta('continuar_turno_parado', cid)) linha.remove();
+    else botao.disabled = false;
+  };
+}
+
 function mostrarTurnoPendente(cid, pendencia) {
+  if (pendencia.parado) {
+    const fluxo = $('#fluxo-in');
+    if (!fluxo || fluxo.querySelector('.continuar-turno-parado')) return;
+    if (pendencia.trilha?.length) {
+      const atividade = document.createElement('section');
+      desenharTrilhaSalva(atividade, pendencia.trilha);
+      atividade.querySelector('details').open = true;
+      fluxo.appendChild(atividade);
+      (ESTADO.trechosAtividade ||= []).push(atividade);
+    }
+    mostrarContinuarTurnoParado(cid);
+    return;
+  }
   const fluxo = $('#fluxo-in');
   if (!fluxo || fluxo.querySelector('.turno-pendente')) return;
   const card = document.createElement('aside');
@@ -4069,9 +4117,21 @@ function desenharHistorico(msgs) {
     alvo.innerHTML = '';
     msgs.forEach(m => {
       const autor = (m.papel === 'assistant' || m.papel === 'emily') ? 'emily' : 'user';
+      const bruto = m.texto || '';
+      const texto = autor === 'emily'
+        ? bruto.replace(/(?:^|\n\n)_Parei aqui, como você pediu\._\s*$/, '') : bruto;
+      if (!texto && bruto && autor === 'emily') {
+        if (m.trilha?.length) {
+          const atividade = document.createElement('section');
+          desenharTrilhaSalva(atividade, m.trilha);
+          atividade.querySelector('details').open = true;
+          alvo.appendChild(atividade);
+        }
+        return;
+      }
       const el = autor === 'user' && m.anexos?.length
         ? mensagemComAnexos(m.texto || '', m.anexos, { indice: m.indice })
-        : novaMsg(autor, markdown(m.texto || ''), { indice: m.indice });
+        : novaMsg(autor, markdown(texto), { indice: m.indice });
       if (autor === 'emily') {
         fontesDaResposta(el, m.fontes);
         desenharTrilhaSalva(el, m.trilha);
@@ -4154,7 +4214,7 @@ function _atualizarBotaoEnviar() {
     b.title = parar ? 'Parar (Esc)' : 'Enviar (Enter)';
     b.setAttribute('aria-label', parar ? 'Parar a Emily' : 'Enviar mensagem');
   }
-  b.disabled = !parar && !temTexto;
+  b.disabled = ESTADO.parando || (!parar && !temTexto);
 }
 
 function definirOcupada(ocupada) {
@@ -4167,15 +4227,23 @@ function definirOcupada(ocupada) {
 
 async function pararEmily() {
   if (!ESTADO.ocupada || ESTADO.parando) return;
+  const turno = ESTADO.turnoId;
   ESTADO.parando = true;
-  const b = $('#btn-enviar');
-  if (b) b.disabled = true;
-  const r = await tenta('parar_tudo');
-  if (!r?.ok) { ESTADO.parando = false; _atualizarBotaoEnviar(); toast('Não consegui parar agora.', 'erro'); return; }
-  toast('Parando…');
-  // O backend fecha o turno sozinho; se nada estava rodando, libera o botão.
-  setTimeout(() => { if (ESTADO.parando) { definirOcupada(false); digitando(false); } }, 8000);
+  _atualizarBotaoEnviar();
+  digitando(false);
+  const rascunho = ESTADO.emilyAberta;
+  const r = await tenta('parar_tudo', turno || null);
+  if (ESTADO.turnoId && turno && ESTADO.turnoId !== turno) return;
+  if (!r?.ok) {
+    ESTADO.parando = false;
+    _atualizarBotaoEnviar();
+    if (ESTADO.ocupada) toast('Não consegui parar agora.', 'erro');
+    return;
+  }
+  if (rascunho?.isConnected && !rascunho.dataset.indice) rascunho.remove();
+  if (!r.turno) { progresso('parada'); definirOcupada(false); }
 }
+
 
 const ANEXO_MAX_QTDE = 12;
 const ANEXO_MAX_BYTES = 25 * 1024 * 1024;
@@ -4350,7 +4418,7 @@ function desenharAnexos() {
 async function enviar() {
   const t = $('#entrada');
   const texto = t.value.trim();
-  if (!texto && !ESTADO.anexos.length) return;
+  if (ESTADO.parando || (!texto && !ESTADO.anexos.length)) return;
   if (perguntaNoComposer('chat')) return responderPerguntaNoComposer('chat', t, texto);
   // A primeira bolha pode montar o chat; depois disso, só o envio ainda
   // visível pode adotar o ID devolvido pela ponte.
@@ -4864,16 +4932,19 @@ window.Emily = {
           if (_restaurandoChat?.cid === d.cid) _restaurandoChat.terminou = true;
           ESTADO.turnoCid = null;
           ESTADO.turnoId = null;
-          if (eraAqui) definirOcupada(false);
-          if (!eraAqui) {
-            definirOcupada(false);
+          definirOcupada(false);
+          if (eraAqui && d.parado) {
+            progresso('parada');
+            aplicarStatus('aguardando');
+            mostrarContinuarTurnoParado(d.cid);
+          } else if (!eraAqui && !d.parado) {
             toast('A Emily terminou a tarefa da outra conversa.', 'ok');
           }
           recarregarConversas();
           break;
         }
         case 'xadrez_abrir': window.EmilyXadrez?.abrir(); break;
-        case 'status':    aplicarStatus(d.estado, d.texto, d.texto_prefixo); break;
+        case 'status':    if (!ESTADO.parando) aplicarStatus(d.estado, d.texto, d.texto_prefixo); break;
         case 'msg': {
           const autor = d.autor === 'emily' ? 'emily' : 'user';
           // Histórico também é camada visual: tags Fish ficam armazenadas para
@@ -4883,7 +4954,7 @@ window.Emily = {
           novaMsg(autor, markdown(texto), { complemento: !!d.complemento });
           break;
         }
-        case 'resposta':  emilyRespostaFinal(d.texto, d.fontes); break;
+        case 'resposta':  if (!ESTADO.parando) emilyRespostaFinal(d.texto, d.fontes); break;
         case 'imagem':    imagemNoChat(d.url, d.autor || 'user'); break;
         case 'salvar':    ofertaSalvar(d.caminho, d.url); break;
         case 'progresso': progresso(d.fase, d.dados || {}); break;
@@ -4891,7 +4962,7 @@ window.Emily = {
         // interface_web -> aqui) pra bolha aparecer crescendo. A resposta crua
         // final ainda chega pelo 'resposta' e reescreve a bolha com markdown e
         // código colorido — sem duplicar.
-        case 'delta':      emilyDelta(d.texto); break;
+        case 'delta':      if (!ESTADO.parando) emilyDelta(d.texto); break;
         // Criação de imagem (ferramenta criar_imagem): cartão com barra
         // de progresso própria — inicio, pronta e erro.
         case 'imagem_progresso': imagemProgresso(d); break;
@@ -5530,9 +5601,6 @@ async function montarConfig() {
              <kbd id="cfg-ptt-rotulo">${esc(pttTecla?.rotulo || 'Botão lateral 2')}</kbd>${svg(ICO.seta, 'ico')}
            </button>
          </div>
-         ${linhaChave('voz_delegacao_rapida', ICO.raio, 'Delegação rápida (voz no PC)',
-           'Ligado: o Claude Haiku 4.5 responde rápido e delega tarefas ao Claude Opus 4.8. Desligado: o modelo selecionado responde diretamente e pode usar todas as ferramentas. Não afeta o Android nem o chat escrito.',
-           a.voz_delegacao_rapida ?? true)}
          ${linhaChave('audio_preprocess_denoise', ICO.filtro, 'Redução de ruído (RNNoise)',
            'Limpa ruído de fundo antes de enviar o áudio ao Whisper', a.audio_preprocess_denoise)}
          ${linhaChave('audio_preprocess_normalize', ICO.nivel, 'Normalizar volume',

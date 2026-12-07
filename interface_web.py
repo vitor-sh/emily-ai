@@ -885,6 +885,8 @@ class Api:
         self._demo_turnos = 0
         self._demo_lock = threading.RLock()
         self._enviar_lock = threading.RLock()
+        self._parada_recursos = threading.Event()
+        self._parada_recursos.set()
         self._ptt_lock = threading.Lock()
         # Recibos do provedor público precisam sobreviver às chamadas JS.
         self._provedor_publico = None
@@ -1741,54 +1743,58 @@ class Api:
             _log(f"emily_code_estado: {e}")
             return {"projeto": "", "permitir_sempre": []}
 
-    def parar_tudo(self) -> dict:
-        """
-        Botão de parar do chat: interrompe o que a Emily estiver fazendo.
+    def parar_tudo(self, turno_esperado=None) -> dict:
+        """Entrega a parada primeiro e libera os recursos em segundo plano."""
+        import modelo
+        import voz
 
-        Para o turno (entre voltas, ferramentas e no stream), a voz, o comando
-        do terminal em execução, o agente visual e uma aprovação pendente
-        (vale como "negar"). Nada é apagado: o que já rodou fica registrado.
-        """
-        parou = []
-        try:
-            import modelo
+        with self._enviar_lock:
+            cid = self._turno_vivo("cid")
+            if turno_esperado and modelo.web_turno_id(cid) != turno_esperado:
+                return {"ok": False}
+            if cid:
+                self._turno_vivo("marcar_parada", cid)
             modelo.cancelar_turno()
-            parou.append("turno")
-        except Exception as e:  # noqa: BLE001
-            _log(f"parar turno: {e}")
-        try:
-            import voz
             voz.parar_fala.set()
-            if voz.falar_ativo.is_set():
-                parou.append("voz")
-        except Exception as e:  # noqa: BLE001
-            _log(f"parar voz: {e}")
-        try:
-            import terminal
-            if "interrompido" in terminal.cancelar().lower():
-                parou.append("terminal")
-        except Exception as e:  # noqa: BLE001
-            _log(f"parar terminal: {e}")
+            with _aprovacoes_lock:
+                for pendente in _aprovacoes.values():
+                    if not pendente.get("respondida"):
+                        pendente.update(respondida=True, resposta="nao")
+                        pendente["evento"].set()
+            with _perguntas_tarefa_lock:
+                for pendente in _perguntas_tarefa.values():
+                    if not pendente.get("respondida"):
+                        pendente.update(respondida=True, resposta="O Vitor parou a tarefa.")
+                        pendente["evento"].set()
+            if self._parada_recursos.is_set():
+                self._parada_recursos.clear()
+                threading.Thread(target=self._cancelar_recursos_chat,
+                                 daemon=True, name="emily-parar").start()
+        return {"ok": True, "turno": bool(cid)}
+
+    def _cancelar_recursos_chat(self):
         try:
             import agente_ui
-            if agente_ui.sessao_agente_ui().cancelar():
-                parou.append("agente visual")
-        except Exception as e:  # noqa: BLE001
-            _log(f"parar agente visual: {e}")
-        with _aprovacoes_lock:
-            for pendente in _aprovacoes.values():
-                if not pendente.get("respondida"):
-                    pendente["respondida"] = True
-                    pendente["resposta"] = "nao"
-                    pendente["evento"].set()
-        with _perguntas_tarefa_lock:
-            for pendente in _perguntas_tarefa.values():
-                if not pendente.get("respondida"):
-                    pendente["respondida"] = True
-                    pendente["resposta"] = "O Vitor parou a tarefa."
-                    pendente["evento"].set()
-        _log(f"parar_tudo: {', '.join(parou) or 'nada rodando'}")
-        return {"ok": True, "parou": parou}
+            import llm
+            import terminal
+
+            def fechar(cancelar):
+                try:
+                    cancelar()
+                except Exception as erro:
+                    _log(f"parar recurso: {type(erro).__name__}")
+
+            # Encerra conexões e subprocessos em paralelo, sem bloquear a UI.
+            recursos = (terminal.cancelar, agente_ui.sessao_agente_ui().cancelar,
+                        llm.fechar_pools_http)
+            threads = [threading.Thread(target=fechar, args=(fn,), daemon=True)
+                       for fn in recursos]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            self._parada_recursos.set()
 
     def responder_aprovacao(self, ticket: str, resposta: str) -> bool:
         if resposta not in ("sim", "sempre", "nao", "chat"):
@@ -2449,6 +2455,18 @@ class Api:
             _log(f"turno_ao_vivo: {e}")
             return []
 
+    def continuar_turno_parado(self, cid: str) -> bool:
+        import conversas
+        import modelo
+
+        with self._enviar_lock:
+            if cid != self._j._cid or modelo.web_turno_ativo():
+                return False
+            if not (conversas.turno_pendente(cid) or {}).get("parado"):
+                return False
+            return self.enviar(
+                conversas.PEDIDO_RETOMAR_TURNO, origem="retomar", cid_destino=cid) == cid
+
     def dispensar_turno_pendente(self, cid: str) -> bool:
         try:
             import conversas
@@ -2620,6 +2638,10 @@ class Api:
             remoto = False
         if not remoto and not em_demo:
             import modelo
+            parada = getattr(self, "_parada_recursos", None)
+            if (parada is not None and not parada.is_set()) or (
+                    modelo.web_turno_ativo() and modelo.turno_cancelado.is_set()):
+                return {"codigo": "turno_expirou", "erro": "A tarefa está parando. Aguarde para enviar."}
             if turno_esperado and turno_esperado != modelo.web_turno_id(self._j._cid):
                 return self._erro_turno_expirado()
             if modelo.web_turno_ativo() and not modelo.web_turno_ativo(self._j._cid or "__novo__"):
@@ -2670,9 +2692,9 @@ class Api:
             cid = self._j._cid
         if not cid:
             return None
-        if por_voz:
+        if por_voz or origem == "retomar":
             self._j._push("msg", {"autor": "user", "texto": texto, "cid": cid,
-                                  "origem_voz": True, "novo_chat": novo_chat,
+                                  "origem_voz": por_voz, "novo_chat": novo_chat,
                                   "complemento": estado_turno in {"adicionada", "andamento"}})
         if cb:
             if em_demo:
@@ -2697,11 +2719,12 @@ class Api:
                 if estado_turno == "outra_conversa":
                     return None
 
+                self._turno_vivo("iniciar", cid)
+
                 def _responder_em_serie():
                     pedido = texto
                     pendentes = []
                     encerrou = False
-                    self._turno_vivo("iniciar", cid)
                     try:
                         modelo.web_turno_vincular(cid)
                         while True:
@@ -2957,6 +2980,8 @@ class Api:
         # Uma mensagem para o mesmo CID só começa outro turno depois que
         # o anterior encerrou também o estado visual e o histórico.
         with self._enviar_lock:
+            if modelo.turno_cancelado.is_set():
+                self._parada_recursos.wait()
             novas = modelo.web_turno_concluir(cid)
             if not novas:
                 self._turno_vivo("encerrar", cid)
@@ -2965,6 +2990,8 @@ class Api:
     def _liberar_turno_web(self, cid):
         import modelo
         with self._enviar_lock:
+            if modelo.turno_cancelado.is_set():
+                self._parada_recursos.wait()
             modelo.web_turno_liberar(cid)
             self._turno_vivo("encerrar", cid)
 
@@ -5319,6 +5346,7 @@ class JanelaEmily:
     # sem __init__; o __init__ substitui por atributos da instância.
     _turno_cid: Optional[str] = None
     _turno_identidade: Optional[str] = None
+    _turno_parado = False
     _turno_eventos: tuple = ()
     _turno_seq = 0
     _turno_lock = threading.Lock()
@@ -5333,6 +5361,7 @@ class JanelaEmily:
         with self._turno_lock:
             self._turno_cid = cid
             self._turno_identidade = identidade
+            self._turno_parado = modelo.turno_cancelado.is_set()
             self._turno_eventos = []
         if identidade:
             self._push("turno_ao_vivo_inicio", {"cid": cid, "turno_id": identidade})
@@ -5416,13 +5445,30 @@ class JanelaEmily:
                                         else "Concluída" if dados.get("ok") else "Falhou")
         return trilha[-200:]
 
+    def _turno_ao_vivo_marcar_parada(self, cid: str) -> None:
+        with self._turno_lock:
+            if self._turno_cid == cid:
+                self._turno_parado = True
+
     def _turno_ao_vivo_encerrar(self, cid: str) -> None:
+        import modelo
+        with self._turno_lock:
+            if self._turno_cid != cid:
+                return
+            parado = self._turno_parado or modelo.turno_cancelado.is_set()
+        if parado:
+            import conversas
+            try:
+                conversas.marcar_turno_parado(cid, self._trilha_do_turno(cid))
+            except OSError as erro:
+                _log(f"não consegui salvar a atividade interrompida: {erro}")
         with self._turno_lock:
             if self._turno_cid != cid:
                 return
             self._turno_cid = None
             identidade = self._turno_identidade
             self._turno_identidade = None
+            self._turno_parado = False
             self._turno_eventos = []
             na_tela = self._cid
         # O Vitor trocou de chat durante a tarefa: agora que ela acabou, o
@@ -5434,7 +5480,7 @@ class JanelaEmily:
                 modelo.definir_historico(conversas.para_o_modelo(na_tela) if na_tela else [])
             except Exception as e:  # noqa: BLE001
                 _log(f"turno ao vivo: não restaurei o contexto: {e}")
-        self._push("turno_ao_vivo_fim", {"cid": cid, "turno_id": identidade})
+        self._push("turno_ao_vivo_fim", {"cid": cid, "turno_id": identidade, "parado": parado})
 
     def _cid_registro(self) -> Optional[str]:
         """Chat onde o turno grava: o da tarefa em andamento, senão o da tela."""
@@ -5559,6 +5605,8 @@ class JanelaEmily:
         estado mudar. É o mesmo contrato da interface antiga; mudar isso aqui
         exigiria mexer no voz.py e no modelo.py.
         """
+        if self._turno_parado and status in {"falando", "pensando", "ocupada"}:
+            return
         self._ultimo_status = (status, texto)
         self._sprite_reage(status)
 
@@ -5629,7 +5677,9 @@ class JanelaEmily:
             return
         # Prefere o texto CRU (com código e quebras de linha) quando o modelo
         # mandou; senão, cai no que foi acumulado das frases faladas.
-        if self._resposta_crua.strip():
+        if self._turno_parado:
+            texto = ""
+        elif self._resposta_crua.strip():
             texto = self._resposta_crua.strip()
         else:
             texto = _tirar_falas_de_processo(self._resposta_emily or "", self._falas_processo)
@@ -5654,6 +5704,11 @@ class JanelaEmily:
 
     def progresso_evento(self, fase: str, dados: dict = None) -> None:
         dados = dados or {}
+        if self._turno_parado:
+            if fase == "fim":
+                fase = "parada"
+            elif fase not in {"parada", "resultado"}:
+                return
         if fase == "resultado" and dados.get("nome") in {"programacao_aplicar", "programacao_finalizar_emily"}:
             try:
                 raw = json.loads(dados.get("resultado") or "{}")

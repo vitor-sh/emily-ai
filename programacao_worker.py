@@ -17,6 +17,11 @@ def save(path, data):
 
 def run(path):
     job = json.loads(path.read_text())
+    sinal_cancelar = path.with_suffix(".cancel")
+
+    def cancelado():
+        return sinal_cancelar.is_file() or json.loads(path.read_text()).get("cancelar")
+
     job['worker_pid'] = os.getpid()
     save(path, job)
     env = dict(os.environ)
@@ -57,7 +62,13 @@ def run(path):
             os.chmod(log, 0o600)
             job['fase']='preparando_ambiente';save(path,job)
             from programacao_ambiente import preparar_node
-            preparar_node(job, path, env, out)
+            if not cancelado():
+                preparar_node(job, path, env, out)
+            if cancelado():
+                job.update(estado="cancelado", fase="encerrado", interrompido=True,
+                           motivo_interrupcao="cancelamento_solicitado", finalizado=time.time())
+                save(path, job)
+                return
             shell = ['bash', '-c'] if os.name == 'posix' else ['powershell', '-NoProfile', '-Command']
             proc = subprocess.Popen(shell + [job['comando']], cwd=job['pasta'], env=env,
                                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
@@ -65,17 +76,27 @@ def run(path):
             save(path, job)
             deadline = time.monotonic() + job.get('limite_segundos', 1800)
             while proc.poll() is None:
-                latest = json.loads(path.read_text())
-                if latest.get('cancelar') or time.monotonic() >= deadline or log.stat().st_size > 16 * 1024 * 1024:
-                    if os.name == 'posix': os.killpg(proc.pid, signal.SIGTERM)
-                    else: proc.terminate()
+                pedido_cancelar = cancelado()
+                if pedido_cancelar or time.monotonic() >= deadline or log.stat().st_size > 16 * 1024 * 1024:
+                    if os.name == 'posix':
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    else:
+                        try:
+                            resultado = subprocess.run(
+                                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=3)
+                            if resultado.returncode != 0 and proc.poll() is None:
+                                proc.terminate()
+                        except (OSError, subprocess.TimeoutExpired):
+                            if proc.poll() is None:
+                                proc.terminate()
                     try: proc.wait(5)
                     except subprocess.TimeoutExpired:
                         if os.name == 'posix': os.killpg(proc.pid, signal.SIGKILL)
                         else: proc.kill()
                         proc.wait()
                     job['interrompido'] = True
-                    job['motivo_interrupcao'] = 'cancelamento_solicitado' if latest.get('cancelar') else 'tempo_processo' if time.monotonic() >= deadline else 'saida_excessiva'
+                    job['motivo_interrupcao'] = 'cancelamento_solicitado' if pedido_cancelar else 'tempo_processo' if time.monotonic() >= deadline else 'saida_excessiva'
                     break
                 time.sleep(.2)
             job.update(codigo_saida=proc.returncode,
