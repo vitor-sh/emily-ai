@@ -200,21 +200,29 @@ HANDOFF_PROMPT = (
     "sessao_id de processos, comandos, números).")
 
 
-def _summarize(messages,model):
+def _summarize(messages,model,cancelamento=None):
     """Uma passada só. A segunda leitura de revisão dobrava o custo e o tempo
     da compactação (2 chamadas de até 10k tokens por trecho); o original fica
     arquivado e recuperável com contexto_recuperar, que é a garantia real."""
     import llm
     cfg=llm.rota('conversa')
     from limites_modelos import provedor
-    provider=provedor(model) or cfg.provedor
+    provider=provedor(model, consultar=False) or cfg.provedor
     return llm.chamar([{'role':'system','content':SUMMARY_PROMPT+'\n'+HANDOFF_PROMPT},
         {'role':'user','content':json.dumps(messages,ensure_ascii=False)}],rota_nome='conversa',
-        modelo=model,provedor=provider,max_tokens=10000,raciocinio='medio')
+        modelo=model,provedor=provider,max_tokens=2200,raciocinio='medio',cancelamento=cancelamento)
 
-def prepare(messages,tools,model,output=10000,key='normal',progress=None,summarize=None):
+def prepare(messages,tools,model,output=10000,key='normal',progress=None,summarize=None,cancelamento=None):
     """Transação: arquiva primeiro; substitui somente após validar todos os resumos."""
-    original_history=[m for m in messages if m.get('role') not in ('system','developer')]
+    # Preserve the root instructions. Later system observations stay next to
+    # the user input or the tool result they qualify.
+    base_end = 0
+    for m in messages:
+        if m.get('role') not in ('system', 'developer') or str(m.get('content', '')).startswith(MARKER):
+            break
+        base_end += 1
+    system = list(messages[:base_end])
+    original_history = list(messages[base_end:])
     carried=0
     index_file=ROOT/'index.json'
     if not any(str(m.get('content','')).startswith(MARKER) for m in messages):
@@ -227,14 +235,18 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
             digest=hashlib.sha256(json.dumps(original_history[:count],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
             if digest==entry['digest']:
                 carried=count
-                messages=[m for m in messages if m.get('role') in ('system','developer')]+[entry['memory']]+original_history[count:]
+                messages=system+[entry['memory']]+original_history[count:]
                 break
     current=meter(messages,tools,model,output,key)
     if current['used'] < current['threshold']:return list(messages),current
     if progress:progress('compactacao',{'estado':'inicio','texto':'Organizando o contexto para continuar sem perder o andamento.'})
+    def preservar():
+        if progress:
+            progress('compactacao', {'estado': 'cancelada', 'texto': 'Contexto preservado para a próxima ação.'})
+        return list(messages), current
+
     try:
-        system=[m for m in messages if m.get('role') in ('system','developer') and not str(m.get('content','')).startswith(MARKER)]
-        history=[m for m in messages if m not in system]
+        history = messages[base_end:]
         bounds=_boundaries(history)
         # Conserva pelo menos 24 mensagens e ~24k tokens, em grupos completos.
         cut=0
@@ -245,35 +257,41 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
             if options:cut=options[-1]
         if cut<=0:
             raise ContextoCheio('O conteúdo de um único turno ocupa o contexto. Nenhuma mensagem foi apagada; reduza o anexo/resultado ou abra uma continuação.')
-        prefix=history[:cut];tail=history[cut:];ident=archive(prefix)
+        prefix=history[:cut];tail=history[cut:];ident=arquivar_verificado(prefix)
         cache=ROOT/(ident+'.summary.json')
-        with _lock:
-            if cache.exists():summaries=json.loads(cache.read_text(encoding='utf-8'))['summaries']
-            else:
-                chunks=[];chunk=[]
-                for m in prefix:
-                    if chunk and estimate(chunk+[m])>24000:chunks.append(chunk);chunk=[]
-                    if estimate([m])>48000:
-                        # Uma saída muito grande não é cortada: fragmenta texto, registra no original.
-                        content=m.get('content')
-                        if not isinstance(content,str):raise ContextoCheio('Um anexo antigo é grande demais para resumir com segurança.')
-                        for pos in range(0,len(content),48000):
-                            chunks.append([{'role':m.get('role'),'content':content[pos:pos+48000],
-                                            'parte':pos//48000,'arquivo_original':ident}])
-                    else:chunk.append(m)
-                if chunk:chunks.append(chunk)
-                summaries=[]
-                for number,chunk in enumerate(chunks,1):
-                    if progress:progress('compactacao',{'estado':'andamento','texto':f'Resumindo e conferindo decisões e pendências · trecho {number}/{len(chunks)}.'})
-                    raw=(summarize or _summarize)(chunk,model)
-                    if isinstance(raw,str):raw=json.loads(re.sub(r'^```(?:json)?\s*|\s*```$','',raw.strip()))
-                    if not isinstance(raw,dict) or any(not isinstance(raw.get(k),list) or any(not isinstance(x,str) for x in raw[k]) for k in KEYS):
-                        raise ValueError('Resumo incompleto ou inválido')
-                    if not any(raw[k] for k in KEYS):raise ValueError('Resumo vazio')
-                    summaries.append(raw)
-                try:_save(cache,{'summaries':summaries,'model':model,'original':ident})
-                except Exception as erro:  # noqa: BLE001
-                    print(f'[CONTEXTO] cache do resumo não gravado: {erro}',flush=True)
+        try:
+            summaries = json.loads(cache.read_text(encoding="utf-8"))["summaries"]
+        except FileNotFoundError:
+            chunks=[];chunk=[]
+            for m in prefix:
+                if chunk and estimate(chunk+[m])>24000:chunks.append(chunk);chunk=[]
+                if estimate([m])>48000:
+                    content=m.get('content')
+                    if not isinstance(content,str):raise ContextoCheio('Um anexo antigo é grande demais para resumir com segurança.')
+                    for pos in range(0,len(content),48000):
+                        chunks.append([{'role':m.get('role'),'content':content[pos:pos+48000],
+                                        'parte':pos//48000,'arquivo_original':ident}])
+                else:chunk.append(m)
+            if chunk:chunks.append(chunk)
+            summaries=[]
+            for number,chunk in enumerate(chunks,1):
+                if cancelamento is not None and cancelamento.is_set():
+                    return preservar()
+                if progress:progress('compactacao',{'estado':'andamento','texto':f'Resumindo e conferindo decisões e pendências · trecho {number}/{len(chunks)}.'})
+                raw = (summarize(chunk, model) if summarize is not None
+                       else _summarize(chunk, model, cancelamento=cancelamento))
+                if cancelamento is not None and cancelamento.is_set():
+                    return preservar()
+                if isinstance(raw,str):raw=json.loads(re.sub(r'^```(?:json)?\s*|\s*```$','',raw.strip()))
+                if not isinstance(raw,dict) or any(not isinstance(raw.get(k),list) or any(not isinstance(x,str) for x in raw[k]) for k in KEYS):
+                    raise ValueError('Resumo incompleto ou inválido')
+                if not any(raw[k] for k in KEYS):raise ValueError('Resumo vazio')
+                summaries.append(raw)
+            try:_save(cache,{'summaries':summaries,'model':model,'original':ident})
+            except Exception as erro:  # noqa: BLE001
+                print(f'[CONTEXTO] cache do resumo não gravado: {erro}',flush=True)
+        if cancelamento is not None and cancelamento.is_set():
+            return preservar()
         references=sorted(set(re.findall(r'Arquivo original: ([0-9a-f]{64})',json.dumps(prefix,ensure_ascii=False))))
         latest_user=next((m for m in reversed(history) if m.get('role')=='user'),None)
         pins=[]
@@ -305,6 +323,8 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
         if progress:progress('compactacao',{'estado':'concluido','texto':'Contexto organizado. Continuando a tarefa.',**result})
         return compacted,result
     except Exception as exc:
+        if cancelamento is not None and cancelamento.is_set():
+            return preservar()
         # A compactação começa no limiar (antes do limite real). Se ela falhar
         # mas o histórico original ainda couber, segue sem compactar em vez de
         # derrubar a tarefa; a próxima volta tenta compactar de novo.

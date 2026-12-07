@@ -221,14 +221,16 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
     origem = "code" if cid_code is not None else "chat"
     cid = cid_code if origem == "code" else (
         getattr(janela, "_turno_ao_vivo_cid", lambda: None)() or janela._cid or "")
+    import modelo
+    dono = f"code:{cid}" if origem == "code" else cid
     pergunta = str(pergunta)[:12000]
     opcoes = _opcoes_pergunta(opcoes)
     pendente = {"evento": threading.Event(), "resposta": "", "pergunta": pergunta,
-                "origem": origem, "cid": cid, "janela": janela}
+                "origem": origem, "cid": cid, "janela": janela,
+                "turno_id": modelo.web_turno_id(dono)}
     with _perguntas_tarefa_lock:
         _perguntas_tarefa[ticket] = pendente
     tipo = tipo if tipo in {"duvida", "login", "problema"} else "duvida"
-    import modelo
     try:
         if not getattr(janela, "_visivel", True):
             janela._tray_mostrar()
@@ -243,7 +245,7 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
         while not pendente["evento"].wait(timeout=.1):
             if cancelar is not None and cancelar.is_set():
                 return "Pergunta cancelada"
-            if modelo.web_turno_pendente(f"code:{cid}" if origem == "code" else cid):
+            if modelo.web_turno_pendente(dono):
                 return "Chegou uma nova mensagem no chat. Reavalie a pergunta com a nova instrução."
             if resposta_externa is not None:
                 resposta = resposta_externa()
@@ -253,6 +255,10 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
             do_celular = _chamado_resposta(ticket)
             if do_celular is not None and _receber_resposta_pergunta(janela, ticket, do_celular):
                 return pendente["resposta"]
+        if cancelar is not None and cancelar.is_set():
+            return "Pergunta cancelada"
+        if modelo.web_turno_pendente(dono):
+            return "Chegou uma nova mensagem no chat. Reavalie a pergunta com a nova instrução."
         return pendente["resposta"] or "O Vitor não conseguiu concluir a intervenção."
     finally:
         _chamado_fechar(ticket)
@@ -272,6 +278,11 @@ def _receber_resposta_pergunta(janela, ticket, resposta, *, origem=None, cid=Non
             return False
         if origem is not None and (origem != p["origem"] or cid != p["cid"]):
             return False
+        if turno := p.get("turno_id"):
+            import modelo
+            dono = f"code:{p['cid']}" if p["origem"] == "code" else p["cid"]
+            if modelo.web_turno_id(dono) != turno or modelo.web_turno_pendente(dono):
+                return False
         p.update(respondida=True, resposta=texto)
     try:
         _registrar_resposta_cartao(p["pergunta"], texto)
@@ -1825,11 +1836,11 @@ class Api:
             _log(f"emily_code_permissao: {e}")
             return f"Erro ao processar permissão: {e}"
 
-    def emily_code_enviar(self, texto: str, cid: str = "") -> dict:
+    def emily_code_enviar(self, texto: str, cid: str = "", turno_esperado=None) -> dict:
         with self._enviar_lock:
-            return self._emily_code_enviar_impl(texto, cid)
+            return self._emily_code_enviar_impl(texto, cid, turno_esperado)
 
-    def _emily_code_enviar_impl(self, texto: str, cid: str) -> dict:
+    def _emily_code_enviar_impl(self, texto: str, cid: str, turno_esperado=None) -> dict:
         """
         Envia uma mensagem pro Emily Code (fluxo SEPARADO da conversa normal).
         Usa a conversa ATIVA do Emily Code como histórico — cada chat do code
@@ -1847,6 +1858,8 @@ class Api:
             # conversa global evita mandar a mensagem à aba que foi aberta
             # durante o await da ponte.
             cid = (cid or "").strip()
+            if turno_esperado and modelo.web_turno_id(f"code:{cid}") != turno_esperado:
+                return self._erro_turno_expirado()
             existentes = {c["id"] for c in emily_code.code_listar_conversas()}
             if cid not in existentes:
                 cid = emily_code.code_criar_conversa(texto)
@@ -1860,7 +1873,10 @@ class Api:
                     historico_code.extend(emily_code.code_para_o_modelo(cid))
                 emily_code.code_acrescentar(cid, "user", texto)
 
-            estado = modelo.web_turno_receber(dono, texto, registrar=registrar)
+            estado = modelo.web_turno_receber(dono, texto, registrar=registrar, turno_esperado=turno_esperado)
+            if estado == "turno_expirou":
+                return self._erro_turno_expirado()
+            turno_id = modelo.web_turno_id(dono)
             if estado == "outra_conversa":
                 return {"ok": False, "erro": "Há uma tarefa ativa em outro chat.", "cid": cid}
             if estado in {"adicionada", "andamento"}:
@@ -1957,7 +1973,7 @@ class Api:
                                         modelo.historico[:] = hist_normal
                                         encerrou = True
                                     self._j._push("emily_code", {"tipo": "resposta",
-                                        "texto": resposta, "cid": cid_local, "continua": bool(novas),
+                                        "texto": resposta, "cid": cid_local, "turno_id": turno_id, "continua": bool(novas),
                                         "conversas": True})
                                 if not novas:
                                     break
@@ -1970,12 +1986,12 @@ class Api:
                 except Exception as e:  # noqa: BLE001
                     _log(f"emily_code_enviar: {e}")
                     self._j._push("emily_code", {"tipo": "resposta",
-                                "texto": f"Erro: {e}", "cid": cid_local, "conversas": True})
+                                "texto": f"Erro: {e}", "cid": cid_local, "turno_id": turno_id, "conversas": True})
                 finally:
                     if em_demo:
                         self._demo_turno_encerrar()
             threading.Thread(target=_responder, args=(cid,), daemon=True).start()
-            return {"ok": True, "cid": cid}
+            return {"ok": True, "cid": cid, "turno_id": turno_id}
         except Exception as e:  # noqa: BLE001
             if reserva:
                 modelo.web_turno_liberar(reserva)
@@ -2547,8 +2563,13 @@ class Api:
 
     # ── Mandar coisa pra ela ──────────────────────────────────────
 
+    @staticmethod
+    def _erro_turno_expirado() -> dict:
+        return {"ok": False, "codigo": "turno_expirou",
+                "erro": "A tarefa mudou antes que a mensagem chegasse. Revise e reenvie pelo chat."}
+
     def enviar(self, texto: str, remoto: bool = False, origem: str = "digitado",
-               requisicao_id: str = "", cid_destino: Optional[str] = None) -> Optional[str]:
+               requisicao_id: str = "", cid_destino: Optional[str] = None, turno_esperado=None) -> str | dict | None:
         # Dois cliques/envios rápidos não podem reservar turnos diferentes
         # entre a gravação da mensagem e a criação da thread de resposta.
         with self._enviar_lock:
@@ -2557,10 +2578,10 @@ class Api:
                     import conversas
                     return conversas.localizar_requisicao(requisicao_id)
                 return None
-            return self._enviar_impl(texto, remoto, origem, requisicao_id)
+            return self._enviar_impl(texto, remoto, origem, requisicao_id, turno_esperado)
 
     def _enviar_impl(self, texto: str, remoto: bool = False,
-                    origem: str = "digitado", requisicao_id: str = "") -> Optional[str]:
+                    origem: str = "digitado", requisicao_id: str = "", turno_esperado=None) -> str | dict | None:
         """
         Manda texto pra Emily responder. Cria a conversa se ainda não existe
         (quando o usuário clica 'Nova conversa' sem que o backend tenha criado
@@ -2584,6 +2605,8 @@ class Api:
             remoto = False
         if not remoto and not em_demo:
             import modelo
+            if turno_esperado and turno_esperado != modelo.web_turno_id(self._j._cid):
+                return self._erro_turno_expirado()
             if modelo.web_turno_ativo() and not modelo.web_turno_ativo(self._j._cid or "__novo__"):
                 self._j._push("toast", {"texto": "A Emily ainda trabalha em outra conversa. Volte a ela ou aguarde terminar.", "tipo": "erro"})
                 return None
@@ -2618,7 +2641,10 @@ class Api:
             self._j._registrar_na_conversa("user", texto, **extra)
 
         if not em_demo and cid and cb:
-            estado_turno = modelo.web_turno_receber(cid, texto, registrar=registrar)
+            estado_turno = modelo.web_turno_receber(
+                cid, texto, registrar=registrar, turno_esperado=turno_esperado)
+            if estado_turno == "turno_expirou":
+                return self._erro_turno_expirado()
             if estado_turno == "outra_conversa":
                 return None
         else:
@@ -2790,14 +2816,15 @@ class Api:
         """Compatibilidade com chamadas antigas que enviavam um arquivo só."""
         return bool(self.enviar_arquivos([caminho]))
 
-    def enviar_arquivos(self, caminhos: list, texto: str = "", cid_destino: Optional[str] = None) -> Optional[str]:
+    def enviar_arquivos(self, caminhos: list, texto: str = "", cid_destino: Optional[str] = None,
+                        turno_esperado=None) -> str | dict | None:
         """Entrega todos os anexos e a pergunta juntos ao fluxo normal do chat."""
         with self._enviar_lock:
             if cid_destino is not None and cid_destino != (self._j._cid or ""):
                 return None
-            return self._enviar_arquivos_impl(caminhos, texto)
+            return self._enviar_arquivos_impl(caminhos, texto, turno_esperado)
 
-    def _enviar_arquivos_impl(self, caminhos: list, texto: str = "") -> Optional[str]:
+    def _enviar_arquivos_impl(self, caminhos: list, texto: str = "", turno_esperado=None) -> str | dict | None:
         em_demo = self._demo_ativo()
         if not em_demo:
             import modelo
@@ -2858,7 +2885,9 @@ class Api:
             self._j._registrar_na_conversa("user", registro, anexos=caminhos_validos, **extra)
 
         if not em_demo and cid:
-            estado = modelo.web_turno_receber(cid, entrada, registrar=registrar)
+            estado = modelo.web_turno_receber(cid, entrada, registrar=registrar, turno_esperado=turno_esperado)
+            if estado == "turno_expirou":
+                return self._erro_turno_expirado()
             if estado == "outra_conversa":
                 return None
         else:
@@ -5233,11 +5262,12 @@ class JanelaEmily:
     _EVENTOS_DO_TURNO = frozenset({
         "status", "msg", "resposta", "progresso", "delta", "imagem",
         "imagem_progresso", "salvar", "mensagem_persistida",
-        "aprovacao", "aprovacao_fim"})
+        "aprovacao", "aprovacao_fim", "turno_ao_vivo_inicio"})
     _LIMITE_EVENTOS_TURNO = 2000
     # Padrões de classe: a janela é única e há código (e testes) que a criam
     # sem __init__; o __init__ substitui por atributos da instância.
     _turno_cid: Optional[str] = None
+    _turno_identidade: Optional[str] = None
     _turno_eventos: tuple = ()
     _turno_seq = 0
     _turno_lock = threading.Lock()
@@ -5247,9 +5277,14 @@ class JanelaEmily:
             return self._turno_cid
 
     def _turno_ao_vivo_iniciar(self, cid: str) -> None:
+        import modelo
+        identidade = modelo.web_turno_id(cid)
         with self._turno_lock:
             self._turno_cid = cid
+            self._turno_identidade = identidade
             self._turno_eventos = []
+        if identidade:
+            self._push("turno_ao_vivo_inicio", {"cid": cid, "turno_id": identidade})
 
     def _turno_guardar_evento(self, evento: str, dados: dict) -> None:
         """Guarda um evento do turno (chamar com _turno_lock).
@@ -5335,6 +5370,8 @@ class JanelaEmily:
             if self._turno_cid != cid:
                 return
             self._turno_cid = None
+            identidade = self._turno_identidade
+            self._turno_identidade = None
             self._turno_eventos = []
             na_tela = self._cid
         # O Vitor trocou de chat durante a tarefa: agora que ela acabou, o
@@ -5346,7 +5383,7 @@ class JanelaEmily:
                 modelo.definir_historico(conversas.para_o_modelo(na_tela) if na_tela else [])
             except Exception as e:  # noqa: BLE001
                 _log(f"turno ao vivo: não restaurei o contexto: {e}")
-        self._push("turno_ao_vivo_fim", {"cid": cid})
+        self._push("turno_ao_vivo_fim", {"cid": cid, "turno_id": identidade})
 
     def _cid_registro(self) -> Optional[str]:
         """Chat onde o turno grava: o da tarefa em andamento, senão o da tela."""
@@ -5370,7 +5407,7 @@ class JanelaEmily:
                         dados = dict(dados or {}, cid=turno)
                     if dados.get("cid") == turno:
                         self._turno_seq += 1
-                        dados = dict(dados, turno_seq=self._turno_seq)
+                        dados = dict(dados, turno_seq=self._turno_seq, turno_id=self._turno_identidade)
                         self._turno_guardar_evento(evento, dados)
         if not self._pronta.is_set():
             with self._lock:

@@ -264,7 +264,7 @@ _EFEITO_ADICIONAL = re.compile(
     re.IGNORECASE,
 )
 _PROIBICAO = re.compile(
-    r"\bsem\s+(?:instalar|usar\s+rede|rede|commit|publicar|push)\b(?:\s+dependências?)?"
+    r"\bsem\s+(?:instalar|usar\s+rede|rede|(?:criar\s+)?commit|publicar|push)\b(?:\s+dependências?)?"
     r"(?:\s*(?:,|\bou\b|\be\b)\s*(?:instalar|rede|commit|publicar|push)\b)*",
     re.IGNORECASE,
 )
@@ -315,9 +315,10 @@ Programar é trabalho de engenharia, como no Codex:
 - Quando estiver na cópia de uma sessão, use programacao_ler/buscar/editar dessa
   sessão e programacao_executar com finalidade=teste. Acompanhe o ID do trabalho
   até ele terminar e use o resultado da revisão atual.
-- Tarefa com várias etapas: use atualizar_plano com passos curtos e mantenha UM em
-  andamento. Marque concluído ao terminar cada um. Mudou o caminho: atualize o plano
-  com a explicação.
+- Use atualizar_plano quando houver etapas demoradas, decisões ou entregas distintas.
+  Uma correção local curta, com arquivos e verificação já definidos, pode seguir
+  direto pelas ferramentas. Após confirmar um marco, agrupe a atualização do plano
+  e a próxima ação independente no mesmo lote.
 - Mudança em mais de um arquivo (refatoração, renomear, mover): use aplicar_patch
   com todas as mudanças numa chamada, que aplica tudo ou nada. Para um trecho só,
   editar_arquivo serve.
@@ -346,9 +347,10 @@ Programar é trabalho de engenharia, como no Codex:
 
 
 GUIA_SESSAO = """Para editar um repositório local já escolhido, use inspecionar_projeto,
-ler_arquivo, aplicar_patch, executar_terminal e revisar_mudancas. Agrupe leituras independentes
-na mesma rodada e avance após conhecer os arquivos; não repita inspeção ou atualize o plano
-no lugar da próxima ação. Use sessão de programação quando precisar de uma cópia isolada,
+ler_arquivos, aplicar_patch, executar_terminal e revisar_mudancas. Depois de localizar
+o código, leia trechos independentes juntos com ler_arquivos. Use caminhos já conhecidos.
+Se uma etapa permite avançar, faça a ação; atualize o plano junto de um marco real, sem
+gastar uma rodada só com o próximo item. Use contexto_recuperar para saídas arquivadas. Use sessão de programação quando precisar de uma cópia isolada,
 prévia ou atualização da própria Emily (programacao_iniciar com propria_emily=true).
 Na sessão, mantenha o mesmo ID, use programacao_ambiente, teste na revisão atual e espere
 programacao_status. Encerre prévias antes de aplicar. Confira conflitos e preserve alterações

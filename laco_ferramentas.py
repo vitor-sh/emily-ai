@@ -87,7 +87,7 @@ class Execucao:
             return False
         return self.resultado.ok and self.resultado.mudou
 
-    def mensagem(self) -> dict:
+    def mensagem(self, integral=False) -> dict:
         """
         O turno 'tool' que volta pro modelo.
 
@@ -95,8 +95,9 @@ class Execucao:
         uma página lida inteira pagava dezenas de milhares de tokens por volta.
         O corte mantém começo e fim (saida_ferramentas.limitar_resultado).
         """
+        texto = str(self.resultado.texto or "")
         return {"role": "tool", "tool_call_id": self.id_chamada,
-                "content": saida_ferramentas.limitar_resultado(self.resultado.texto or "")}
+                "content": texto if integral else saida_ferramentas.limitar_resultado(texto)}
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -194,6 +195,7 @@ class Motor:
         self._assinaturas_por_id: dict[str, Tuple[str, str]] = {}
         self._resultados_anteriores: dict[Tuple[str, str], str] = {}
         self.ciclo_ferramentas: dict[str, dict] = {}
+        self._trava_ciclo = threading.Lock()
 
     # ── Veredito do turno ─────────────────────────────────────────
 
@@ -276,7 +278,7 @@ class Motor:
             # Repetir a leitura é o contrato dos processos em segundo plano.
             return None
         argumentos = assinatura_argumentos(c.argumentos)
-        if c.nome in {"ler_arquivo", "inspecionar_projeto", "buscar_no_projeto", "revisar_mudancas"}:
+        if c.nome in {"ler_arquivo", "ler_arquivos", "inspecionar_projeto", "buscar_no_projeto", "revisar_mudancas"}:
             argumentos = f"arquivos:{self._revisao_mutacoes}:{argumentos}"
         if c.nome in {"programacao_executar", "programacao_testar_mudanca"} or (c.nome == "programacao_android" and c.args().get("operacao") == "compilar"):
             # Mesmo teste após corrigir a cópia é trabalho novo, não duplicação.
@@ -353,21 +355,22 @@ class Motor:
         return nome in {item.get("function", {}).get("name") for item in self.catalogo}
 
     def _registrar_ciclo(self, c, estagio: str, resultado=None) -> None:
-        item = self.ciclo_ferramentas.get(str(c.id), {
-            "id": str(c.id), "ferramenta": c.nome,
-            "argumentos": assinatura_argumentos(c.argumentos)[:400],
-        })
-        item["estagio"] = estagio
-        if resultado is not None:
-            item["resultado"] = str(getattr(resultado, "texto", resultado))[:600]
-            item["ok"] = bool(getattr(resultado, "ok", False))
-        self.ciclo_ferramentas[str(c.id)] = item
-        callback = self._contexto_execucao.get("on_tool_lifecycle")
-        if callable(callback):
-            try:
-                callback(dict(item))
-            except Exception as erro:
-                self._log(f"não consegui registrar o ciclo da ferramenta: {erro}")
+        with self._trava_ciclo:
+            item = self.ciclo_ferramentas.get(str(c.id), {
+                "id": str(c.id), "ferramenta": c.nome,
+                "argumentos": assinatura_argumentos(c.argumentos)[:400],
+            })
+            item["estagio"] = estagio
+            if resultado is not None:
+                item["resultado"] = str(getattr(resultado, "texto", resultado))[:600]
+                item["ok"] = bool(getattr(resultado, "ok", False))
+            self.ciclo_ferramentas[str(c.id)] = item
+            callback = self._contexto_execucao.get("on_tool_lifecycle")
+            if callable(callback):
+                try:
+                    callback(dict(item))
+                except Exception as erro:
+                    self._log(f"não consegui registrar o ciclo da ferramenta: {erro}")
 
     def _executar_uma(self, c) -> Execucao:
         argumentos = c.args()
@@ -426,7 +429,7 @@ class Motor:
     def _registrar_resultado(self, c, execucao: Execucao) -> None:
         """Liga uma chamada ao seu resultado e avança a revisão após mutação real."""
         assinatura = self._assinaturas_por_id.get(str(c.id))
-        if assinatura is not None and execucao.resultado.erro == "instrucao_nova":
+        if assinatura is not None and execucao.resultado.erro in {"instrucao_nova", "abortado"}:
             self.ja_executadas.discard(assinatura)
             return
         if assinatura is not None:
@@ -457,93 +460,82 @@ class Motor:
         pendentes = list(chamadas)
         saida: List[Execucao] = []
 
+        def interrompida(c):
+            if parar is not None and parar.is_set():
+                erro, motivo = "abortado", "O Vitor parou a tarefa antes desta ferramenta rodar."
+            elif reavaliar and reavaliar():
+                erro, motivo = "instrucao_nova", "Esta ferramenta não iniciou. Reavalie a ação com a nova mensagem."
+            else:
+                return None
+            return Execucao(c.nome, c.id, c.args(),
+                            ferramentas.ResultadoFerramenta(texto=motivo, ok=False, mudou=False, erro=erro))
+
+        def preparar(c):
+            if resultado := interrompida(c):
+                return resultado
+            self._log(f"Ferramenta pedida: {c.nome}({c.argumentos})")
+            if c.nome in self.bloqueios_temporarios:
+                return Execucao(c.nome, c.id, c.args(), repetida=True, bloqueio_temporario=True,
+                    resultado=ferramentas.ResultadoFerramenta(
+                        texto=f"'{c.nome}' está temporariamente bloqueada após uma repetição. "
+                              "Escolha uma ação diferente que avance o objetivo.",
+                        ok=False, mudou=False, erro="repetida"))
+            if resultado := self._barrar_repetida(c):
+                return resultado
+            if c.nome in _ESCALONADORES and (self.mesa is not None or self._abrir_dominio):
+                return self._escalonar(c)
+            self._registrar_ciclo(c, "solicitada")
+            if antes:
+                antes(c.nome, c.args())
+            return None
+
+        def executar_preparada(c):
+            if resultado := interrompida(c):
+                self._registrar_ciclo(c, "descartada", resultado.resultado)
+                return resultado
+            return self._executar_uma(c)
+
+        def em_paralelo(c):
+            # Só ferramentas já carregadas podem executar juntas. Ativar
+            # uma ferramenta altera o catálogo compartilhado pelo turno.
+            return (_pode_paralelizar(c.nome) and c.nome not in _ESCALONADORES
+                    and (self.mesa is None or self._na_mesa(c.nome)))
+
         i = 0
         while i < len(pendentes):
             c = pendentes[i]
-            cancelado = parar is not None and parar.is_set()
-            nova_instrucao = bool(reavaliar and reavaliar())
-            if cancelado or nova_instrucao:
-                motivo = ("O Vitor parou a tarefa antes desta ferramenta rodar." if cancelado
-                          else "Esta ferramenta não iniciou. Reavalie a ação com a nova mensagem.")
-                erro = "abortado" if cancelado else "instrucao_nova"
-                for resto in pendentes[i:]:
-                    saida.append(Execucao(
-                        nome=resto.nome, id_chamada=resto.id, argumentos=resto.args(),
-                        resultado=ferramentas.ResultadoFerramenta(
-                            texto=motivo, ok=False, mudou=False, erro=erro)))
-                break
-            self._log(f"Ferramenta pedida: {c.nome}({c.argumentos})")
-
-            if c.nome in self.bloqueios_temporarios:
-                self._log(f"'{c.nome}' está bloqueada nesta rodada após repetição; "
-                          f"exigindo uma alternativa.")
-                saida.append(Execucao(
-                    nome=c.nome, id_chamada=c.id, argumentos=c.args(), repetida=True,
-                    bloqueio_temporario=True,
-                    resultado=ferramentas.ResultadoFerramenta(
-                        texto=(f"'{c.nome}' foi temporariamente bloqueada nesta rodada "
-                               f"porque a última chamada idêntica não produziu progresso. "
-                               f"Não contorne o bloqueio chamando-a pelo nome. Escolha "
-                               f"outra ferramenta disponível que avance o objetivo."),
-                        ok=False, mudou=False, erro="repetida"),
-                ))
+            if resultado := interrompida(c):
+                saida.append(resultado)
                 i += 1
                 continue
-
-            barrada = self._barrar_repetida(c)
-            if barrada is not None:
-                saida.append(barrada)
-                i += 1
-                continue
-
-            if c.nome in _ESCALONADORES and (self.mesa is not None or self._abrir_dominio):
-                saida.append(self._escalonar(c))
-                i += 1
-                continue
-
-            self._registrar_ciclo(c, "solicitada")
-            # Junta o trecho de chamadas paralelizáveis que começa aqui. Só
-            # vale a pena se houver pelo menos duas: uma sozinha em thread é
-            # overhead sem ganho.
-            bloco = []
-            j = i
-            while j < len(pendentes) and _pode_paralelizar(pendentes[j].nome):
-                if pendentes[j].nome in _ESCALONADORES:
-                    break
-                bloco.append(pendentes[j])
-                j += 1
-
-            if len(bloco) >= 2:
-                nomes = ", ".join(x.nome for x in bloco)
-                self._log(f"rodando {len(bloco)} em paralelo: {nomes}")
-                for x in bloco:
-                    if antes:
-                        antes(x.nome, x.args())
-                with ThreadPoolExecutor(max_workers=min(MAX_PARALELAS, len(bloco))) as pool:
-                    resultados = list(pool.map(self._executar_uma, bloco))
-                for x, exec_ in zip(bloco, resultados):
-                    self._registrar_resultado(x, exec_)
-                    if depois:
-                        depois(exec_.nome, exec_.resultado)
-                saida.extend(resultados)
-                i = j
-                continue
-
-            if antes:
-                antes(c.nome, c.args())
-            execucao = self._executar_uma(c)
-            self._registrar_resultado(c, execucao)
-            if depois:
-                depois(execucao.nome, execucao.resultado)
-            saida.append(execucao)
-            i += 1
+            fim = i + 1
+            if em_paralelo(c):
+                while fim < min(len(pendentes), i + MAX_PARALELAS) and em_paralelo(pendentes[fim]):
+                    fim += 1
+            bloco = pendentes[i:fim]
+            # Reserve assinaturas na ordem original antes de abrir workers.
+            # Assim uma repetição no mesmo lote também é identificada.
+            resultados = [preparar(chamada) for chamada in bloco]
+            executar = [chamada for chamada, resultado in zip(bloco, resultados) if resultado is None]
+            if len(executar) > 1:
+                with ThreadPoolExecutor(max_workers=len(executar)) as pool:
+                    concluidas = iter(pool.map(executar_preparada, executar))
+                    resultados = [next(concluidas) if r is None else r for r in resultados]
+            elif executar:
+                resultados[resultados.index(None)] = executar_preparada(executar[0])
+            for chamada, resultado in zip(bloco, resultados):
+                self._registrar_resultado(chamada, resultado)
+                if depois and not (resultado.repetida or resultado.escalonou):
+                    depois(resultado.nome, resultado.resultado)
+            saida.extend(resultados)
+            i = fim
 
         self.execucoes.extend(e for e in saida if e.resultado.erro not in {"instrucao_nova", "abortado"})
         return saida
 
-    def mensagens(self, execucoes: Sequence[Execucao]) -> List[dict]:
+    def mensagens(self, execucoes: Sequence[Execucao], integral=False) -> List[dict]:
         """Os turnos 'tool' que voltam pro modelo, na ordem."""
-        return [e.mensagem() for e in execucoes]
+        return [e.mensagem(integral=integral) for e in execucoes]
 
 
 

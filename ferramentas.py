@@ -1707,7 +1707,7 @@ def _buscar_no_projeto(pasta: str, texto: str, padrao: str = "", distinguir_maiu
 
 
 registrar(Ferramenta(
-    nome="buscar_no_projeto", grupo="geral", somente_leitura=True,
+    nome="buscar_no_projeto", grupo="geral", somente_leitura=True, paralelizavel=True,
     descricao=("Busca texto literal no projeto local e retorna arquivo, linha e trecho. "
                "Use ler_arquivo para o contexto. Respeita os ignorados do Git quando disponível. "
                "Para continuar, passe proximo em inicio."),
@@ -1918,6 +1918,7 @@ registrar(Ferramenta(
     nome="ler_arquivo",
     grupo="geral",
     somente_leitura=True,
+    paralelizavel=True,
     descricao=(
         "Lê um arquivo de texto do PC (código, config, log, txt) com as linhas "
         "numeradas, até 2000 por vez. Use antes de editar_arquivo. Para achar o "
@@ -1930,6 +1931,44 @@ registrar(Ferramenta(
     },
     obrigatorios=["caminho"],
     executar=lambda caminho, inicio=1, linhas=2000: _ler_arquivo(caminho, inicio, linhas),
+))
+
+
+def _ler_arquivos(trechos):
+    import saida_ferramentas
+    if not isinstance(trechos, list) or not 1 <= len(trechos) <= 6:
+        return recusa("Informe de um a seis trechos de arquivos de texto.")
+    resultados = []
+    for trecho in trechos:
+        if not isinstance(trecho, dict) or not isinstance(trecho.get("caminho"), str):
+            resultados.append({"ok": False, "texto": "Trecho sem caminho de arquivo."})
+            continue
+        caminho = trecho["caminho"]
+        try:
+            inicio = max(1, int(trecho.get("inicio", 1)))
+            linhas = max(1, min(200, int(trecho.get("linhas", 100))))
+            leitura = _ler_arquivo(caminho, inicio, linhas)
+        except (TypeError, ValueError, OverflowError):
+            leitura = recusa("Informe o início e o número de linhas como inteiros.")
+        texto = saida_ferramentas.truncar_meio(leitura.texto, 600)
+        resultados.append({"caminho": caminho, "ok": leitura.ok, "texto": texto})
+    return consulta(json.dumps({"trechos": resultados}, ensure_ascii=False)) if any(
+        resultado["ok"] for resultado in resultados) else recusa(json.dumps({"trechos": resultados}, ensure_ascii=False))
+
+
+registrar(Ferramenta(
+    nome="ler_arquivos", grupo="geral", somente_leitura=True, paralelizavel=True,
+    descricao=("Lê até 6 trechos independentes em uma chamada, na ordem pedida. "
+               "Cada resultado inclui linhas numeradas ou o erro daquele arquivo. "
+               "Se faltar contexto, peça um intervalo mais estreito com ler_arquivo."),
+    propriedades={"trechos": {"type": "array", "minItems": 1, "maxItems": 6, "items": {
+        "type": "object", "properties": {
+            "caminho": {"type": "string"},
+            "inicio": {"type": "integer"},
+            "linhas": {"type": "integer", "description": "100 por padrão, até 200."},
+        }, "required": ["caminho"],
+    }}},
+    obrigatorios=["trechos"], aviso="", executar=_ler_arquivos,
 ))
 
 

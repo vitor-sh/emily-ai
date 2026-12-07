@@ -377,6 +377,7 @@ const ESTADO = {
   tela: 'inicio',
   conversas: [],
   atual: null,
+  turnoId: null,
   filtro: '',
   anexos: [],
   ultimoPedido: '',
@@ -1123,7 +1124,10 @@ async function recarregarAposModoDemo() {
     CLOUD.itens = []; CLOUD.breadcrumb = []; CLOUD.status = {};
     CLOUD.selecionado = ''; CLOUD.selecionados.clear(); CLOUD.assinaturaItens = '';
   }
-  if (typeof _codePendentes !== 'undefined') _codePendentes.clear();
+  if (typeof _codePendentes !== 'undefined') {
+    _codePendentes.clear();
+    _codeTurnos.clear();
+  }
   if (typeof _codeConversas !== 'undefined') _codeConversas = [];
   if (typeof _codeConversaAtiva !== 'undefined') _codeConversaAtiva = '';
 
@@ -1558,6 +1562,7 @@ async function abrirLogs() {
 let _codeConversaAtiva = '';  // id da conversa cujo terminal está aberto
 let _codeMontagem = 0;         // invalida awaits de uma tela/conversa anterior
 const _codePendentes = new Set(); // cids com resposta em andamento
+const _codeTurnos = new Map();
 const _codeRenderizando = new Set(); // resposta final animando no terminal
 
 function _codeEstaPendente(cid = _codeConversaAtiva) {
@@ -1903,20 +1908,25 @@ async function codeEnviar() {
   _codeAtualizarExecucao();
 
   const saida = $('#code-saida');
-  codeRenderMensagem('user', texto, { animar: true, cid });
+  const bolha = codeRenderMensagem('user', texto, { animar: true, cid });
   campo.value = '';
 
   // Placeholder da conversa de origem. O data-cid impede uma resposta antiga
   // de remover o indicador de outra sessão.
   const pensando = complemento ? null : _codeAdicionarPensando(cid);
-  const ack = await tenta('emily_code_enviar', texto, cid);
+  const ack = await tenta('emily_code_enviar', texto, cid, _codeTurnos.get(cid) || null);
   if (!ack || ack.ok === false) {
+    if (ack?.codigo === 'turno_expirou') {
+      if (_codeConversaAtiva === cid && !campo.value) campo.value = texto;
+      bolha?.remove();
+    }
     if (!complemento) _codePendentes.delete(cid);
     pensando?.remove();
     _codeAtualizarExecucao();
     codeRenderMensagem('emily', ack?.erro || 'Deu problema no Emily Code.', { animar: true, cid });
     return;
   }
+  if (ack.turno_id && _codePendentes.has(cid)) _codeTurnos.set(ack.cid || cid, ack.turno_id);
   if (ack.cid && ack.cid !== cid) {
     _codePendentes.delete(cid);
     cid = ack.cid;
@@ -2655,6 +2665,10 @@ const _NOME_BONITO = {
   o_que_notei_no_servidor_discord: { rotulo: 'Lembrando o que notei no servidor', ico: ICO.cerebro },
   o_que_sei_do_membro_discord:     { rotulo: 'Lembrando o que sei do membro',     ico: ICO.cerebro },
   quem_sumiu_discord:       { rotulo: 'Vendo quem sumiu do servidor', ico: ICO.lupa },
+  buscar_no_projeto:        { rotulo: 'Buscando no projeto',          ico: ICO.olho },
+  ler_arquivos:             { rotulo: 'Lendo arquivos do projeto',   ico: ICO.codigo },
+  inspecionar_projeto:      { rotulo: 'Inspecionando o projeto',      ico: ICO.pasta },
+  programacao_finalizar_emily: { rotulo: 'Validando a atualização da Emily', ico: ICO.check },
   contexto_ler_mensagem:    { rotulo: 'Relendo uma mensagem',         ico: ICO.cerebro },
   comando_do_pc:            { rotulo: 'Rodando um comando no PC',     ico: ICO.terminal },
   trocar_monitor:           { rotulo: 'Trocando de monitor',          ico: ICO.monitor },
@@ -3274,7 +3288,7 @@ function progresso(fase, dados = {}) {
       el.innerHTML = `<span class="passo-fala-marca">${svg(ICO.arquivo || ICO.cubo)}</span><div class="passo-txt"><span class="passo-nota"></span></div>`;
       passos.appendChild(el); painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
     }
-    el.classList.toggle('trabalhando', !['concluido','erro'].includes(dados.estado));
+    el.classList.toggle('trabalhando', !['concluido','erro','cancelada'].includes(dados.estado));
     $('.passo-nota',el).textContent = dados.texto || 'Compactando contexto';
     painel.dataset.ultimaFase = 'fala';
     if (dados.estado === 'erro') painel.dataset.falhas=String(Number(painel.dataset.falhas||0)+1);
@@ -3733,6 +3747,7 @@ function desenharConversas() {
         const apagou = await tenta('code_apagar_conversa', c.id);
         if (!apagou) { toast('Não consegui apagar esta sessão', 'erro'); return; }
         _codePendentes.delete(c.id);
+        _codeTurnos.delete(c.id);
         setTimeout(async () => {
           await recarregarCodeConversas();
           if (c.ativa) {
@@ -3907,7 +3922,7 @@ function linhaConversa(c, i) {
 const EVENTOS_DO_TURNO = new Set([
   'status', 'msg', 'resposta', 'progresso', 'delta', 'imagem',
   'imagem_progresso', 'salvar', 'mensagem_persistida',
-  'aprovacao', 'aprovacao_fim']);
+  'aprovacao', 'aprovacao_fim', 'turno_ao_vivo_inicio']);
 
 function voltarAoChat() {
   if (ESTADO.atual) return abrirConversa(ESTADO.atual);
@@ -4336,6 +4351,7 @@ async function enviar() {
   }
 
   const cidOrigem = ESTADO.atual || '';
+  const turnoEsperado = complemento ? ESTADO.turnoId : null;
   const anexos = ESTADO.anexos.slice();
   if (anexos.length) {
     if (ESTADO.enviandoAnexos) return;
@@ -4346,11 +4362,16 @@ async function enviar() {
     ESTADO.enviandoAnexos = true;
     let cid;
     try {
-      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto, cidOrigem);
+      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto, cidOrigem, turnoEsperado);
     } finally {
       ESTADO.enviandoAnexos = false;
     }
     if (!aindaAqui(geracao)) { recarregarConversas(); return; }
+    if (cid?.codigo === 'turno_expirou') {
+      bolha?.remove();
+      toast(cid.erro, 'erro');
+      return;
+    }
     if (cid) {
       ESTADO.atual = cid;
       if (t.value.trim() === texto) { t.value = ''; ajustarEntrada(); }
@@ -4367,7 +4388,7 @@ async function enviar() {
 
   if (texto) {
     if (!complemento) ESTADO.ultimoPedido = texto;
-    novaMsg('user', markdown(texto), { complemento });
+    const bolha = novaMsg('user', markdown(texto), { complemento });
     const geracao = _navegacaoGeracao;
     const requisicaoId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     t.value = ''; ajustarEntrada();
@@ -4399,10 +4420,16 @@ async function enviar() {
     if (!complemento) { digitando(true); definirOcupada(true); }
     // O enviar() agora devolve o cid da conversa (criado na primeira mensagem)
     // — é ele que ata esta sessão à conversa, pra o ESTADO.atual saber qual é.
-    let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem);
-    if (!cid) cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem,
+    let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem, turnoEsperado);
+    if (!cid) cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem, turnoEsperado,
                                  { __teto: 30000 });
     if (!aindaAqui(geracao)) { recarregarConversas(); return; }
+    if (cid?.codigo === 'turno_expirou') {
+      if (!t.value) { t.value = texto; ajustarEntrada(); }
+      bolha?.remove();
+      toast(cid.erro, 'erro');
+      return;
+    }
     if (cid) ESTADO.atual = cid;
     else {
       // A ponte pode perder somente o ACK depois de salvar o pedido.
@@ -4467,7 +4494,7 @@ function mostrarAprovacao(d) {
 }
 
 function perguntaNoComposer(origem) {
-  return [..._perguntasUsuario.values()].find(p => p.minimizada && p.origem === origem && perguntaNestaConversa(p));
+  return [..._perguntasUsuario.values()].find(p => p.responderNoChat && p.origem === origem && perguntaNestaConversa(p));
 }
 
 function perguntaNestaConversa(p) {
@@ -4483,7 +4510,7 @@ function atualizarPerguntasUsuario() {
     p.painel.hidden = expandida !== p;
     p.atalho.hidden = !p.painel.hidden;
     p.atalho.querySelector('small').textContent = !aqui ? 'Voltar à conversa da tarefa'
-      : p.minimizada ? 'Enviar no chat responde à pergunta' : 'Abrir cartão';
+      : p.responderNoChat ? 'Enviar no chat responde à pergunta' : 'Abrir cartão';
   }
   if (ESTADO.tela === 'code') _codeAtualizarExecucao();
 }
@@ -4551,7 +4578,7 @@ function mostrarPerguntaUsuario(d) {
       <span class="pergunta-usuario-icone" aria-hidden="true">${svg(ICO.chat)}</span>
       <div><strong id="pergunta-titulo-${esc(d.id)}">${login ? 'Preciso que você faça login' : 'Preciso da sua resposta'}</strong>
         <small>${origem === 'code' ? 'Emily Code · ' : ''}Tarefa aguardando</small></div>
-      <button type="button" class="pergunta-minimizar" title="Minimizar e responder no chat" aria-label="Minimizar e responder no chat">−</button>
+      <button type="button" class="pergunta-minimizar" title="Minimizar pergunta" aria-label="Minimizar pergunta">−</button>
     </header>
     <div class="pergunta-corpo" tabindex="0" aria-label="Pergunta e opções">
       <div class="pergunta-texto">${esc(d.pergunta || 'Como devo continuar?')}</div>
@@ -4578,9 +4605,12 @@ function mostrarPerguntaUsuario(d) {
   el.append(cartao, atalho);
   area.appendChild(el);
   const campo = cartao.querySelector('textarea');
-  const minimizar = () => {
+  const minimizar = (responderNoChat = false) => {
     for (const outra of _perguntasUsuario.values()) {
-      if (outra.origem === p.origem && outra.cid === p.cid) outra.minimizada = outra === p;
+      if (outra.origem === p.origem && outra.cid === p.cid) {
+        outra.minimizada = outra === p;
+        outra.responderNoChat = outra === p && responderNoChat;
+      }
     }
     atualizarPerguntasUsuario();
     $(origem === 'code' ? '#code-campo' : '#entrada')?.focus();
@@ -4595,15 +4625,18 @@ function mostrarPerguntaUsuario(d) {
     }
     if (!_perguntasUsuario.has(p.id)) return;
     for (const outra of _perguntasUsuario.values()) {
-      if (outra.origem === p.origem && outra.cid === p.cid) outra.minimizada = false;
+      if (outra.origem === p.origem && outra.cid === p.cid) {
+        outra.minimizada = false;
+        outra.responderNoChat = false;
+      }
     }
     _perguntaExpandida = p.id;
     p.minimizada = false;
     atualizarPerguntasUsuario();
     if (!cartao.hidden) cartao.querySelector('.pergunta-corpo').focus();
   };
-  cartao.querySelector('.pergunta-minimizar').onclick = minimizar;
-  cartao.querySelector('.pergunta-chat').onclick = minimizar;
+  cartao.querySelector('.pergunta-minimizar').onclick = () => minimizar();
+  cartao.querySelector('.pergunta-chat').onclick = () => minimizar(true);
   cartao.querySelectorAll('[data-opcao]').forEach(btn => {
     btn.onclick = () => enviarRespostaPergunta(p, opcoes[Number(btn.dataset.opcao)]);
   });
@@ -4656,7 +4689,12 @@ function emilyCodeEvento(d) {
   if (d.tipo === 'resposta') {
     // Só conclui o estado pendente da conversa que originou este evento.
     const eraPendente = !d.cid || _codePendentes.has(d.cid);
-    if (d.cid && !d.continua) _codePendentes.delete(d.cid);
+    const identidade = _codeTurnos.get(d.cid);
+    if (d.turno_id && identidade && d.turno_id !== identidade) return;
+    if (d.cid && !d.continua) {
+      _codePendentes.delete(d.cid);
+      _codeTurnos.delete(d.cid);
+    }
     if (!_naTelaCode) {
       if (d.conversas) recarregarCodeConversas();
       return;
@@ -4796,6 +4834,7 @@ window.Emily = {
       // guarda tudo e abrirConversa remonta ao voltar.
       if (d.cid && EVENTOS_DO_TURNO.has(evento)) {
         if (_replayChat?.cid === d.cid && d.turno_seq && d.turno_seq <= _replayChat.seq) return;
+        if (d.turno_id) ESTADO.turnoId = d.turno_id;
         if (ESTADO.turnoCid !== d.cid) { ESTADO.turnoCid = d.cid; desenharConversas(); }
         if (d.cid !== ESTADO.atual || ESTADO.tela !== 'chat') return;
         if (_restaurandoChat?.cid === d.cid) { _restaurandoChat.fila.push({ e: evento, d }); return; }
@@ -4803,9 +4842,11 @@ window.Emily = {
       switch (evento) {
         case 'atualizacao_progresso': pintarProgressoAtualizacao(d); break;
         case 'turno_ao_vivo_fim': {
+          if (d.turno_id && ESTADO.turnoId && d.turno_id !== ESTADO.turnoId) break;
           const eraAqui = d.cid === ESTADO.atual && ESTADO.tela === 'chat';
           if (_restaurandoChat?.cid === d.cid) _restaurandoChat.terminou = true;
           ESTADO.turnoCid = null;
+          ESTADO.turnoId = null;
           if (eraAqui) definirOcupada(false);
           if (!eraAqui) {
             definirOcupada(false);

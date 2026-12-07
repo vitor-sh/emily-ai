@@ -300,3 +300,90 @@ def test_emily_code_recebe_complemento_na_mesma_execucao(monkeypatch):
     finally:
         retomar.set()
         modelo.web_turno_liberar(f"code:{cid}")
+
+
+def test_identidade_rejeita_complemento_atrasado_no_mesmo_chat():
+    import modelo
+
+    cid = "mesmo-chat-novo-turno"
+    assert modelo.web_turno_receber(cid, "Pedido original") == "novo"
+    anterior = modelo.web_turno_id(cid)
+    try:
+        assert modelo.web_turno_concluir(cid) == []
+        assert modelo.web_turno_receber(cid, "Outra tarefa") == "novo"
+        ativo = modelo.web_turno_id(cid)
+        assert ativo and anterior and ativo != anterior
+        gravadas = []
+        assert modelo.web_turno_receber(cid, "envio atrasado", gravadas.append,
+                                       turno_esperado=anterior) == "turno_expirou"
+        assert not gravadas and not modelo.web_turno_sinal(cid).is_set()
+        assert modelo.web_turno_receber(cid, "complemento atual", gravadas.append,
+                                       turno_esperado=ativo) == "adicionada"
+        assert gravadas == [True] and modelo.web_turno_drenar(cid) == ["complemento atual"]
+    finally:
+        modelo.web_turno_liberar(cid)
+
+
+def test_leituras_paralelas_deduplicam_e_reavaliam_antes_de_abrir_novo_lote(monkeypatch):
+    from ferramentas import consulta
+    from laco_ferramentas import Execucao, Motor
+    from llm import ChamadaFerramenta
+    import laco_ferramentas
+
+    monkeypatch.setattr(laco_ferramentas, "MAX_PARALELAS", 2)
+    motor = Motor([])
+    sinal = threading.Event()
+    feitos = []
+    def executar(c):
+        feitos.append(c.id)
+        sinal.set()
+        return Execucao(c.nome, c.id, c.args(), consulta("leitura confirmada"))
+    monkeypatch.setattr(motor, "_executar_uma", executar)
+    lote = [ChamadaFerramenta(id, "ler_arquivo", argumentos) for id, argumentos in (
+        ("a", '{"caminho":"mesmo"}'), ("b", '{"caminho":"mesmo"}'),
+        ("c", '{"caminho":"outro"}'))]
+    resultados = motor.executar(lote, reavaliar=sinal.is_set)
+    assert feitos == ["a"]
+    assert [r.id_chamada for r in resultados] == ["a", "b", "c"]
+    assert resultados[1].repetida and resultados[2].resultado.erro == "instrucao_nova"
+    sinal.clear()
+    assert motor.executar(lote[2:], reavaliar=sinal.is_set)[0].resultado.ok
+    assert feitos == ["a", "c"]
+
+
+def test_instrucao_chega_apos_aviso_sem_iniciar_ferramenta_obsoleta(monkeypatch):
+    from ferramentas import consulta
+    from laco_ferramentas import Execucao, Motor
+    from llm import ChamadaFerramenta
+
+    motor = Motor([])
+    nova = threading.Event()
+    chamadas = []
+    def executar(c):
+        chamadas.append(c.id)
+        return Execucao(c.nome, c.id, c.args(), consulta("executado"))
+    monkeypatch.setattr(motor, "_executar_uma", executar)
+    pedido = ChamadaFerramenta("editar", "editar_arquivo", "{}")
+    saiu = motor.executar([pedido], antes=lambda *_: nova.set(), reavaliar=nova.is_set)
+    assert saiu[0].resultado.erro == "instrucao_nova" and not chamadas
+    nova.clear()
+    assert motor.executar([pedido], reavaliar=nova.is_set)[0].resultado.ok
+    assert chamadas == ["editar"]
+
+
+
+def test_cartao_antigo_nao_consumira_resposta_apos_mudanca_de_pedido(monkeypatch):
+    import interface_web
+    import modelo
+
+    cid = "resposta-atrasada"
+    janela = object()
+    assert modelo.web_turno_receber(cid, "Importe os dados") == "novo"
+    p = {"janela": janela, "cid": cid, "origem": "chat", "turno_id": modelo.web_turno_id(cid)}
+    monkeypatch.setitem(interface_web._perguntas_tarefa, "cartao-antigo", p)
+    try:
+        assert modelo.web_turno_receber(cid, "Faça só uma prévia") == "adicionada"
+        assert not interface_web._receber_resposta_pergunta(janela, "cartao-antigo", "Sim")
+        assert "respondida" not in p
+    finally:
+        modelo.web_turno_liberar(cid)

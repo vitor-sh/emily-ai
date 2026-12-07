@@ -155,9 +155,9 @@ ENTRADA_EMILY_CODE = (
 )
 
 NUCLEO_PROGRAMACAO = (
-    "ler_arquivo", "buscar_no_projeto", "editar_arquivo", "aplicar_patch", "executar_terminal",
-    "processo_ler", "cancelar_terminal", "atualizar_plano", "revisar_mudancas",
-    "perguntar_usuario_tarefa", "contexto_recuperar", *ENTRADA_PROGRAMACAO,
+    "inspecionar_projeto", "buscar_no_projeto", "ler_arquivos", "ler_arquivo", "editar_arquivo",
+    "aplicar_patch", "executar_terminal", "processo_ler", "atualizar_plano", "revisar_mudancas",
+    "perguntar_usuario_tarefa", "contexto_recuperar",
 )
 
 # Administração de Discord mais pedida. O resto (banir, emoji, permissões,
@@ -392,6 +392,7 @@ def mesa_geral(abertas: Iterable[str] = (), extras_base: Sequence[str] = (),
     for nomes in dominios.values():
         permitidas.update(nomes)
     nucleo = NUCLEO_PROGRAMACAO if para_codigo else NUCLEO_GERAL
+    # As ferramentas da sessão entram juntas só quando a tarefa já opera na cópia.
     base = [n for n in (*nucleo, *extras_base) if n not in excluir]
 
     def fonte(abertas):

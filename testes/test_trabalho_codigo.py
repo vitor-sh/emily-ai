@@ -424,3 +424,21 @@ def test_busca_direta_pagina_preserva_escopo_e_respeita_git(tmp_path):
     assert segunda["proximo"] is None
     literal = buscar_no_projeto(str(raiz), "DESTAQUE", "*.py", distinguir_maiusculas=True)
     assert literal["resultados"] == segunda["resultados"]
+
+
+def test_leitura_em_lote_retorna_sucessos_e_erros_na_ordem(tmp_path):
+    import json
+    import ferramentas
+
+    arquivo = tmp_path / "modulo.py"
+    arquivo.write_text("primeira\nsegunda\nterceira\n", encoding="utf-8")
+    r = ferramentas.executar_estruturado("ler_arquivos", {"trechos": [
+        {"caminho": str(arquivo), "inicio": 2, "linhas": 1},
+        {"caminho": str(tmp_path / "ausente.py")},
+        {"caminho": str(arquivo), "inicio": 3},
+    ]})
+    assert r.ok and not r.mudou
+    a, b, c = json.loads(r.texto)["trechos"]
+    assert a["ok"] and "2  segunda" in a["texto"] and "primeira" not in a["texto"]
+    assert not b["ok"] and "ausente.py" in b["texto"]
+    assert c["ok"] and "3  terceira" in c["texto"]

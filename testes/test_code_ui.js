@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const fonte = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
 
-assert.match(fonte, /emily_code_enviar', texto, cid\)/,
+assert.match(fonte, /emily_code_enviar', texto, cid, _codeTurnos\.get\(cid\)/,
   'envio precisa carregar explicitamente o cid selecionado');
 assert.match(fonte, /d\.cid && d\.cid !== _codeConversaAtiva/,
   'eventos de ferramenta precisam ser filtrados pela conversa de origem');

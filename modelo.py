@@ -4419,6 +4419,7 @@ _web_turno_lock = threading.RLock()
 _web_turno_cid = None
 _web_turno_novas = []
 _web_turno_sinal = None
+_web_turno_id = None
 _web_turno_andamento = ""
 _web_turno_thread = threading.local()
 
@@ -4490,6 +4491,7 @@ _ETAPAS_WEB = {
     "programacao_status": "acompanhando a execução na sessão de programação",
     "programacao_executar": "iniciando uma execução na sessão de programação",
     "ler_arquivo": "lendo o código",
+    "ler_arquivos": "lendo arquivos do projeto",
     "buscar_no_projeto": "buscando no código",
     "inspecionar_projeto": "inspecionando o projeto",
     "aplicar_patch": "aplicando uma alteração de código",
@@ -4509,10 +4511,17 @@ def web_turno_andamento(cid: str, etapa: str = "") -> str:
         return _web_turno_andamento or "A tarefa está em andamento. Estou preparando a próxima etapa."
 
 
-def web_turno_receber(cid: str, texto: str | AnexosDuranteTurno, registrar=None) -> str:
-    """Registra e entrega a fala ao mesmo turno, numa única transição."""
-    global _web_turno_cid, _web_turno_sinal, _web_turno_andamento
+def web_turno_id(cid: str):
     with _web_turno_lock:
+        return _web_turno_id if cid and cid == _web_turno_cid else None
+
+
+def web_turno_receber(cid: str, texto: str | AnexosDuranteTurno, registrar=None, turno_esperado=None) -> str:
+    """Registra e entrega a fala ao mesmo turno, numa única transição."""
+    global _web_turno_cid, _web_turno_sinal, _web_turno_andamento, _web_turno_id
+    with _web_turno_lock:
+        if turno_esperado and turno_esperado != web_turno_id(cid):
+            return "turno_expirou"
         if _web_turno_cid not in (None, cid):
             return "outra_conversa"
         adicionada = _web_turno_cid == cid
@@ -4526,6 +4535,7 @@ def web_turno_receber(cid: str, texto: str | AnexosDuranteTurno, registrar=None)
             return "adicionada"
         _web_turno_cid = cid
         _web_turno_sinal = threading.Event()
+        _web_turno_id = uuid.uuid4().hex
         _web_turno_andamento = ""
         return "novo"
 
@@ -5174,7 +5184,7 @@ def _turno_editou_codigo(motor) -> bool:
 
 
 # Ferramentas que indicam que o turno virou trabalho com código/arquivos.
-_FERRAMENTAS_DE_CODIGO = frozenset({"ler_arquivo", "editar_arquivo", "processo_ler",
+_FERRAMENTAS_DE_CODIGO = frozenset({"ler_arquivo", "ler_arquivos", "editar_arquivo", "processo_ler",
                                     "aplicar_patch", "revisar_mudancas", "atualizar_plano"})
 _ORDEM_RACIOCINIO = ("desligado", "minimo", "normal", "baixo", "medio", "alto", "extra_alto", "maximo")
 
@@ -5453,7 +5463,7 @@ def conversar_com_ferramentas(
     orcamento = OrcamentoAgente(limite_espera=600 if turno_codigo else None)
     # Limite de segurança para ciclos que simulam progresso com saídas novas.
     fim_turno_codigo = _t_inicio_turno + 90 * 60
-    from contexto_ferramentas import compactar_trilha, mensagens_economicas, registro_para_revisao
+    from contexto_ferramentas import compactar_trilha, mensagens_economicas, recibos_para_modelo, registro_para_revisao
     saidas_recebidas = {}
     # Todo delta do stream passa por aqui: o TTS só aceita frase inteira.
     _primeiro_delta_em = [None]
@@ -5656,14 +5666,14 @@ def conversar_com_ferramentas(
             turno = compactar_trilha(turno, contexto_chat.arquivar_verificado)
             turno, contexto_estado = contexto_chat.prepare(
                 turno, catalogo_modelo, contexto_cfg.modelo, contexto_cfg.max_tokens or 10000,
-                key=cid_interativo or "normal", progress=on_progresso)
+                key=cid_interativo or "normal", progress=on_progresso, cancelamento=sinal_geracao)
             _avisar_progresso(on_progresso, "contexto", **contexto_estado)
             parametros_raciocinio = _raciocinio_para_codigo(
                 motor.execucoes, rota_nome,
                 forcar_acao=bool(forcadas or acao_pendente))
             if (forcadas or acao_pendente) and parametros_raciocinio.get("raciocinio") == "baixo":
                 print("[MODELO] continuação Kimi: raciocínio baixo temporário para transformar a revisão em ação")
-            if instrucao_nova():
+            if sinal_geracao.is_set():
                 continue
             try:
                 fluxo = llm.chamar_com_ferramentas(
@@ -5960,7 +5970,11 @@ def conversar_com_ferramentas(
             bloqueadas = motor.atualizar_bloqueios_temporarios(execucoes)
             print(f"[TEMPO] volta {volta + 1}: ferramentas rodaram em "
                   f"{time.monotonic() - _t_volta:.1f}s")
-            turno.extend(mensagens_economicas(motor.mensagens(execucoes), saidas_recebidas))
+            if turno_codigo:
+                recibos = mensagens_economicas(motor.mensagens(execucoes, integral=True), saidas_recebidas)
+                turno.extend(recibos_para_modelo(recibos, contexto_chat.arquivar_verificado))
+            else:
+                turno.extend(mensagens_economicas(motor.mensagens(execucoes), saidas_recebidas))
             if instrucao_nova():
                 usou_ferramenta = motor.usou_ferramenta
                 catalogo = motor.catalogo

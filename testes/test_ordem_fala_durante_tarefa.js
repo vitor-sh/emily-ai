@@ -121,6 +121,25 @@ async function testarEnvio() {
   assert.equal(w.ESTADO.progresso, ativo);
   assert.deepEqual(avisos, [undefined]);
   assert.match(fluxo.textContent, /mais uma informação/);
+
+  w.ESTADO.turnoId = 'execucao-original';
+  w.tenta = async (metodo, texto, remoto, origem, pedido, cid, turno) => {
+    assert.equal(turno, 'execucao-original');
+    return { codigo: 'turno_expirou', erro: 'A tarefa mudou.' };
+  };
+  w.$('#entrada').value = 'complemento atrasado';
+  await w.enviar();
+  assert.equal(w.$('#entrada').value, 'complemento atrasado');
+  assert.doesNotMatch(fluxo.textContent, /complemento atrasado/);
+
+  w.eval('const _perguntasUsuario = new Map(); let _perguntaExpandida = null;' +
+    app.slice(app.indexOf('function perguntaNoComposer('), app.indexOf('function emilyCodeEvento(')));
+  w.mostrarPerguntaUsuario({ id: 'p', cid: 'chat-ativo', pergunta: 'Qual opção?' });
+  w.$('.pergunta-minimizar').click();
+  assert.equal(w.perguntaNoComposer('chat'), undefined, 'minimizar deixa o chat livre para nova instrução');
+  w.$('.pergunta-atalho').click();
+  w.$('.pergunta-chat').click();
+  assert.equal(w.perguntaNoComposer('chat').id, 'p', 'só o botão de resposta vincula o compositor');
   dom.window.close();
   console.log('ok: texto, anexos e indicador durante tarefa');
 }

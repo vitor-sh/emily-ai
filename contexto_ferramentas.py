@@ -1,4 +1,5 @@
 """Evita retransmitir logs idênticos sem cortar evidência nova ou estado atual."""
+import hashlib
 import json
 
 
@@ -13,16 +14,47 @@ def mensagens_economicas(mensagens, cache):
         if isinstance(job,dict) and job.get('trabalho') and isinstance(job.get('saida'),str) and job['saida']:
             key=job['trabalho'];output=job['saida']
             prior=cache.get(key)
-            if prior and prior[0]==output:
+            digest=hashlib.sha256(output.encode("utf-8")).digest()
+            if prior and prior[0]==digest:
                 job['saida']=''
                 job['saida_inalterada']=True
                 job['saida_referencia_tool_call_id']=prior[1]
                 msg=dict(msg,content=json.dumps(data,ensure_ascii=False))
-            else: cache[key]=(output,msg.get('tool_call_id',''))
+            else: cache[key]=(digest,msg.get('tool_call_id',''))
         result.append(msg)
     return result
 
 
+
+
+def recibos_para_modelo(mensagens, arquivar, limite=1200):
+    """Arquiva a saída integral antes do primeiro envio e preserva pares e recibos."""
+    from saida_ferramentas import limitar_resultado, tokens_aproximados
+
+    recibos = []
+    for mensagem in mensagens:
+        texto = mensagem["content"]
+        if tokens_aproximados(texto) <= limite:
+            recibos.append(mensagem)
+            continue
+        try:
+            arquivo = arquivar([mensagem])
+        except (OSError, ValueError, UnicodeError):
+            # O limite legado só é aplicado quando a cópia completa não pode ser salva.
+            conteudo = limitar_resultado(texto)
+        else:
+            reduzido = limitar_resultado(texto, limite)
+            try:
+                dados = json.loads(reduzido)
+            except ValueError:
+                dados = None
+            nota = f"Arquivo original: {arquivo}. Use contexto_recuperar ou contexto_ler_mensagem."
+            if isinstance(dados, dict):
+                conteudo = json.dumps(dict(dados, contexto_saida=nota), ensure_ascii=False)
+            else:
+                conteudo = reduzido + "\n" + nota
+        recibos.append(dict(mensagem, content=conteudo))
+    return recibos
 
 
 _MARCADOR_TRILHA = "Evidências anteriores do executor"
@@ -49,13 +81,13 @@ def compactar_trilha(mensagens, arquivar):
             i += 1
         if ids == recibos:
             blocos.append((inicio, i, estimate(mensagens[inicio:i])))
-    if not blocos or (len(blocos) <= 6 and sum(b[2] for b in blocos) <= 7500):
+    if not blocos or (len(blocos) <= 9 and sum(b[2] for b in blocos) <= 7500):
         return mensagens
 
     recentes = []
     tokens = 0
     for bloco in reversed(blocos):
-        if recentes and (len(recentes) == 3 or tokens + bloco[2] > 4000):
+        if recentes and (len(recentes) == 4 or tokens + bloco[2] > 4000):
             break
         recentes.append(bloco)
         tokens += bloco[2]
@@ -68,7 +100,8 @@ def compactar_trilha(mensagens, arquivar):
             for indice in range(inicio + 1, fim):
                 atual = resultado[indice]
                 texto = atual.get("content")
-                if isinstance(texto, str) and len(texto.encode("utf-8")) > 7200:
+                if (isinstance(texto, str) and len(texto.encode("utf-8")) > 7200
+                        and "Arquivo original:" not in texto[-230:]):
                     arquivo = arquivar([atual])
                     resultado[indice] = dict(atual, content=truncar_meio(texto, 1600) +
                         f"\nArquivo original: {arquivo}. Use contexto_recuperar para a saída completa.")

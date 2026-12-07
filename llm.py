@@ -3023,7 +3023,7 @@ def _modelos_provedor(pid: str) -> List[dict]:
 
         janelas = _janelas_conhecidas(pid)
         try:
-            from limites_modelos import documentado as janela_documentada
+            from limites_modelos import janela_documentada
         except ImportError:
             janela_documentada = lambda _modelo: None
         saida = []

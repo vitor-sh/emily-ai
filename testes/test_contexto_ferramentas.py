@@ -146,3 +146,23 @@ def test_cache_usa_chave_estavel_em_rota_compativel_e_nao_vaza_cid(monkeypatch):
         llm._cache_do_prompt.reset(marcado)
     assert capturadas[0]["extra_body"]["prompt_cache_key"] == chave
     assert "prompt_cache_key" not in capturadas[1].get("extra_body", {})
+
+
+def test_saida_extensa_vai_resumida_desde_o_primeiro_envio_com_original_recuperavel(tmp_path, monkeypatch):
+    import contexto_chat
+    from contexto_ferramentas import recibos_para_modelo
+    from saida_ferramentas import normalizar_pares
+
+    monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
+    texto = json.dumps({"trabalho": "t", "estado": "falhou", "codigo": 1,
+                        "saida": "primeira linha " + "log linha extensa " * 2000 + "último erro"},
+                       ensure_ascii=False)
+    par = _troca(1, texto)
+    curto, = recibos_para_modelo(par[1:], contexto_chat.arquivar_verificado)
+    payload = json.loads(curto["content"])
+    assert normalizar_pares([par[0], curto]) == [par[0], curto]
+    assert payload["estado"] == "falhou" and payload["codigo"] == 1
+    assert "primeira linha" in payload["saida"] and "último erro" in payload["saida"]
+    assert len(curto["content"]) < len(texto) / 4
+    arquivo = payload["contexto_saida"].split()[2].rstrip(".")
+    assert contexto_chat.recover(arquivo)["trechos"][0]["mensagem"] == str(json.dumps(par[1], ensure_ascii=False))[:12000]
