@@ -15,7 +15,8 @@ w.ESTADO = { tela: 'chat', progresso: null, falasProcesso: [], ocupada: false };
 for (const n of ['irPara', 'emilyFecha', 'restaurarAberturaAutomaticaNavegador', '_renderBolha',
   'rolarSePerto', 'abrirPainelNavegador', 'acoesDaMsg', '_marcarMensagemEstruturada'])
   w[n] = () => {};
-w.digitando = () => {};
+let mostrandoEspera;
+w.digitando = ativo => { mostrandoEspera = ativo; };
 w.definirOcupada = v => { w.ESTADO.ocupada = !!v; };
 w._desenharMarkdown = (el, t) => { el.textContent = t; };
 w.eval('let _avatarEmily="";' +
@@ -29,7 +30,9 @@ const ordem = () => [...fluxo.children].map(el =>
 
 w.novaMsg('user', 'faz a tarefa');
 w.progresso('inicio');
+assert.equal(mostrandoEspera, true, 'o turno começa com o indicador de pensamento');
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'ls' } });
+assert.equal(mostrandoEspera, false, 'a primeira ferramenta assume o indicador');
 w.progresso('resultado', { nome: 'executar_terminal', ok: true, resultado: 'ok' });
 w.progresso('fala', { texto: 'Achei o arquivo.' });
 const painel = w.ESTADO.progresso;

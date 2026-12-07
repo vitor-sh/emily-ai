@@ -421,7 +421,9 @@ def test_main_separa_voz_rapida_do_chat_digitado():
     seletor = ast.unparse(_funcao("main.py", "_executar_turno_voz_pc"))
     texto = ast.unparse(_funcao("main.py", "processar_texto_digitado"))
 
-    assert "_executar_turno_voz_pc(entrada)" in rodar
+    voz = ast.unparse(_funcao("main.py", "processar_voz_chat"))
+    assert "encaminhar_voz_chat(entrada)" in rodar
+    assert "_executar_turno_voz_pc(texto)" in voz
     assert "_executar_turno_voz_rapido(texto)" in seletor
     assert "_executar_turno_com_ferramentas(texto, canal='voz')" in seletor
     assert "_executar_turno_voz_rapido" not in texto

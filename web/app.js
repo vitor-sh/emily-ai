@@ -3243,6 +3243,7 @@ function _finalizarProgresso(p) {
 
 function progresso(fase, dados = {}) {
   if (fase === 'contexto') { window.EmilyUsage?.setContext(dados); return; }
+  if (fase === 'voz_local') { toast(dados.mensagem); return; }
   if (fase === 'descartar_rascunho') {
     // O texto ao vivo era preâmbulo de ferramenta, não resposta: a bolha some
     // e a resposta definitiva começa limpa, sempre DEPOIS das ferramentas.
@@ -3255,7 +3256,17 @@ function progresso(fase, dados = {}) {
     return;
   }
 
-  if (fase === 'inicio') { definirOcupada(true); ESTADO.acoesFimTarefa = []; ESTADO.sessaoTesteFocado = ''; ESTADO.respostaFinalTexto = ''; emilyFecha(); ESTADO.emilyBolhaDoTurno = null; restaurarAberturaAutomaticaNavegador(); }
+  if (fase === 'inicio') {
+    definirOcupada(true);
+    ESTADO.acoesFimTarefa = [];
+    ESTADO.sessaoTesteFocado = '';
+    ESTADO.respostaFinalTexto = '';
+    emilyFecha();
+    ESTADO.emilyBolhaDoTurno = null;
+    restaurarAberturaAutomaticaNavegador();
+    digitando(true);
+    return;
+  }
   if (fase === 'fim') {
     digitando(false);
     if (ESTADO.progresso) _finalizarProgresso(ESTADO.progresso);
@@ -3972,7 +3983,8 @@ async function abrirConversa(cid) {
       ev.e === 'mensagem_persistida' && ev.d.indice === ultima?.indice);
     const aplicar = ({ e, d }) => {
       if (temRespostaSalva && ['resposta', 'delta', 'mensagem_persistida'].includes(e)) return;
-      if (e === 'msg' && d.complemento && msgs.some(m => m.durante_tarefa && m.texto === d.texto)) return;
+      if (e === 'msg' && (d.complemento || d.origem_voz) &&
+          msgs.some(m => m.papel === 'user' && m.texto === d.texto)) return;
       window.Emily.on(e, d);
     };
     (eventos || []).forEach(aplicar);
@@ -4832,6 +4844,11 @@ window.Emily = {
       // Eventos de um turno trazem o cid do chat dono da tarefa. Se o Vitor
       // está em outro chat (ou fora do chat), a tela não desenha: o backend
       // guarda tudo e abrirConversa remonta ao voltar.
+      if (evento === 'msg' && d.origem_voz && d.novo_chat && d.cid &&
+          !ESTADO.atual && ['inicio', 'chat'].includes(ESTADO.tela)) {
+        ESTADO.atual = d.cid;
+        irPara('chat', { forcar: true });
+      }
       if (d.cid && EVENTOS_DO_TURNO.has(evento)) {
         if (_replayChat?.cid === d.cid && d.turno_seq && d.turno_seq <= _replayChat.seq) return;
         if (d.turno_id) ESTADO.turnoId = d.turno_id;

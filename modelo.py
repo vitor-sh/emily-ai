@@ -4615,6 +4615,9 @@ def _chat_do_turno(canal: str) -> str:
             with _web_turno_lock:
                 cid = web_turno_cid() or _web_turno_cid or ""
             return f"web:{cid}" if cid else ""
+        if canal == "voz":
+            cid = web_turno_cid()
+            return f"web:{cid}" if cid else ""
     except Exception:  # noqa: BLE001 - sem id, cada ação pergunta como antes
         pass
     return ""
@@ -5410,7 +5413,7 @@ def conversar_com_ferramentas(
     # vazio e as mensagens do Vitor só chegavam depois da tarefa inteira.
     # Só existe um turno web por vez, então vale o chat reservado.
     cid_interativo = (web_turno_cid_do_laco() if canal == "web"
-                       else web_turno_cid() if canal == "emily_code" else "")
+                       else web_turno_cid() if canal in {"voz", "emily_code"} else "")
     sinal_geracao = web_turno_sinal(cid_interativo) or turno_cancelado
     instrucao_nova = lambda: web_turno_pendente(cid_interativo)
     if sinal_geracao is not turno_cancelado:

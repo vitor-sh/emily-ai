@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
 from .config import ConfigMemoria, carregar_config
-from .embeddings import ProvedorEmbeddings, criar_provedor_embeddings
+from .embeddings import ProvedorEmbeddings, ProvedorOllama, criar_provedor_embeddings
 from .modelos import (
     POOLS_VALIDOS,
     PRIVACIDADES_VALIDAS,
@@ -201,7 +201,11 @@ class ArmazenamentoMemoria:
         limite = max(1, int(limite))
         if self._colecao.count() == 0:
             return []
-        embedding = self.provedor_embeddings.gerar([texto])[0]
+        provedor = self.provedor_embeddings
+        embedding = (provedor.gerar_consulta(texto) if isinstance(provedor, ProvedorOllama)
+                     else provedor.gerar([texto])[0])
+        if embedding is None:
+            return []
         try:
             resultado = self._colecao.query(
                 query_embeddings=[embedding],

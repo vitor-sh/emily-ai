@@ -19,14 +19,6 @@ def _funcao(nome: str) -> ast.FunctionDef:
     return next(no for no in arvore.body if isinstance(no, ast.FunctionDef) and no.name == nome)
 
 
-def test_executor_compartilhado_emite_protocolo_completo():
-    fonte = ast.unparse(_funcao("_executar_turno_com_ferramentas"))
-    assert "janela.progresso_evento('inicio', {})" in fonte
-    assert "on_progresso=janela.progresso_evento" in fonte
-    assert "janela.progresso_evento('resposta', {'texto': resposta_final})" in fonte
-    assert "voz.falar_stream" in fonte
-
-
 def test_anexos_usam_progresso_e_laco_de_ferramentas():
     fonte = ast.unparse(_funcao("processar_arquivos_chat"))
     assert "janela.progresso_evento('inicio', {})" in fonte
@@ -35,13 +27,58 @@ def test_anexos_usam_progresso_e_laco_de_ferramentas():
     assert "janela.progresso_evento('fim', {})" in fonte
 
 
-def test_voz_escolhe_rota_do_pc_e_finaliza_painel():
-    fonte = ast.unparse(_funcao("rodar_emily"))
-    chamada = "_executar_turno_voz_pc(entrada)"
-    assert chamada in fonte
-    assert fonte.index("_registrar_entrada_voz_no_chat(entrada)") < fonte.index(chamada)
-    assert fonte.count("_registrar_entrada_voz_no_chat(entrada)") == 1
-    assert "janela.progresso_evento('fim', {})" in fonte
+def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
+    import interface_web
+    import modelo
+
+    eventos = []
+    chegou = threading.Event()
+    pode_terminar = threading.Event()
+    terminou = threading.Event()
+    cid = "conversa-de-voz"
+    chamadas = []
+
+    def pela_voz(texto):
+        chamadas.append(("voz", texto))
+        assert modelo.web_turno_cid() == cid
+        chegou.set()
+        assert pode_terminar.wait(3)
+        chamadas.append(("complementos", modelo.web_turno_drenar(cid)))
+
+    def registrar(_papel, _texto, **_kwargs):
+        janela._cid = cid
+
+    def encerrar(destino):
+        assert destino == cid
+        terminou.set()
+
+    janela = SimpleNamespace(
+        _cid=None, callback_texto=lambda _texto: None, callback_voz=pela_voz,
+        _registrar_na_conversa=registrar,
+        _push=lambda evento, dados: eventos.append((evento, dados)),
+        _chamar_cb=lambda cb, entrada: cb(entrada),
+        _titular=lambda *_: None, _turno_ao_vivo_encerrar=encerrar,
+    )
+    monkeypatch.setattr(interface_web, "_api_registrada", None)
+    monkeypatch.setattr("estilo_vitor.coletar", lambda *_: None)
+    api = interface_web.Api(janela)
+    try:
+        assert interface_web.encaminhar_voz_chat("Pedido pelo atalho")
+        assert chegou.wait(3)
+        assert api.enviar("Mais um detalhe", origem="ptt_web", cid_destino=cid) == cid
+        assert api.enviar("Gravei em outro chat", origem="ptt_web", cid_destino="outro") is None
+        assert chamadas == [("voz", "Pedido pelo atalho")]
+        mensagens = [dados for evento, dados in eventos if evento == "msg"]
+        assert len(mensagens) == 2
+        assert mensagens[0]["cid"] == cid and mensagens[0]["novo_chat"]
+        assert mensagens[1]["complemento"] and not mensagens[1]["novo_chat"]
+        pode_terminar.set()
+        assert terminou.wait(3)
+        assert chamadas[-1] == ("complementos", ["Mais um detalhe"])
+        assert not modelo.web_turno_ativo(cid)
+    finally:
+        pode_terminar.set()
+        modelo.web_turno_liberar(cid)
 
 
 def test_interfaces_expoem_mensagem_publica_do_usuario():
@@ -75,12 +112,16 @@ def test_executor_entrega_ferramenta_e_resumo_final_em_ordem():
     eventos = []
     status = []
     memorias = []
+    respondeu = threading.Event()
+    pode_tocar = threading.Event()
 
     class JanelaFalsa:
         def progresso_evento(self, fase, dados):
             eventos.append((fase, dict(dados)))
+            if fase == "resposta":
+                respondeu.set()
 
-        def atualizar_status(self, estado, texto):
+        def atualizar_status(self, estado, texto=""):
             status.append((estado, texto))
 
     janela = JanelaFalsa()
@@ -94,12 +135,12 @@ def test_executor_entrega_ferramenta_e_resumo_final_em_ordem():
         on_progresso("resultado", {
             "nome": "listar_midias_da_aba", "resultado": "1 vídeo", "ok": True,
         })
+        on_progresso("delta", {"texto": "Agora foi", "acompanhar_fala": True})
         fila_frases.put("Agora foi: está baixando em 720p.")
-        fila_frases.put(None)
         return "Já vou verificar. Agora foi: está baixando em 720p."
 
-    def falar_stream(fila_frases, callback, on_progresso=None):
-        assert on_progresso is janela.progresso_evento or callable(on_progresso)
+    def falar_stream(fila_frases, callback, on_progresso=None, on_atividade=None):
+        assert pode_tocar.wait(3)
         while True:
             frase = fila_frases.get(timeout=1)
             if frase is None:
@@ -109,30 +150,44 @@ def test_executor_entrega_ferramenta_e_resumo_final_em_ordem():
     globais = {
         "queue": queue,
         "threading": threading,
+        "time": time,
         "janela": janela,
         "modelo": SimpleNamespace(
             conversar_com_ferramentas=conversar,
+            web_turno_cid=lambda: "",
+            turno_cancelado=threading.Event(),
             _memoria_unificada_ativa=lambda: False,
         ),
-        "voz": SimpleNamespace(falar_stream=falar_stream),
+        "voz": SimpleNamespace(falar_stream=falar_stream, mudo=threading.Event(),
+                               parar_fala=threading.Event()),
         "discord_bot": SimpleNamespace(atualizar_status_discord=lambda *_: None),
         "memoria": SimpleNamespace(
             processar_conversa_async=lambda pergunta, resposta: memorias.append((pergunta, resposta))
         ),
     }
-    modulo = ast.Module(body=[_funcao("_executar_turno_com_ferramentas")], type_ignores=[])
+    modulo = ast.Module(body=[_funcao("_executar_turno_com_ferramentas"),
+                              _funcao("_executar_turno_com_audio")], type_ignores=[])
     exec(compile(ast.fix_missing_locations(modulo), "<turno-voz>", "exec"), globais)
 
-    resposta = globais["_executar_turno_com_ferramentas"]("baixa esse vídeo", "voz")
-    assert [fase for fase, _ in eventos] == [
-        "inicio", "fala", "ferramenta", "resultado", "resposta",
-    ]
-    assert status == [
-        ("falando", "Já vou verificar."),
-        ("falando", "Agora foi: está baixando em 720p."),
-    ]
-    assert resposta.endswith("Agora foi: está baixando em 720p.")
-    assert memorias == [("baixa esse vídeo", resposta)]
+    respostas = []
+    worker = threading.Thread(target=lambda: respostas.append(
+        globais["_executar_turno_com_ferramentas"]("baixa esse vídeo", "voz")), daemon=True)
+    worker.start()
+    try:
+        assert respondeu.wait(2), "o texto ficou esperando o player"
+        assert worker.is_alive()
+        assert status == [("pensando", "")]
+        assert [fase for fase, _ in eventos] == [
+            "inicio", "fala", "ferramenta", "resultado", "delta", "resposta",
+        ]
+        assert eventos[-2][1]["acompanhar_fala"] is False
+    finally:
+        pode_tocar.set()
+        worker.join(3)
+    assert status == [("pensando", ""), ("falando", "")]
+    assert not worker.is_alive(), "a fila não encerrou sem sentinela do modelo"
+    assert respostas[0].endswith("Agora foi: está baixando em 720p.")
+    assert memorias == [("baixa esse vídeo", respostas[0])]
 
 
 def test_acumulador_nao_cria_microaudio_em_reticencia_e_virgula():
@@ -170,6 +225,7 @@ def test_falar_stream_prefetch_paralelo_mantem_ordem(monkeypatch):
 
     voz.mudo.clear()
     voz.parar_fala.clear()
+    monkeypatch.setattr(voz, "FISH_AUDIO_KEY", "teste")
     monkeypatch.delenv("EMILY_TTS_WEBSOCKET", raising=False)
     monkeypatch.setenv("EMILY_TTS_TRANSPORTE", "prefetch")
     monkeypatch.setenv("EMILY_TTS_PREFETCH", "2")
@@ -219,6 +275,7 @@ def test_falar_stream_websocket_envia_frases_e_toca_chunks(monkeypatch):
 
     voz.mudo.clear()
     voz.parar_fala.clear()
+    monkeypatch.setattr(voz, "FISH_AUDIO_KEY", "teste")
     monkeypatch.delenv("EMILY_TTS_WEBSOCKET", raising=False)
     monkeypatch.setenv("EMILY_TTS_TRANSPORTE", "websocket")
     textos_enviados = []
@@ -281,6 +338,7 @@ def test_falar_stream_http_toca_primeiro_chunk_sem_esperar_frase_completa(monkey
 
     voz.mudo.clear()
     voz.parar_fala.clear()
+    monkeypatch.setattr(voz, "FISH_AUDIO_KEY", "teste")
     monkeypatch.delenv("EMILY_TTS_WEBSOCKET", raising=False)
     monkeypatch.setenv("EMILY_TTS_TRANSPORTE", "http")
     monkeypatch.setenv("EMILY_TTS_PREFETCH", "2")
@@ -561,3 +619,81 @@ def test_progresso_evento_resposta_libera_pendente_antes_de_resetar(monkeypatch)
     assert eventos[0][0] == "delta"
     assert eventos[0][1]["texto"] == "[ref"
     assert eventos[1][0] == "resposta"
+
+
+
+def test_http_falha_permanente_usa_voz_local_e_preserva_ordem(monkeypatch):
+    import voz
+
+    voz.mudo.clear()
+    voz.parar_fala.clear()
+    monkeypatch.setattr(voz, "FISH_AUDIO_KEY", "teste")
+    chamadas, tocadas, avisos = [], [], []
+
+    def rejeitar(frase, on_conexao=None, **_):
+        chamadas.append(frase)
+        on_conexao("erro_conexao", {"mensagem": "Fish recusou"})
+        return iter(())
+
+    monkeypatch.setattr(voz, "gerar_audio_stream", rejeitar)
+    monkeypatch.setattr(voz, "_sintetizar_voz_windows", lambda _: b"PCM!")
+    monkeypatch.setattr(voz, "_notificar_audio", lambda *_: None)
+    monkeypatch.setattr(voz, "_SaidaPCMIncremental", lambda _: SimpleNamespace(
+        escrever=lambda pcm, *_: tocadas.append(pcm), fechar=lambda: True))
+    status = []
+    fila = queue.Queue()
+    fila.put("segunda")
+    fila.put(None)
+    voz._falar_stream_http_incremental("primeira", fila, status.append,
+                                      lambda fase, dados: avisos.append((fase, dados)))
+
+    assert chamadas and chamadas[0] == "primeira"
+    assert status == ["primeira", "segunda"]
+    assert tocadas == [b"PCM!", b"PCM!"]
+    assert [fase for fase, _ in avisos] == ["voz_local"]
+    assert not voz.falar_ativo.is_set()
+
+
+def test_cancelar_voz_enquanto_aguarda_o_fish_nao_aguarda_a_rede(monkeypatch):
+    import voz
+
+    voz.parar_fala.clear()
+    monkeypatch.setattr(voz, "FISH_AUDIO_KEY", "teste")
+    abriu = threading.Event()
+    liberar = threading.Event()
+    terminou = threading.Event()
+
+    def atrasar(*_, **__):
+        abriu.set()
+        liberar.wait(3)
+        return iter(())
+
+    def tocar():
+        voz._falar_stream_http_incremental("primeira", fila, lambda _: None)
+        terminou.set()
+
+    monkeypatch.setattr(voz, "gerar_audio_stream", atrasar)
+    fila = queue.Queue()
+    worker = threading.Thread(target=tocar, daemon=True)
+    worker.start()
+    try:
+        assert abriu.wait(2)
+        voz._calar_emily()
+        assert terminou.wait(1), "o cancelamento ficou esperando o Fish"
+    finally:
+        liberar.set()
+        worker.join(2)
+        voz.parar_fala.clear()
+
+
+def test_atalho_de_silencio_respeita_o_simbolo(monkeypatch):
+    import voz
+
+    calou = []
+    monkeypatch.setattr(voz, "_calar_emily", lambda: calou.append(True))
+    voz._tecla_calar_pressionada(SimpleNamespace(name="8", scan_code=9))
+    voz._tecla_calar_pressionada(SimpleNamespace(name=None, scan_code=9))
+    assert calou == []
+    voz._tecla_calar_pressionada(SimpleNamespace(name="*", scan_code=9))
+    voz._tecla_calar_pressionada(SimpleNamespace(name="*", scan_code=55))
+    assert calou == [True, True]

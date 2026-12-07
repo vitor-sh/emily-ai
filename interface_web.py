@@ -722,6 +722,15 @@ def encaminhar_voz_xadrez(texto: str) -> bool:
     return bool(api and hasattr(api, 'voz_xadrez') and api.voz_xadrez(texto))
 
 
+def encaminhar_voz_chat(texto: str) -> bool:
+    """Entrega o PTT físico à mesma fila do chat usada pelos envios digitados."""
+    api = _api_registrada
+    if api is None:
+        return False
+    api.enviar(texto, origem="ptt_pc")
+    return True
+
+
 class EditorPanelApi:
     """Ponte restrita da janela de propriedades; alterações passam pelo editor principal."""
     def __init__(self, principal):
@@ -876,6 +885,7 @@ class Api:
         self._demo_turnos = 0
         self._demo_lock = threading.RLock()
         self._enviar_lock = threading.RLock()
+        self._ptt_lock = threading.Lock()
         # Recibos do provedor público precisam sobreviver às chamadas JS.
         self._provedor_publico = None
         self._regenerar_lock = threading.Lock()
@@ -1748,8 +1758,8 @@ class Api:
             _log(f"parar turno: {e}")
         try:
             import voz
+            voz.parar_fala.set()
             if voz.falar_ativo.is_set():
-                voz.parar_fala.set()
                 parou.append("voz")
         except Exception as e:  # noqa: BLE001
             _log(f"parar voz: {e}")
@@ -2578,6 +2588,10 @@ class Api:
                 if requisicao_id:
                     import conversas
                     return conversas.localizar_requisicao(requisicao_id)
+                if origem == "ptt_web":
+                    self._j._push("toast", {
+                        "texto": "Você trocou de conversa enquanto gravava. Use o microfone no chat de destino.",
+                        "tipo": "erro"})
                 return None
             return self._enviar_impl(texto, remoto, origem, requisicao_id, turno_esperado)
 
@@ -2626,11 +2640,13 @@ class Api:
             # acender, e a espera inteira ficava sem feedback visual nenhum.
             self._j._push("status", {"estado": "ocupada", "texto": "Executando na Emily do celular"})
             return cid
-        if not em_demo and origem == "digitado":
+        por_voz = origem in {"ptt", "ptt_pc", "ptt_web"}
+        if not em_demo and (origem == "digitado" or por_voz):
             import estilo_vitor
-            estilo_vitor.coletar(texto, "escrita", "web")
+            estilo_vitor.coletar(texto, "fala" if por_voz else "escrita",
+                                origem if por_voz else "web")
         cid = self._j._cid
-        cb = self._j.callback_texto
+        cb = (getattr(self._j, "callback_voz", None) if por_voz else None) or self._j.callback_texto
         estado_turno = None
 
         def registrar(durante=False):
@@ -2654,6 +2670,10 @@ class Api:
             cid = self._j._cid
         if not cid:
             return None
+        if por_voz:
+            self._j._push("msg", {"autor": "user", "texto": texto, "cid": cid,
+                                  "origem_voz": True, "novo_chat": novo_chat,
+                                  "complemento": estado_turno in {"adicionada", "andamento"}})
         if cb:
             if em_demo:
                 def _responder_demo():
@@ -3063,28 +3083,39 @@ class Api:
         return True
 
     def ptt(self) -> bool:
-        """Grava pelo push-to-talk e manda o que foi transcrito."""
+        """Usa um único ouvinte do atalho, inclusive ao clicar no microfone."""
+        if getattr(self._j, "ptt_global_ativo", False):
+            self._j._push("toast", {"texto": "Segure o atalho de voz para gravar.", "tipo": "ok"})
+            return True
+        if not self._ptt_lock.acquire(blocking=False):
+            return False
+        cid = self._j._cid or ""
+
         def _rodar():
+            import modelo
             try:
                 import voz
-                self._j.atualizar_status("ouvindo", "Aguardando o botão…")
                 txt = voz.ouvir_ptt(
-                    callback_gravando=lambda: self._j.atualizar_status("gravando", "Gravando…"))
-                if txt and txt.strip():
-                    if self.voz_xadrez(txt.strip()):
-                        self._j.atualizar_status('aguardando')
-                        return
-                    self._j._push("msg", {"autor": "user", "texto": txt.strip()})
-                    import estilo_vitor
-                    estilo_vitor.coletar(txt.strip(), "fala", "ptt_web")
-                    self.enviar(txt.strip(), origem="ptt")
-                else:
-                    self._j.atualizar_status("aguardando")
+                    callback_gravando=lambda: self._ptt_status("gravando", "Gravando…"),
+                    callback_transcrevendo=lambda: self._ptt_status("ouvindo", "Transcrevendo…"))
+                if txt and not self.voz_xadrez(txt.strip()):
+                    self.enviar(txt.strip(), origem="ptt_web", cid_destino=cid)
             except Exception as e:  # noqa: BLE001
-                _log(f"ptt: {e}")
-                self._j.atualizar_status("aguardando")
+                _log(f"ptt: {type(e).__name__}: {e}")
+                self._j._push("toast", {"texto": "Não consegui gravar a mensagem de voz.", "tipo": "erro"})
+            finally:
+                if not modelo.web_turno_ativo():
+                    self._j.atualizar_status("aguardando")
+                self._ptt_lock.release()
+
+        self._ptt_status("ouvindo", "Aguardando o atalho de voz…")
         threading.Thread(target=_rodar, daemon=True).start()
         return True
+
+    def _ptt_status(self, estado, texto):
+        import modelo
+        if not modelo.web_turno_ativo():
+            self._j.atualizar_status(estado, texto)
 
     def ptt_tecla_estado(self) -> dict:
         import tecla_ptt

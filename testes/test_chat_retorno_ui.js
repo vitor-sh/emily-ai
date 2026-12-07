@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const app = fs.readFileSync('web/app.js', 'utf8');
 const trecho = app.slice(app.indexOf('const EVENTOS_DO_TURNO'), app.indexOf('function mostrarTurnoPendente'));
-const receber = app.slice(app.indexOf('if (d.cid && EVENTOS_DO_TURNO'), app.indexOf("case 'xadrez_abrir'"));
+const receber = app.slice(app.indexOf("if (evento === 'msg' && d.origem_voz"), app.indexOf("case 'xadrez_abrir'"));
 const montar = new Function('tenta', `
   let _navegacaoGeracao = 0, _restaurandoChat = null, _replayChat = null;
   const ESTADO = {atual:'a', tela:'config'};
@@ -18,6 +18,7 @@ const montar = new Function('tenta', `
   const window = {Emily:{on(evento, d) {
     ${receber}
     case 'progresso': log.push(d.fase); break;
+    case 'msg': log.push(d.texto); break;
     }
   }}};
   ${trecho}
@@ -74,3 +75,18 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(rapido.log, ['Chat b']);
   console.log('ok: retorno de menu, troca rápida, erro de carga, replay sem duplicação e fim durante a restauração');
 })().catch(err => {console.error(err); process.exitCode=1;});
+
+
+const voz = montar(async () => []);
+voz.ESTADO.tela = 'inicio';
+voz.ESTADO.atual = null;
+voz.on('msg', {cid:'voz', origem_voz:true, novo_chat:true, texto:'Mensagem transcrita'});
+voz.on('progresso', {cid:'voz', fase:'inicio', turno_seq:1, turno_id:'turno-voz'});
+voz.on('progresso', {cid:'voz', fase:'ferramenta', turno_seq:2, turno_id:'turno-voz'});
+assert.equal(voz.ESTADO.atual, 'voz');
+assert.equal(voz.ESTADO.tela, 'chat');
+assert.deepEqual(voz.log, ['Mensagem transcrita', 'inicio', 'ferramenta']);
+voz.ESTADO.atual = 'outro-chat';
+voz.on('msg', {cid:'voz', origem_voz:true, texto:'Mensagem de outro chat'});
+assert.equal(voz.ESTADO.atual, 'outro-chat');
+assert.equal(voz.log.length, 3);

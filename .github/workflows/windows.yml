@@ -111,7 +111,7 @@ jobs:
         env:
           EMILY_TESTES_ISOLAR: "1"
           EMILY_PROVEDOR_LLM: claude
-        run: python -m pytest -x -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_contexto_ferramentas.py testes/test_contexto_compactacao.py testes/test_contexto_latencia.py testes/test_modo_rapido_codex.py testes/test_trabalho_codigo.py testes/test_rotulos_progresso.py testes/test_retomada_ponto_exato.py testes/test_tarefa_continuacao.py testes/test_turno_interativo.py testes/test_chat_anexos_turnos.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py testes/test_pesquisa_comando_windows.py testes/test_gateway_windows_supervisor.py testes/test_navegador_interno_discreto.py testes/test_windows_update.py testes/test_captura_pareamento.py -k "not test_lancamento_sem_marcas_de_automacao and not test_user_agent_limpo_tira_headless"
+        run: python -m pytest -x -q testes/test_acesso_windows.py testes/test_programacao_resiliencia.py testes/test_contexto_ferramentas.py testes/test_contexto_compactacao.py testes/test_contexto_latencia.py testes/test_modo_rapido_codex.py testes/test_fluxo_voz_ferramentas.py testes/test_fish_backend_gratuito.py testes/test_latencia_memoria_chat.py testes/test_trabalho_codigo.py testes/test_rotulos_progresso.py testes/test_retomada_ponto_exato.py testes/test_tarefa_continuacao.py testes/test_turno_interativo.py testes/test_chat_anexos_turnos.py testes/test_orcamento_agente.py testes/test_programacao_sessao.py testes/test_pesquisa_comando_windows.py testes/test_gateway_windows_supervisor.py testes/test_navegador_interno_discreto.py testes/test_windows_update.py testes/test_captura_pareamento.py -k "not test_lancamento_sem_marcas_de_automacao and not test_user_agent_limpo_tira_headless"
       - name: Testes da extensão de navegador
         shell: pwsh
         run: |
@@ -127,7 +127,7 @@ jobs:
           npm ci --prefix $destino --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:NODE_PATH = Join-Path $destino 'node_modules'
-          foreach ($nome in @('test_ordem_fala_durante_tarefa','test_turno_segundo_plano_ui','test_chat_retorno_ui','test_code_ui','test_velocidade_codex_ui')) {
+          foreach ($nome in @('test_ordem_fala_durante_tarefa','test_turno_segundo_plano_ui','test_chat_retorno_ui','test_code_ui','test_velocidade_codex_ui','test_ptt_ui')) {
             node "testes/$nome.js"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

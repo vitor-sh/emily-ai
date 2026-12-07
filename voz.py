@@ -6,6 +6,7 @@ import queue
 import re
 import threading
 import time
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterator
 
@@ -56,7 +57,7 @@ def _aplicar_timeout_fish(sessao):
 
 
 _session_fish = (_aplicar_timeout_fish(Session(FISH_AUDIO_KEY))
-                 if os.getenv("EMILY_PUBLIC_MODE") != "1" or FISH_AUDIO_KEY else None)
+                 if FISH_AUDIO_KEY else None)
 _sessao_fish_local = threading.local()
 
 _audio_sample_rate = 44100
@@ -76,7 +77,7 @@ def _obter_cliente_groq():
                 chave = os.getenv('GROQ_API_KEY')
                 if not chave:
                     raise RuntimeError('GROQ_API_KEY não configurada para transcrição')
-                cliente_groq = Groq(api_key=chave)
+                cliente_groq = Groq(api_key=chave, timeout=12.0, max_retries=1)
     return cliente_groq
 
 # --- Configurações de áudio ---
@@ -649,7 +650,8 @@ _FIM_STREAM_PCM = object()
 
 
 def gerar_audio_stream(texto: str, para_call: bool = False,
-                       sessao: Session = None, on_conexao=None) -> Iterator[bytes]:
+                       sessao: Session = None, on_conexao=None,
+                       cancelar_se=None) -> Iterator[bytes]:
     """Entrega PCM conforme a Fish produz, com retry antes do primeiro áudio.
 
     Se a conexão cair depois que algum áudio já saiu, a função não repete a
@@ -662,9 +664,14 @@ def gerar_audio_stream(texto: str, para_call: bool = False,
     texto_fala = limpar_para_tts(texto)
     if not texto_fala:
         return
+    def cancelado():
+        return parar_fala.is_set() or (cancelar_se is not None and cancelar_se())
+
     ultimo_erro = None
     reconectando = False
     for tentativa in range(1, _tentativas_tts() + 1):
+        if cancelado():
+            return
         inicio = time.monotonic()
         entregues = 0
         formato = FormatoDaFala()
@@ -674,7 +681,9 @@ def gerar_audio_stream(texto: str, para_call: bool = False,
                 texto_fala, formato=_formato_fish(), para_call=para_call)
             fluxo = _abrir_tts_http(cliente, request)
             for pedaco in _iterar_pcm_da_fish(fluxo, formato):
-                if not pedaco or parar_fala.is_set():
+                if cancelado():
+                    return
+                if not pedaco:
                     continue
                 pcm = _aplicar_volume(pedaco, formato.largura)
                 _audio_sample_rate = formato.taxa
@@ -695,6 +704,8 @@ def gerar_audio_stream(texto: str, para_call: bool = False,
                 return
             raise RuntimeError("Fish encerrou sem produzir áudio")
         except Exception as erro:
+            if cancelado():
+                return
             ultimo_erro = erro
             gasto = time.monotonic() - inicio
             if entregues:
@@ -732,6 +743,10 @@ class _SaidaPCMIncremental:
         self.texto = texto
         self._fila_local = queue.Queue()
         self._thread_local = None
+        self.on_atividade = None
+        self._falha_local = threading.Event()
+        self._cancelar_local = threading.Event()
+        self._ultimo_pcm_local = time.monotonic()
         self._discord = None
         self._iniciada = False
         self._taxa = _taxa_saida()
@@ -748,7 +763,7 @@ class _SaidaPCMIncremental:
                 output=True,
                 frames_per_buffer=2048,
             )
-        except OSError as erro:
+        except (OSError, ValueError) as erro:
             taxa_dispositivo = 48000 if self._taxa != 48000 else 44100
             print(f"[TTS] Dispositivo recusou {self._taxa}Hz ({erro}); "
                   f"reamostrando stream pra {taxa_dispositivo}Hz.")
@@ -762,20 +777,25 @@ class _SaidaPCMIncremental:
                 )
             except Exception as segundo_erro:
                 print(f"[TTS] Não consegui abrir saída local: {segundo_erro}")
-                while self._fila_local.get() is not _FIM_STREAM_PCM:
-                    pass
+                self._falha_local.set()
                 return
         try:
             while True:
                 pedaco = self._fila_local.get()
                 if pedaco is _FIM_STREAM_PCM:
                     break
-                if parar_fala.is_set():
+                if parar_fala.is_set() or self._cancelar_local.is_set():
                     continue
                 if taxa_dispositivo != self._taxa:
                     pedaco = _resample_pcm16(
                         pedaco, self._taxa, taxa_dispositivo)
                 stream.write(pedaco)
+                self._ultimo_pcm_local = time.monotonic()
+                if self.on_atividade:
+                    self.on_atividade()
+        except (OSError, ValueError) as erro:
+            print(f"[TTS] Falha na saída local: {type(erro).__name__}")
+            self._falha_local.set()
         finally:
             stream.stop_stream()
             stream.close()
@@ -792,6 +812,7 @@ class _SaidaPCMIncremental:
             self._discord = None
         self._thread_local = threading.Thread(
             target=self._tocar_local, daemon=True, name="emily-audio-stream")
+        self._ultimo_pcm_local = time.monotonic()
         self._thread_local.start()
 
     def escrever(self, pedaco: bytes, taxa: int, canais: int,
@@ -799,18 +820,29 @@ class _SaidaPCMIncremental:
         if not pedaco or parar_fala.is_set():
             return
         self._iniciar(taxa, canais, largura)
-        self._fila_local.put(pedaco)
+        if not self._falha_local.is_set():
+            for inicio in range(0, len(pedaco), CHUNK_SAIDA_BYTES):
+                self._fila_local.put(pedaco[inicio:inicio + CHUNK_SAIDA_BYTES])
         if self._discord is not None:
             self._discord.escrever(pedaco)
 
-    def fechar(self) -> None:
+    def fechar(self) -> bool | None:
         if not self._iniciada:
             return
         self._fila_local.put(_FIM_STREAM_PCM)
         if self._discord is not None:
             self._discord.fechar(esperar=False)
         if self._thread_local is not None:
-            self._thread_local.join()
+            # Aguarda áudios longos enquanto o dispositivo continua tocando.
+            limite = time.monotonic()
+            while self._thread_local.is_alive():
+                self._thread_local.join(timeout=0.25)
+                limite = max(limite, self._ultimo_pcm_local)
+                if time.monotonic() - limite >= 8:
+                    self._cancelar_local.set()
+                    self._falha_local.set()
+                    break
+        return not self._falha_local.is_set()
 
 
 def _falar_texto_incremental(texto: str, callback_status=None,
@@ -939,108 +971,175 @@ def _falar_stream_prefetch(fila_frases: queue.Queue, callback_status):
         executor.shutdown(wait=True, cancel_futures=parar_fala.is_set())
 
 
+def _sintetizar_voz_windows(frase: str) -> bytes:
+    """Usa a voz pt-BR instalada no Windows quando o Fish não entrega áudio."""
+    if os.name != "nt":
+        return b""
+    import base64
+    import subprocess
+    from pathlib import Path
+    from fish_voz_texto import remover_tags_fish
+    from modelo import limpar_para_tts
+
+    texto = remover_tags_fish(limpar_para_tts(frase)).strip()
+    if not texto:
+        return b""
+    comando = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$texto = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))
+$voz = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+$audio = [IO.MemoryStream]::new()
+try {
+    $pt = $voz.GetInstalledVoices() | Where-Object {
+        $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'pt-BR'
+    } | Select-Object -First 1
+    if ($pt) { $voz.SelectVoice($pt.VoiceInfo.Name) }
+    $voz.SetOutputToWaveStream($audio)
+    $voz.Speak($texto)
+    $voz.SetOutputToNull()
+    $audio.WriteTo([Console]::OpenStandardOutput())
+} finally {
+    $voz.Dispose()
+    $audio.Dispose()
+}
+"""
+    executavel = (Path(os.getenv("SystemRoot", r"C:\Windows"))
+                  / "System32/WindowsPowerShell/v1.0/powershell.exe")
+    try:
+        resultado = subprocess.run(
+            [str(executavel), "-NoProfile", "-NonInteractive", "-Command", comando],
+            input=base64.b64encode(texto.encode("utf-8")) + b"\n",
+            capture_output=True, timeout=8, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        with wave.open(io.BytesIO(resultado.stdout), "rb") as wav:
+            if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
+                return b""
+            pcm = _resample_pcm16(wav.readframes(wav.getnframes()), wav.getframerate(), _taxa_saida())
+        return _aplicar_volume(pcm, 2)
+    except (OSError, subprocess.SubprocessError, wave.Error, EOFError) as erro:
+        print(f"[TTS] Voz local indisponível: {type(erro).__name__}")
+        return b""
+
+
+def _esperar_audio(fila: queue.Queue, prazo: float | None = None):
+    limite = time.monotonic() + prazo if prazo is not None else None
+    while not parar_fala.is_set():
+        restante = limite - time.monotonic() if limite is not None else 0.2
+        if restante <= 0:
+            raise queue.Empty
+        try:
+            return fila.get(timeout=min(0.2, restante))
+        except queue.Empty:
+            pass
+    return None
+
+
 def _falar_stream_http_incremental(primeira: str, fila_frases: queue.Queue,
-                                   callback_status, on_progresso=None) -> None:
-    """Prefetch por frase, mas toca cada request desde o primeiro chunk PCM."""
+                                   callback_status, on_progresso=None, on_atividade=None) -> None:
+    """Toca em ordem, com prazo por espera de áudio e voz local de reserva."""
     prefetch = max(1, min(3, int(os.getenv("EMILY_TTS_PREFETCH", "2"))))
     fila_streams = queue.Queue()
-    executor = ThreadPoolExecutor(
-        max_workers=prefetch, thread_name_prefix="fish-stream")
+    executor = ThreadPoolExecutor(max_workers=prefetch, thread_name_prefix="fish-stream")
+    encerrar = threading.Event()
+    usar_voz_local = threading.Event()
+    avisou_reserva = False
 
     def avisar(fase, dados):
-        if on_progresso:
-            try:
-                on_progresso(fase, dados)
-            except Exception as erro:
-                print(f"[TTS] progresso visual indisponível: {type(erro).__name__}")
+        if on_progresso and not encerrar.is_set() and not parar_fala.is_set():
+            on_progresso(fase, dados)
 
-    def produzir(frase: str, fila_pcm: queue.Queue) -> None:
-        produziu = False
+    def produzir(frase, fila_pcm, falhas, desistiu):
+        def cancelado():
+            return encerrar.is_set() or desistiu.is_set()
+
+        def conexao(fase, dados):
+            if fase == "erro_conexao":
+                falhas.append(dados.get("mensagem", ""))
+            elif not cancelado():
+                avisar(fase, dados)
+
         try:
-            for pedaco in gerar_audio_stream(frase, on_conexao=avisar):
-                produziu = True
-                fila_pcm.put(pedaco)
-            if not produziu and not parar_fala.is_set():
-                # Se o servidor não entregou nenhum chunk após timeout/retries,
-                # cai no modo completo antigo em vez de perder a fala.
-                pcm, _taxa, _canais, _largura = _gerar_audio_pacote(
-                    frase, _sessao_fish_da_thread())
-                if pcm:
-                    fila_pcm.put(pcm)
-                    avisar("reconectado", {"servico": "voz"})
-                else:
-                    avisar("erro_conexao", {"servico": "voz",
-                           "mensagem": "Não consegui gerar a fala; a resposta escrita continua no chat."})
+            if FISH_AUDIO_KEY and not usar_voz_local.is_set() and not cancelado():
+                for pedaco in gerar_audio_stream(frase, on_conexao=conexao, cancelar_se=cancelado):
+                    fila_pcm.put(pedaco)
         except Exception as erro:
-            print(f"[TTS] erro no stream da frase: {type(erro).__name__}: {erro}")
+            print(f"[TTS] erro no stream da frase: {type(erro).__name__}")
         finally:
             fila_pcm.put(_FIM_STREAM_PCM)
 
-    def agendar() -> None:
+    def agendar():
         frase = primeira
-        while frase is not None and not parar_fala.is_set():
-            original = str(frase).strip()
-            if original:
-                fila_pcm = queue.Queue()
-                futuro = executor.submit(produzir, original, fila_pcm)
-                # Entra imediatamente para o player esperar o PRIMEIRO chunk,
-                # não a Future inteira. Requests seguintes já ficam em voo.
-                fila_streams.put((original, fila_pcm, futuro))
-            frase = fila_frases.get()
-        fila_streams.put(None)
+        try:
+            while frase is not None and not encerrar.is_set():
+                original = str(frase).strip()
+                if original:
+                    fila_pcm = queue.Queue()
+                    falhas = []
+                    desistiu = threading.Event()
+                    executor.submit(produzir, original, fila_pcm, falhas, desistiu)
+                    fila_streams.put((original, fila_pcm, falhas, desistiu))
+                frase = _esperar_audio(fila_frases)
+        finally:
+            fila_streams.put(None)
 
     saida = _SaidaPCMIncremental(str(primeira))
-    gerador = threading.Thread(target=agendar, daemon=True,
-                               name="fish-stream-agendador")
+    saida.on_atividade = on_atividade
+    agendador = threading.Thread(target=agendar, daemon=True, name="fish-stream-agendador")
     falar_ativo.set()
-    gerador.start()
+    agendador.start()
     try:
-        while True:
-            item = fila_streams.get()
-            if item is None or parar_fala.is_set():
-                break
-            frase, fila_pcm, futuro = item
+        while (item := _esperar_audio(fila_streams)) is not None:
+            frase, fila_pcm, falhas, desistiu = item
             acumulado = bytearray()
-            anunciou = False
             esperando_desde = time.monotonic()
-            while True:
-                pedaco = fila_pcm.get()
-                if pedaco is _FIM_STREAM_PCM:
-                    break
-                if not pedaco or parar_fala.is_set():
-                    continue
-                if not anunciou:
-                    anunciou = True
-                    espera = time.monotonic() - esperando_desde
-                    print(f"[TTS-LATENCIA] frase_primeiro_audio={espera:.3f}s")
-                    try:
-                        callback_status(frase)
-                    except Exception as erro:
-                        print(f"[TTS] callback de status falhou: {erro}")
-                acumulado.extend(pedaco)
-                saida.escrever(
-                    pedaco, _audio_sample_rate, _audio_channels,
-                    _audio_sample_width)
             try:
-                futuro.result()
-            except Exception:
-                pass
+                while (pedaco := _esperar_audio(fila_pcm, prazo=8)) not in (None, _FIM_STREAM_PCM):
+                    if not acumulado:
+                        print(f"[TTS-LATENCIA] frase_primeiro_audio={time.monotonic() - esperando_desde:.3f}s")
+                        callback_status(frase)
+                    acumulado.extend(pedaco)
+                    saida.escrever(pedaco, _audio_sample_rate, _audio_channels, _audio_sample_width)
+            except queue.Empty:
+                desistiu.set()
+                falhas.append("O Fish Audio demorou para enviar a fala.")
+            if parar_fala.is_set():
+                break
             if acumulado:
                 _notificar_audio(frase, bytes(acumulado))
-            elif not anunciou:
-                # O texto não pode desaparecer da interface porque o TTS falhou.
-                try:
-                    callback_status(frase)
-                except Exception as erro:
-                    print(f"[TTS] callback de status falhou sem áudio: {erro}")
+                if falhas:
+                    avisar("erro_conexao", {"servico": "voz", "mensagem": falhas[-1]})
+                continue
+            usar_voz_local.set()
+            pcm = _sintetizar_voz_windows(frase)
+            if parar_fala.is_set():
+                break
+            if pcm:
+                if not avisou_reserva:
+                    avisou_reserva = True
+                    avisar("voz_local", {"servico": "voz",
+                           "mensagem": "Fish Audio indisponível. Usando a voz do Windows neste turno."})
+                callback_status(frase)
+                saida.escrever(pcm, _taxa_saida(), CANAIS_PCM_FISH, LARGURA_PCM_FISH)
+                _notificar_audio(frase, pcm)
+            else:
+                mensagem = (falhas[-1] if falhas else
+                            "Não consegui gerar a fala. A resposta escrita está no chat.")
+                avisar("erro_conexao", {"servico": "voz", "mensagem": mensagem})
+                break
     finally:
-        saida.fechar()
-        gerador.join(timeout=2)
-        executor.shutdown(wait=True, cancel_futures=parar_fala.is_set())
-        falar_ativo.clear()
+        try:
+            if saida.fechar() is False:
+                avisar("erro_conexao", {"servico": "voz",
+                       "mensagem": "Não consegui reproduzir o áudio no dispositivo de saída."})
+        finally:
+            encerrar.set()
+            agendador.join(timeout=0.25)
+            executor.shutdown(wait=False, cancel_futures=True)
+            falar_ativo.clear()
 
 
-def falar_stream(fila_frases: queue.Queue, callback_status, on_progresso=None):
+def falar_stream(fila_frases: queue.Queue, callback_status, on_progresso=None, on_atividade=None):
     """Conecta as frases do LLM ao TTS e reproduz PCM na chegada.
 
     O padrão é HTTP incremental por frase: foi o transporte mais rápido no teste
@@ -1049,7 +1148,7 @@ def falar_stream(fila_frases: queue.Queue, callback_status, on_progresso=None):
     padrão porque, sem ``FlushEvent``, o servidor medido esperou o gerador de
     texto terminar antes de liberar a primeira frase.
     """
-    if mudo.is_set() or (os.getenv("EMILY_PUBLIC_MODE") == "1" and not FISH_AUDIO_KEY):
+    if mudo.is_set():
         # Muda, mas NÃO cega: o callback continua levando texto à interface.
         while True:
             frase = fila_frases.get()
@@ -1067,7 +1166,7 @@ def falar_stream(fila_frases: queue.Queue, callback_status, on_progresso=None):
     # ociosa durante o primeiro token do LLM, um teste real mostrou que o socket
     # do endpoint legado pode ser encerrado pelo servidor se ficar vários
     # segundos sem receber TextEvent.
-    primeira = fila_frases.get()
+    primeira = _esperar_audio(fila_frases)
     if primeira is None:
         return
 
@@ -1091,9 +1190,9 @@ def falar_stream(fila_frases: queue.Queue, callback_status, on_progresso=None):
         _falar_stream_prefetch(fallback, callback_status)
         return
 
-    if transporte not in {"websocket", "ws"}:
+    if transporte not in {"websocket", "ws"} or not FISH_AUDIO_KEY:
         _falar_stream_http_incremental(primeira, fila_frases, callback_status,
-                                      on_progresso=on_progresso)
+                                      on_progresso=on_progresso, on_atividade=on_atividade)
         return
 
     frases_enviadas = []
@@ -1118,6 +1217,7 @@ def falar_stream(fila_frases: queue.Queue, callback_status, on_progresso=None):
         terminou = atual is None
 
     saida = _SaidaPCMIncremental(str(primeira))
+    saida.on_atividade = on_atividade
     acumulado = bytearray()
     primeiro_audio = None
     sessao_ws = None
@@ -1737,8 +1837,10 @@ def ouvir_ptt(tecla: str | None = None, callback_gravando=None,
             wav = None
     if wav is not None and not wav:
         return ""          # o VAD não achou fala
+    inicio_transcricao = time.monotonic()
     texto = (_transcrever_audio(wav=wav) if wav
              else _transcrever_audio(sr.AudioData(raw_data, TAXA_AUDIO, 2)))
+    print(f"[PTT-LATENCIA] transcricao={time.monotonic() - inicio_transcricao:.3f}s ok={bool(texto)}")
     if texto:
         print(f"[PTT] Você disse: {texto}")
     return texto
@@ -1747,8 +1849,13 @@ def ouvir_ptt(tecla: str | None = None, callback_gravando=None,
 def _calar_emily():
     if falar_ativo.is_set():
         parar_fala.set()
-        falar_ativo.clear()
-        print('[VOZ] Emily calada!')
+        print('[VOZ] Reprodução interrompida pelo atalho de silêncio.')
+
+
+def _tecla_calar_pressionada(evento):
+    # O mesmo scan code pode produzir '8' ou '*'. Só o símbolo silencia.
+    if evento.name == TECLA_CALAR:
+        _calar_emily()
 
 
 def gerar_audio_bytes(texto: str, para_call: bool = False) -> bytes:
@@ -1800,7 +1907,7 @@ def segmentar_para_tts(texto: str, preservar_entonacao: bool = False) -> list[st
 
 try:
     if os.getenv("EMILY_RUNTIME_CLOUD") != "1":
-        keyboard.add_hotkey(TECLA_CALAR, _calar_emily)
+        keyboard.on_press(_tecla_calar_pressionada)
 except (ImportError, OSError, PermissionError) as e:
     # No Linux sem acesso a /dev/input (testes, container, sessão sem root), o
     # pacote keyboard lança durante o import. A voz continua funcional; perde-se

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 import urllib.error
 import urllib.request
 from threading import Lock
@@ -78,6 +79,7 @@ class ProvedorOllama:
         self.base_url = str(base_url or "").rstrip("/")
         self.timeout = float(timeout)
         self.token = token
+        self._consulta_disponivel_em = 0.0
         if not self.modelo:
             raise ValueError("modelo Ollama não pode ser vazio")
         if not self.base_url:
@@ -90,6 +92,19 @@ class ProvedorOllama:
         return f"ollama:{self.modelo}"
 
     def gerar(self, textos: Sequence[str]) -> List[List[float]]:
+        return self._gerar(textos, self.timeout)
+
+    def gerar_consulta(self, texto: str) -> List[float] | None:
+        """A busca do chat tem prazo curto; a indexação ainda usa o prazo cheio."""
+        if time.monotonic() < self._consulta_disponivel_em:
+            return None
+        try:
+            return self._gerar([texto], min(self.timeout, 1.5))[0]
+        except ErroEmbeddings:
+            self._consulta_disponivel_em = time.monotonic() + 30
+            raise
+
+    def _gerar(self, textos: Sequence[str], timeout: float) -> List[List[float]]:
         entradas = _validar_textos(textos)
         if not entradas:
             return []
@@ -115,7 +130,7 @@ class ProvedorOllama:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(requisicao, timeout=self.timeout) as resposta:
+            with urllib.request.urlopen(requisicao, timeout=timeout) as resposta:
                 payload = json.loads(resposta.read().decode("utf-8"))
         except urllib.error.HTTPError as erro:
             detalhe = erro.read().decode("utf-8", errors="replace")[:300]

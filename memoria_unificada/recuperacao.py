@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .armazenamento import ArmazenamentoMemoria
+from .embeddings import ErroEmbeddings
 from .config import ConfigMemoria, carregar_config
 from .journal import JournalMemoria, normalizar_busca
 from .modelos import EventoMemoria, FatoMemoria
@@ -244,9 +245,13 @@ class RecuperadorMemoria:
             lembretes = lembretes[:4]
 
         # Camada 3: fatos reranqueados; compromissos vão pro bloco próprio.
-        fatos_pontuados, compromissos = self.buscar_fatos(
-            dono, consulta_limpa, privacy_scopes=privacy_scopes, pools=pools,
-            agora=agora)
+        try:
+            fatos_pontuados, compromissos = self.buscar_fatos(
+                dono, consulta_limpa, privacy_scopes=privacy_scopes, pools=pools,
+                agora=agora)
+        except ErroEmbeddings as erro:
+            print(f"[MEMORIA-UNIFICADA] usando o histórico local: {type(erro).__name__}")
+            fatos_pontuados, compromissos = [], []
         ids_compromissos = {fato.id for fato in compromissos}
         fatos_finais = tuple(
             p for p in fatos_pontuados if p.fato.id not in ids_compromissos)

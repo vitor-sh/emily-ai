@@ -915,127 +915,140 @@ def _falar_texto_digitado() -> bool:
 
 
 def _executar_turno_com_ferramentas(texto: str, canal: str) -> str:
-    """Executa o mesmo protocolo visual/TTS para chat escrito e voz."""
-    fila_frases = queue.Queue()
-    respostas = []
-    erros = []
-    janela.progresso_evento("inicio", {})
-    cid_turno = modelo.web_turno_cid() if canal == "web" else ""
+    """Usa o mesmo chat ao vivo para o modelo selecionado por voz ou texto."""
+    cid_turno = modelo.web_turno_cid()
 
-    def gerar():
-        try:
-            if cid_turno:
-                modelo.web_turno_vincular(cid_turno)
-            resposta = modelo.conversar_com_ferramentas(
-                texto,
-                callback=lambda frase: janela.atualizar_status("falando", frase),
-                fila_frases=fila_frases,
-                on_progresso=janela.progresso_evento,
-                canal=canal,
-            )
-            if resposta:
-                respostas.append(resposta)
-        except Exception as erro:  # a exceção de thread não sobe sozinha
-            erros.append(erro)
-            fila_frases.put(None)
+    def gerar(fila, progresso):
+        if cid_turno:
+            modelo.web_turno_vincular(cid_turno)
+        return modelo.conversar_com_ferramentas(
+            texto, callback=None, fila_frases=fila, on_progresso=progresso, canal=canal)
 
-    def falar():
-        voz.falar_stream(
-            fila_frases,
-            lambda frase: janela.atualizar_status("falando", frase),
-            on_progresso=janela.progresso_evento,
-        )
-
-    discord_bot.atualizar_status_discord("falando")
-    thread_gerar = threading.Thread(target=gerar, daemon=True)
-    thread_falar = threading.Thread(target=falar, daemon=True)
-    thread_gerar.start()
-    thread_falar.start()
-
-    def aguardar(thread):
-        """Sem teto no trabalho ativo; 10 s apenas depois de um cancelamento."""
-        cancelado_desde = None
-        while thread.is_alive():
-            if modelo.turno_cancelado.is_set() and cancelado_desde is None:
-                cancelado_desde = time.monotonic()
-            thread.join(timeout=0.25 if cancelado_desde is not None else 1.0)
-            if cancelado_desde is not None and time.monotonic() - cancelado_desde >= 10:
-                return False
-        return True
-
-    geracao_terminou = aguardar(thread_gerar)
-
-    resposta_final = respostas[0] if respostas else ""
-    if not geracao_terminou and not resposta_final and not erros:
-        print("[MAIN] geração não respondeu ao cancelamento em 10s; liberando a UI")
-        resposta_final = "_Parei aqui, como você pediu._"
-    # Chat escrito: a bolha definitiva entra assim que o texto fica pronto,
-    # junto da fala, e não depois que a voz termina (era o "reaparecer" no
-    # fim). Na conversa por voz a tela acompanha o áudio, então espera a fala.
-    if resposta_final and not erros and canal != "voz":
-        janela.progresso_evento("resposta", {"texto": resposta_final})
-    if not aguardar(thread_falar):
-        print("[MAIN] TTS não respondeu ao cancelamento em 10s; liberando a UI")
-
-    if erros:
-        raise erros[0]
-
-    if resposta_final:
-        if canal == "voz":
-            # Fonte da verdade da bolha e do histórico: preserva markdown e
-            # permite retirar os comentários registrados em fase="fala".
-            janela.progresso_evento("resposta", {"texto": resposta_final})
-        if not modelo._memoria_unificada_ativa():
-            memoria.processar_conversa_async(texto, resposta_final)
-    return resposta_final
+    return _executar_turno_com_audio(texto, gerar)
 
 
 def _executar_turno_voz_rapido(texto: str) -> str:
-    """Luna na frente; player local e delegação forte sem bloquear o próximo PTT."""
+    """Luna na frente, com delegação em segundo plano."""
+    modelo.turno_cancelado.clear()
+
+    def gerar(fila, progresso):
+        return _orquestrador_voz.responder(
+            texto, fila_frases=fila,
+            on_delta=lambda pedaco: progresso("delta", {"texto": pedaco}),
+            on_progresso=progresso)
+
+    return _executar_turno_com_audio(texto, gerar)
+
+
+def _executar_turno_com_audio(texto: str, gerar) -> str:
+    """A tela acompanha o modelo, enquanto o áudio tem seu próprio ciclo."""
     fila_frases = queue.Queue()
     respostas = []
     erros = []
+    geracao_encerrada = threading.Event()
+    audio_encerrado = threading.Event()
+    audio_em_reproducao = threading.Event()
+    ultima_atividade_audio = [0.0]
     janela.progresso_evento("inicio", {})
+    janela.atualizar_status("pensando")
 
-    def gerar():
+    def progresso_modelo(fase, dados):
+        if not geracao_encerrada.is_set():
+            # O texto da voz segue o mesmo streaming do texto digitado.
+            if fase == "delta" and dados.get("acompanhar_fala"):
+                dados = {**dados, "acompanhar_fala": False}
+            janela.progresso_evento(fase, dados)
+
+    def progresso_audio(fase, dados):
+        if not audio_encerrado.is_set():
+            janela.progresso_evento(fase, dados)
+
+    def gerar_resposta():
         try:
-            resposta = _orquestrador_voz.responder(
-                texto,
-                fila_frases=fila_frases,
-                on_delta=lambda pedaco: janela.progresso_evento(
-                    "delta", {"texto": pedaco, "acompanhar_fala": True}),
-                on_progresso=janela.progresso_evento,
-            )
-            if resposta:
-                respostas.append(resposta)
-        except Exception as erro:  # exceção de thread precisa atravessar manualmente
+            respostas.append(gerar(fila_frases, progresso_modelo) or "")
+        except Exception as erro:
             erros.append(erro)
+        finally:
+            # Também termina o player quando o modelo retorna cedo ou lança.
             fila_frases.put(None)
 
+    def registrar_atividade_audio():
+        ultima_atividade_audio[0] = time.monotonic()
+
+    def anunciar_audio(_frase):
+        registrar_atividade_audio()
+        if not audio_encerrado.is_set() and not audio_em_reproducao.is_set() and not voz.mudo.is_set():
+            audio_em_reproducao.set()
+            janela.atualizar_status("falando")
+
     def falar():
-        voz.falar_stream(
-            fila_frases,
-            lambda frase: janela.atualizar_status("falando", frase),
-            on_progresso=janela.progresso_evento,
-        )
+        try:
+            voz.falar_stream(fila_frases, anunciar_audio, on_progresso=progresso_audio,
+                             on_atividade=registrar_atividade_audio)
+        except Exception as erro:
+            print(f"[TTS] player interrompido: {type(erro).__name__}")
+            progresso_audio("erro_conexao", {"servico": "voz",
+                            "mensagem": "Não consegui reproduzir a voz neste aparelho."})
 
     discord_bot.atualizar_status_discord("falando")
-    thread_gerar = threading.Thread(target=gerar, daemon=True)
+    thread_gerar = threading.Thread(target=gerar_resposta, daemon=True)
     thread_falar = threading.Thread(target=falar, daemon=True)
     thread_gerar.start()
     thread_falar.start()
-    thread_gerar.join()
-    thread_falar.join()
 
+    def aguardar(thread, *, audio=False):
+        cancelado_desde = None
+        inicio = time.monotonic()
+        while thread.is_alive():
+            if modelo.turno_cancelado.is_set():
+                if cancelado_desde is None:
+                    cancelado_desde = time.monotonic()
+                elif time.monotonic() - cancelado_desde >= 10:
+                    return False
+            if audio and time.monotonic() - max(inicio, ultima_atividade_audio[0]) >= 20:
+                return False
+            thread.join(timeout=0.25)
+        return True
+
+    geracao_terminou = aguardar(thread_gerar)
+    geracao_encerrada.set()
+    resposta_final = respostas[0] if respostas else ""
+    if not geracao_terminou and not resposta_final and not erros:
+        resposta_final = "_Parei aqui, como você pediu._"
+    if resposta_final and not erros:
+        janela.progresso_evento("resposta", {"texto": resposta_final})
+    if modelo.turno_cancelado.is_set() or erros:
+        voz.parar_fala.set()
+    som_terminou = aguardar(thread_falar, audio=True)
+    audio_encerrado.set()
+    if not som_terminou:
+        voz.parar_fala.set()
+        if not modelo.turno_cancelado.is_set():
+            janela.progresso_evento("erro_conexao", {"servico": "voz",
+                                   "mensagem": "A reprodução de voz não respondeu a tempo."})
     if erros:
         raise erros[0]
-
-    resposta_final = respostas[0] if respostas else ""
-    if resposta_final:
-        janela.progresso_evento("resposta", {"texto": resposta_final})
-        if not modelo._memoria_unificada_ativa():
-            memoria.processar_conversa_async(texto, resposta_final)
+    if resposta_final and not modelo._memoria_unificada_ativa():
+        memoria.processar_conversa_async(texto, resposta_final)
     return resposta_final
+
+
+def processar_voz_chat(texto: str) -> None:
+    """Callback comum da transcrição aceita pelo chat."""
+    if not modelo.TOOL_CALLING_ATIVO:
+        processar_texto_digitado(texto, por_voz=True)
+        return
+    emily_ocupada.set()
+    try:
+        _executar_turno_voz_pc(texto)
+    except Exception as erro:
+        print(f"[VOZ] Erro no turno: {type(erro).__name__}: {erro}")
+        janela.progresso_evento("erro_modelo", {
+            "mensagem": "Não consegui responder à mensagem de voz. Tente novamente."})
+    finally:
+        restaurar_status()
+        janela.progresso_evento("fim", {})
+        emily_ocupada.clear()
 
 
 def _registrar_entrada_voz_no_chat(texto: str) -> None:
@@ -1059,7 +1072,7 @@ def _registrar_entrada_voz_no_chat(texto: str) -> None:
         print(f"[VOZ] registro na conversa falhou: {erro_registro}")
 
 
-def processar_texto_digitado(texto):
+def processar_texto_digitado(texto, *, por_voz=False):
     global ultimo_uso_usuario, modo_ui_ativo
     ultimo_uso_usuario = time.time()
     _presenca_pc.registrar_uso_emily()
@@ -1067,7 +1080,7 @@ def processar_texto_digitado(texto):
     # Silencia a voz por todo o turno escrito. No finally, sempre — se sair por
     # exceção e o mudo ficar preso, a Emily emudece pro resto da sessão, e um
     # bug de enfeite viraria um bug de "ela não fala mais".
-    silenciar_turno = not _falar_texto_digitado()
+    silenciar_turno = not por_voz and not _falar_texto_digitado()
     mudo_antes = voz.mudo.is_set()
     if silenciar_turno:
         voz.mudo.set()
@@ -1436,6 +1449,8 @@ def processar_texto_digitado(texto):
         restaurar_status()
     except Exception as erro:
         print(f"Erro ao processar texto digitado: {erro}")
+        janela.progresso_evento("erro_modelo", {
+            "mensagem": "Não consegui responder à mensagem. Tente novamente."})
         restaurar_status()
     finally:
         emily_ocupada.clear()
@@ -1482,6 +1497,7 @@ def processar_arquivos_chat(caminhos, texto=""):
 
 
 janela.callback_texto = processar_texto_digitado
+janela.callback_voz = processar_voz_chat
 janela.callback_arquivos = processar_arquivos_chat
 janela.callback_trocar_monitor = visao.trocar_monitor
 
@@ -1774,19 +1790,19 @@ def rodar_emily():
         print(f"[LLM] aquecimento indisponível: {erro_llm}")
     janela.atualizar_status("aguardando")
 
+    def status_captura(estado, texto):
+        if not modelo.web_turno_ativo():
+            janela.atualizar_status(estado, texto)
+
     while True:
         entrada = voz.ouvir_ptt(
-            callback_gravando=lambda: janela.atualizar_status("gravando", "🔴 Gravando..."),
-            callback_transcrevendo=lambda: janela.atualizar_status("pensando", "Entendendo o que você disse..."),
+            callback_gravando=lambda: status_captura("gravando", "Gravando…"),
+            callback_transcrevendo=lambda: status_captura("ouvindo", "Transcrevendo…"),
         )
 
         if not entrada:
-            restaurar_status()
-            continue
-
-        if len(entrada.strip()) < 4:
-            print(f"[IGNORADO] Entrada muito curta: '{entrada}'")
-            restaurar_status()
+            if not modelo.web_turno_ativo():
+                restaurar_status()
             continue
 
         if voz.falar_ativo.is_set():
@@ -1798,6 +1814,11 @@ def rodar_emily():
         import interface_web
         if interface_web.encaminhar_voz_xadrez(entrada):
             restaurar_status()
+            continue
+
+        if modelo.TOOL_CALLING_ATIVO and interface_web.encaminhar_voz_chat(entrada):
+            if not modelo.web_turno_ativo():
+                restaurar_status()
             continue
 
         emily_ocupada.set()
@@ -1816,17 +1837,7 @@ def rodar_emily():
             # de intenção e o conversar_stream.
             # Desligue com EMILY_TOOL_CALLING=0 pra voltar ao caminho antigo.
             if modelo.TOOL_CALLING_ATIVO:
-                try:
-                    _executar_turno_voz_pc(entrada)
-                except Exception as e:
-                    print(f"[VOZ] Erro no turno: {type(e).__name__}: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    raise
-                finally:
-                    janela.progresso_evento("fim", {})
-                    restaurar_status()
-                    emily_ocupada.clear()
+                processar_voz_chat(entrada)
                 continue
 
 
@@ -2474,7 +2485,8 @@ atexit.register(encerrar_tudo)
 if modelo.TOOL_CALLING_ATIVO:
     _registrar_ferramentas_de_modo()
     if not _SEM_SERVICOS:
-        _orquestrador_voz.aquecer_async()
+        if _voz_delegacao_rapida_ativa():
+            _orquestrador_voz.aquecer_async()
         _orquestrador_voz.iniciar_monitor(
             pode_falar=_pc_livre_para_aviso_delegacao,
             falar=_falar_aviso_delegacao,
@@ -2488,5 +2500,6 @@ thread_visao.start()
 
 thread = threading.Thread(target=rodar_emily, daemon=True)
 if not _SEM_SERVICOS or (_MODO_PUBLICO and os.getenv("EMILY_PUBLIC_MICROFONE") == "1" and os.getenv("GROQ_API_KEY")):
+    janela.ptt_global_ativo = True
     thread.start()
 janela.iniciar()
