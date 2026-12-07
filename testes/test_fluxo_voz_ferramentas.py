@@ -28,6 +28,7 @@ def test_anexos_usam_progresso_e_laco_de_ferramentas():
 
 
 def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
+    import conversas
     import interface_web
     import modelo
 
@@ -46,8 +47,12 @@ def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
         assert pode_terminar.wait(3)
         chamadas.append(("complementos", modelo.web_turno_drenar(cid)))
 
-    def registrar(_papel, _texto, **_kwargs):
-        janela._cid = cid
+    gravadas = []
+    monkeypatch.setattr(conversas, "criar", lambda _: cid)
+    def acrescentar(destino, papel, texto, **extras):
+        gravadas.append((destino, papel, texto, extras))
+        return len(gravadas) - 1
+    monkeypatch.setattr(conversas, "acrescentar", acrescentar)
 
     def encerrar(destino):
         assert destino == cid
@@ -55,11 +60,12 @@ def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
 
     janela = SimpleNamespace(
         _cid=None, callback_texto=lambda _texto: None, callback_voz=pela_voz,
-        _registrar_na_conversa=registrar,
+        _turno_ao_vivo_cid=lambda: None,
         _push=lambda evento, dados: eventos.append((evento, dados)),
         _chamar_cb=lambda cb, entrada: cb(entrada),
         _titular=lambda *_: None, _turno_ao_vivo_encerrar=encerrar,
     )
+    janela._registrar_na_conversa = interface_web.JanelaEmily._registrar_na_conversa.__get__(janela)
     monkeypatch.setattr(interface_web, "_api_registrada", None)
     monkeypatch.setattr("estilo_vitor.coletar", lambda *dados: estilo_coletado.append(dados))
     api = interface_web.Api(janela)
@@ -77,6 +83,7 @@ def test_ptt_fisico_e_api_compartilham_o_chat_ao_vivo(monkeypatch):
         assert len(mensagens) == 2
         assert mensagens[0]["cid"] == cid and mensagens[0]["novo_chat"]
         assert mensagens[1]["complemento"] and not mensagens[1]["novo_chat"]
+        assert mensagens[1]["indice"] == 1 and mensagens[1]["origem_voz"]
         pode_terminar.set()
         assert terminou.wait(3)
         assert chamadas[-1] == ("complementos", ["Mais um detalhe"])

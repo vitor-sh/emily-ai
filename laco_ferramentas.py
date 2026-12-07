@@ -387,6 +387,9 @@ class Motor:
 
     def _executar_uma(self, c) -> Execucao:
         argumentos = c.args()
+        bloqueio = ferramentas.bloqueio_navegador_pessoal(c.nome, argumentos, self._contexto_execucao)
+        if bloqueio is not None:
+            return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos, resultado=bloqueio)
         if self.mesa is not None and not self._na_mesa(c.nome):
             if self.mesa.permite(c.nome):
                 # Os prompts citam ferramentas pelo nome; exigir uma busca antes

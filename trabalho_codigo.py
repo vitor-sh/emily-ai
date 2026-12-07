@@ -361,7 +361,7 @@ na prévia ou janela autorizada. Dados de amostra não confirmam integrações r
 
 _PARECE_CODIGO = re.compile(
     r"\b(c[oó]digo|program\w*|refator\w*|fun[cç][aã]o|classe|m[eé]todo|bug|erro|exce[cç][aã]o|stack ?trace|"
-    r"teste|testes|pytest|commit|git|script|arquivo \S+\.\w+|"
+    r"teste|testes|pytest|commit|git|github|release|script|arquivo \S+\.\w+|"
     r"\w+(?:\.| ponto )(?:py|js|ts|kt|css|html|json|rs|go)\b|"
     r"api|endpoint|compil\w*|build|deploy|implement\w*|feature|m[oó]dulo|importa\w*)\b",
     re.IGNORECASE)

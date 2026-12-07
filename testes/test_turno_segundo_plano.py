@@ -113,6 +113,42 @@ def test_trilha_fica_no_historico_sem_args_nem_saida_crua(monkeypatch, tmp_path)
     assert conversas._normalizar_externas(conversas.abrir(cid), {"mensagens": conversas.abrir(cid)})[-1]["trilha"] == mensagens[-1]["trilha"]
 
 
+def test_complementos_iguais_tem_indices_proprios_e_entram_na_trilha(monkeypatch, tmp_path):
+    import conversas
+    from interface_web import Api
+
+    monkeypatch.setattr(conversas, "ARQUIVO", tmp_path / "conversas.json")
+    conversas.recarregar()
+    j, _ = _janela(monkeypatch)
+    api = Api(j)
+    monkeypatch.setattr(api, "_demo_ativo", lambda: False)
+    cid = conversas.criar("Investigue a rotina")
+    conversas.acrescentar(cid, "user", "Investigue a rotina")
+    j._turno_ao_vivo_iniciar(cid)
+    j._push("progresso", {"fase": "fala", "dados": {"texto": "Conferindo a fonte."}})
+    j._push("progresso", {"fase": "ferramenta", "dados": {"nome": "executar_terminal"}})
+    j._registrar_na_conversa("user", "Use o número separado.", durante_tarefa=True,
+                             cid_destino=cid, requisicao_id="envio-1")
+    j._push("progresso", {"fase": "resultado", "dados": {"nome": "executar_terminal", "ok": True}})
+    j._push("progresso", {"fase": "fala", "dados": {"texto": "Achei a configuração."}})
+    anexo = tmp_path / "exemplo.txt"
+    anexo.write_text("Exemplo", encoding="utf-8")
+    j._registrar_na_conversa("user", "Use o número separado.", durante_tarefa=True, anexos=[str(anexo)],
+                             cid_destino=cid, requisicao_id="envio-2")
+    eventos = [e["d"] for e in api.turno_ao_vivo(cid) if e["e"] == "msg"]
+    assert [(e["indice"], e["requisicao_id"]) for e in eventos] == [(1, "envio-1"), (2, "envio-2")]
+    assert eventos[1]["anexos"][0]["nome"] == "exemplo.txt"
+
+    j._registrar_na_conversa("emily", "Rotina conferida.")
+    assert conversas.abrir(cid)[-1]["trilha"] == [
+        {"tipo": "fala", "texto": "Conferindo a fonte."},
+        {"tipo": "ferramenta", "nome": "executar_terminal", "situacao": "Concluída"},
+        {"tipo": "complemento", "indice": 1},
+        {"tipo": "fala", "texto": "Achei a configuração."},
+        {"tipo": "complemento", "indice": 2},
+    ]
+
+
 def test_trocar_e_abrir_chat_novo_durante_tarefa_nao_bloqueia(monkeypatch):
     import interface_web
     import conversas

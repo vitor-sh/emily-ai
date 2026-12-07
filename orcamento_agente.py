@@ -1,6 +1,7 @@
 """Continuidade orientada a atividade, sem teto total para tarefas em progresso."""
 import hashlib
 import json
+import re
 import time
 
 
@@ -27,6 +28,23 @@ def trabalho_ativo(nome, texto):
 
 
 STATUS_PROGRAMACAO = frozenset({"programacao_status", "pc_programacao_status"})
+
+_INSPECAO_TERMINAL = re.compile(
+    r"\b(?:get-content|get-childitem|select-string|rg|git\s+(?:grep|ls-files|show))(?=\s|$)", re.I)
+_ACAO_TERMINAL = re.compile(
+    r"\b(?:set-content|add-content|out-file|remove-item|move-item|copy-item|new-item|apply_patch|"
+    r"python|node|pytest|ssh|git\s+(?:apply|commit|checkout|switch|add|push|pull|reset|restore|merge))\b|>>?", re.I)
+
+
+def _linhas_inspecao(comando, texto):
+    if (not texto.startswith("Código de saída: 0\n") or "\nSaída:\n" not in texto
+            or not _INSPECAO_TERMINAL.search(comando) or _ACAO_TERMINAL.search(comando)):
+        return None
+    linhas = texto.split("\nSaída:\n", 1)[1].splitlines()
+    # Variações com números de linha, espaços ou diferentes janelas de leitura
+    # não convertem as mesmas linhas em uma descoberta nova.
+    return {re.sub(r"\s+", " ", re.sub(r"^\s*\d+\s*[:|]\s*|(?<=:)\d+(?=:)", "", linha)).strip()
+            for linha in linhas if linha.strip()}
 
 
 def evidencias_do_lote(execucoes, *, codigo=False):
@@ -58,6 +76,14 @@ def evidencias_do_lote(execucoes, *, codigo=False):
                 evidencias.append(hashlib.sha256(assinatura.encode()).digest())
             continue
         if nome in {"executar_terminal", "processo_ler"}:
+            if nome == "executar_terminal":
+                linhas = _linhas_inspecao(str(argumentos.get("comando") or ""), texto)
+                if linhas is not None:
+                    escopo = str(argumentos.get("pasta") or "")
+                    evidencias.extend(hashlib.sha256(json.dumps(
+                        ["inspecao", escopo, linha], ensure_ascii=False).encode()).digest()
+                        for linha in linhas if linha)
+                    continue
             if texto.startswith("Processo ainda rodando, sessao_id: "):
                 aguardando = True
             if texto.startswith(("Processo ainda rodando, sessao_id: ", "Código de saída: ")):

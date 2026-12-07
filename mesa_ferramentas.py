@@ -157,7 +157,8 @@ ENTRADA_EMILY_CODE = (
 NUCLEO_PROGRAMACAO = (
     "inspecionar_projeto", "buscar_no_projeto", "ler_arquivos", "ler_arquivo", "editar_arquivo",
     "aplicar_patch", "executar_terminal", "processo_ler", "atualizar_plano", "revisar_mudancas",
-    "perguntar_usuario_tarefa", "contexto_recuperar",
+    "perguntar_usuario_tarefa", "contexto_recuperar", "navegador_interno_abrir",
+    "navegador_interno_ler", "navegador_interno_interagir", "navegador_interno_ver",
 )
 
 # Administração de Discord mais pedida. O resto (banir, emoji, permissões,
@@ -202,6 +203,8 @@ def esquemas_para_trabalho_local(catalogo, descobertas, usadas):
     }
     nomes.update(descobertas)
     nomes.update(usadas)
+    from ferramentas import FERRAMENTAS_NAVEGADOR_PESSOAL
+    nomes.difference_update(FERRAMENTAS_NAVEGADOR_PESSOAL)
     if not any(esquema.get("function", {}).get("name") == NOME_BUSCA for esquema in catalogo):
         return catalogo
     filtrados = []
@@ -299,6 +302,7 @@ class Mesa:
         # o resto do projeto (e os testes) já conhece.
         self._fonte = fonte
         self._ultimos: set = set()
+        self._restritas: set = set()
         self.base = [n for n in dict.fromkeys(base) if ferramentas.existe(n)]
         self.permitidas = set(self.base) | {n for n in permitidas if n in ferramentas.CATALOGO}
         self.extras = list(extras)
@@ -333,6 +337,17 @@ class Mesa:
                 novos.append(n)
         return novos
 
+    def restringir_navegador_pessoal(self):
+        from ferramentas import FERRAMENTAS_NAVEGADOR_PESSOAL
+        bloqueadas = FERRAMENTAS_NAVEGADOR_PESSOAL
+        self._restritas.update(bloqueadas)
+        self.permitidas.difference_update(bloqueadas)
+        self._ultimos.difference_update(bloqueadas)
+        self.base[:] = [n for n in self.base if n not in bloqueadas]
+        self.abertas[:] = [n for n in self.abertas if n not in bloqueadas]
+        self.dominios = {d: [n for n in nomes if n not in bloqueadas] for d, nomes in self.dominios.items()}
+        self.abrir(NUCLEO_PROGRAMACAO)
+
     def esquemas(self) -> List[dict]:
         import ferramentas
         if self._fonte is not None:
@@ -343,6 +358,8 @@ class Mesa:
             if self.buscaveis:
                 saida.append(esquema_busca(
                     [d for d in self.dominios if d not in GRUPOS_FORA_DA_BUSCA]))
+        if self._restritas:
+            saida = [e for e in saida if e.get("function", {}).get("name") not in self._restritas]
         self._ultimos = {e.get("function", {}).get("name") for e in saida}
         return saida
 
@@ -424,6 +441,8 @@ def mesa_geral(abertas: Iterable[str] = (), extras_base: Sequence[str] = (),
     import ferramentas
     from perfil_local import ferramentas_bloqueadas
     excluir = set(excluir) | ESCALONADORES | ferramentas_bloqueadas()
+    if para_codigo:
+        excluir.update(ferramentas.FERRAMENTAS_NAVEGADOR_PESSOAL)
     if ferramentas.CATALOGO_COMPLETO:
         # Saída de emergência antiga: tudo na mesa, sem busca.
         ferramentas._carregar_cloud_se_preciso(grupos=["nuvem"])

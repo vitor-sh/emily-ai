@@ -43,11 +43,12 @@ w.novaMsg('user', 'lembra de testar também');
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'pytest' } });
 w.progresso('fala', { texto: 'Rodando os testes.' });
 
-assert.deepEqual(ordem(), ['user:faz a tarefa', 'user:lembra de testar também', 'atividade']);
-assert.equal(w.ESTADO.progresso, painel);
+assert.deepEqual(ordem(), ['user:faz a tarefa', 'atividade', 'user:lembra de testar também', 'atividade']);
+assert.notEqual(w.ESTADO.progresso, painel);
 assert.ok(painel.classList.contains('aberto'));
 assert.match(painel.textContent, /Achei o arquivo/);
-assert.match(painel.textContent, /Rodando os testes/);
+assert.doesNotMatch(painel.textContent, /Rodando os testes/);
+assert.match(w.ESTADO.progresso.textContent, /Rodando os testes/);
 assert.deepEqual([...w.ESTADO.falasProcesso], ['Achei o arquivo.', 'Rodando os testes.'],
   'os comentários continuam fora da resposta final');
 
@@ -75,9 +76,9 @@ assert.equal(w.$$('.passo.trabalhando', rodando).length, 1, 'etapa continua roda
 w.progresso('resultado', { nome: 'executar_terminal', ok: true, resultado: 'pronto' });
 assert.match(rodando.textContent, /Concluído/);
 assert.doesNotMatch(rodando.textContent, /Interrompido/);
-assert.deepEqual(ordem(), ['user:tarefa longa', 'user:chegou?', 'atividade']);
+assert.deepEqual(ordem(), ['user:tarefa longa', 'atividade', 'user:chegou?']);
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'uptime' } });
-assert.equal(w.ESTADO.progresso, rodando);
+assert.notEqual(w.ESTADO.progresso, rodando);
 w.progresso('resultado', { nome: 'executar_terminal', ok: true, resultado: 'ok' });
 w.progresso('fim');
 assert.deepEqual(ordem(), ['user:tarefa longa', 'user:chegou?']);
@@ -143,7 +144,8 @@ async function testarEnvio() {
   w.$('#entrada').value = 'mais uma informação';
   await w.enviar();
   assert.equal(w.ESTADO.ultimoPedido, 'pedido original');
-  assert.equal(w.ESTADO.progresso, ativo);
+  assert.equal(w.ESTADO.progresso, null);
+  assert.ok(w.ESTADO.trechosAtividade.includes(ativo));
   assert.deepEqual(avisos, [undefined]);
   assert.match(fluxo.textContent, /mais uma informação/);
 

@@ -562,6 +562,47 @@ def executar_estruturado(nome: str, argumentos: dict,
     return _executar_estruturado(nome, argumentos, contexto)
 
 
+FERRAMENTAS_NAVEGADOR_PESSOAL = frozenset({
+    "abrir_site", "abrir_site_em_nova_aba", "fechar_aba", "modo_bastidor",
+    "listar_abas_navegador", "ver_pagina_navegador", "ler_pagina_navegador",
+    "ver_formularios_navegador", "preencher_formularios_navegador",
+    "submeter_formulario_navegador", "extrair_links_da_pagina", "elementos_da_pagina",
+    "agir_na_pagina", "rede_da_pagina", "executar_javascript_na_pagina",
+    "verificar_seguranca_site",
+    "baixar_arquivo_navegador", "baixar_varios_navegador", "listar_midias_da_aba",
+    "baixar_midia_da_aba",
+})
+_APP_NAVEGADOR = re.compile(r"\b(?:brave|chrome|chromium|firefox|msedge|edge|opera|vivaldi|navegador)\b", re.I)
+_ABRIR_NAVEGADOR_POR_COMANDO = re.compile(
+    r"\bwebbrowser\s*\.\s*open(?:_new(?:_tab)?)?\s*\(|\b(?:start(?:-process)?|invoke-item|xdg-open|open|explorer(?:\.exe)?)"
+    r"[ \t]+(?:-filepath[ \t]+)?[\"']?(?:https?://|microsoft-edge:)|"
+    r"(?:^|[;&|\n]|\bstart-process\s+)[ \t&\"']*(?:[^\r\n\"']*[/\\])?"
+    r"(?:brave|chrome|chromium|firefox|msedge|opera|vivaldi)(?:\.exe)?(?=[\s\"']|$)", re.I)
+
+
+def _abre_navegador_pessoal(nome, argumentos):
+    if nome in FERRAMENTAS_NAVEGADOR_PESSOAL:
+        return True
+    if nome in {"abrir_app", "maximizar_app", "minimizar_app", "fechar_app"}:
+        return bool(_APP_NAVEGADOR.search(str(argumentos.get("nome") or "")))
+    if nome == "executar_na_tela":
+        objetivo = str(argumentos.get("objetivo") or "")
+        return bool(_APP_NAVEGADOR.search(objetivo) or re.search(r"https?://", objetivo, re.I))
+    if nome in {"executar_terminal", "programacao_executar", "code_executar_comando_fundo", "pc_programacao_executar", "processo_ler"}:
+        return bool(_ABRIR_NAVEGADOR_POR_COMANDO.search(str(argumentos.get("comando") or argumentos.get("enviar") or "")))
+    return False
+
+
+def bloqueio_navegador_pessoal(nome, argumentos, contexto):
+    if not contexto.get("so_navegador_interno") or not _abre_navegador_pessoal(nome, argumentos):
+        return None
+    return ResultadoFerramenta(
+        texto=("Nesta tarefa, use navegador_interno_abrir, navegador_interno_ler ou "
+               "navegador_interno_interagir. Se precisar de login, permissão ou escolha de conta, "
+               "abra perguntar_usuario_tarefa com tipo login e peça para o Vitor agir no painel interno."),
+        ok=False, mudou=False, erro="navegador_pessoal_na_programacao")
+
+
 def _executar_estruturado(nome: str, argumentos: dict,
                           contexto: Optional[dict] = None) -> ResultadoFerramenta:
     """
@@ -611,6 +652,8 @@ def _executar_estruturado(nome: str, argumentos: dict,
         return ResultadoFerramenta(texto=bloqueio_consentimento, ok=False, mudou=False,
                                    erro="consentimento_local_necessario")
     contexto = dict(contexto or {})
+    if bloqueio_navegador := bloqueio_navegador_pessoal(nome, argumentos or {}, contexto):
+        return bloqueio_navegador
     if (nome in {"perguntar_usuario_tarefa", "code_perguntar"}
             and contexto.get("permitir_pergunta_interativa") is False):
         return ResultadoFerramenta(
@@ -6637,7 +6680,8 @@ registrar(Ferramenta(
     nome="perguntar_usuario_tarefa", grupo="geral", aviso="perguntar_usuario",
     descricao=("Pausa a tarefa e abre um cartão de pergunta no chat para o Vitor. "
                "Use quando faltar uma informação necessária, surgir login, CAPTCHA, "
-               "permissão ou erro que só ele possa resolver. Depois da resposta, "
+               "permissão ou erro que só ele possa resolver. Navegue até o login no painel interno, "
+               "explique o que ele precisa fazer ali e aguarde. Depois da resposta, "
                "continue do passo em que parou; não presuma que ele resolveu. "
                "Ofereça opções concretas quando houver escolhas reais; deixe sem opções quando bastar uma resposta livre. "
                "Nunca peça senhas ou códigos no chat."),

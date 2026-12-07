@@ -388,6 +388,8 @@ def test_refatoracao_longa_recebe_correcoes_sem_disparar_escrita_antiga(agent, m
         assert executadas == list(range(85))
         assert any("Preserve a API antiga" in str(p.get("content")) for p in requests[27])
         assert any("teste de compatibilidade" in str(p.get("content")) for p in requests[-1])
+        assert [i for i, chamada in enumerate(requests)
+                if any(p.get("content") == m._AVISO_MENSAGEM_DURANTE_TAREFA for p in chamada)] == [27, 65]
         assert not m.web_turno_pendente(cid)
         assert t.restore(":" + cid, m.historico) is None
     finally:

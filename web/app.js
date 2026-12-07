@@ -2294,7 +2294,7 @@ function rolarSePerto() {
 
 let _avatarEmily = '';
 
-function novaMsg(autor, html, { escrevendo = false, indice = null, complemento = false } = {}) {
+function novaMsg(autor, html, { escrevendo = false, indice = null, complemento = false, requisicaoId = '' } = {}) {
   if (ESTADO.tela !== 'chat') irPara('chat');
   const alvo = $('#fluxo-in');
   if (!alvo) return null;
@@ -2302,6 +2302,7 @@ function novaMsg(autor, html, { escrevendo = false, indice = null, complemento =
   const el = document.createElement('article');
   el.className = `msg de-${autor}` + (escrevendo ? ' escrevendo' : '');
   if (Number.isInteger(indice) && indice >= 0) el.dataset.indice = String(indice);
+  if (requisicaoId) el.dataset.requisicao = requisicaoId;
   const av = autor === 'emily' && _avatarEmily
     ? `<span class="av"><img src="${_avatarEmily}" alt=""></span>` : '';
   el.innerHTML =
@@ -2311,11 +2312,15 @@ function novaMsg(autor, html, { escrevendo = false, indice = null, complemento =
   alvo.appendChild(el);
   if (autor === 'user') {
     if (complemento || (indice === null && ESTADO.ocupada && ESTADO.progresso?.isConnected)) {
-      // Insere a fala sem mover, fechar ou recriar o painel e seus passos.
-      const vivo = [ESTADO.progresso, ESTADO.emilyAberta, $('#digitando')]
-        .filter(no => no?.parentNode === alvo);
-      const primeiro = Array.from(alvo.children).find(no => vivo.includes(no));
-      if (primeiro) alvo.insertBefore(el, primeiro);
+      // O próximo comentário vai para outro trecho, abaixo da mensagem.
+      // Resultados pendentes ainda encontram a ferramenta no trecho original.
+      if (ESTADO.progresso?.isConnected) {
+        if (!ESTADO.progresso.querySelector('.passo.trabalhando:not(.fala)')) _finalizarProgresso(ESTADO.progresso);
+        (ESTADO.trechosAtividade ||= []).push(ESTADO.progresso);
+        ESTADO.progresso = null;
+      }
+      const digitando = $('#digitando');
+      if (digitando?.parentNode === alvo) alvo.insertBefore(el, digitando);
     } else {
       ESTADO.emilyBolhaDoTurno = null; ESTADO.respostaFinalTexto = '';
     }
@@ -4018,9 +4023,18 @@ async function abrirConversa(cid) {
     const ultima = msgs.at(-1);
     const temRespostaSalva = [...(eventos || []), ...carga.fila].some(ev =>
       ev.e === 'mensagem_persistida' && ev.d.indice === ultima?.indice);
+    if (!temRespostaSalva) {
+      for (const { e, d } of [...(eventos || []), ...carga.fila]) {
+        if (e === 'msg' && d.complemento && Number.isInteger(d.indice)) {
+          $(`#fluxo-in .de-user[data-indice="${d.indice}"]`)?.remove();
+        }
+      }
+    }
     const aplicar = ({ e, d }) => {
       if (temRespostaSalva && ['resposta', 'delta', 'mensagem_persistida'].includes(e)) return;
-      if (e === 'msg' && (d.complemento || d.origem_voz) &&
+      if (e === 'msg' && d.complemento && Number.isInteger(d.indice)) {
+        if (temRespostaSalva) return;
+      } else if (e === 'msg' && (d.complemento || d.origem_voz) &&
           msgs.some(m => m.papel === 'user' && m.texto === d.texto)) return;
       window.Emily.on(e, d);
     };
@@ -4167,12 +4181,26 @@ function desenharHistorico(msgs) {
 
 function desenharTrilhaSalva(el, trilha) {
   if (!el || !Array.isArray(trilha) || !trilha.length || el.querySelector('.trilha-salva')) return;
+  let trecho = [];
+  for (const etapa of trilha) {
+    if (etapa.tipo !== 'complemento') { trecho.push(etapa); continue; }
+    if (!trecho.length || !Number.isInteger(etapa.indice)) continue;
+    const mensagem = $(`#fluxo-in .de-user[data-indice="${etapa.indice}"]`);
+    if (!mensagem) continue;
+    if (mensagem.previousElementSibling?.dataset.antesDe === String(etapa.indice)) { trecho = []; continue; }
+    const atividade = document.createElement('section');
+    atividade.dataset.antesDe = String(etapa.indice);
+    mensagem.before(atividade);
+    desenharTrilhaSalva(atividade, trecho);
+    trecho = [];
+  }
+  if (!trecho.length) return;
   const painel = document.createElement('details');
   painel.className = 'trilha-salva';
   const titulo = document.createElement('summary');
   titulo.textContent = 'Histórico da tarefa';
   const lista = document.createElement('ol');
-  trilha.forEach(etapa => {
+  trecho.forEach(etapa => {
     const item = document.createElement('li');
     item.textContent = etapa.tipo === 'fala' ? etapa.texto
       : `${_nomeBonito(etapa.nome).rotulo} — ${etapa.situacao}`;
@@ -4497,17 +4525,18 @@ async function enviar() {
 
   const cidOrigem = ESTADO.atual || '';
   const turnoEsperado = complemento ? ESTADO.turnoId : null;
+  const requisicaoId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const anexos = ESTADO.anexos.slice();
   if (anexos.length) {
     if (ESTADO.enviandoAnexos) return;
     if (!complemento) ESTADO.ultimoPedido = texto;
-    const bolha = mensagemComAnexos(texto, anexos, { complemento });
+    const bolha = mensagemComAnexos(texto, anexos, { complemento, requisicaoId });
     const geracao = _navegacaoGeracao;
     if (!complemento) digitando(true);
     ESTADO.enviandoAnexos = true;
     let cid;
     try {
-      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto, cidOrigem, turnoEsperado);
+      cid = await tenta('enviar_arquivos', anexos.map(a => a.caminho), texto, cidOrigem, turnoEsperado, requisicaoId);
     } finally {
       ESTADO.enviandoAnexos = false;
     }
@@ -4533,9 +4562,8 @@ async function enviar() {
 
   if (texto) {
     if (!complemento) ESTADO.ultimoPedido = texto;
-    const bolha = novaMsg('user', markdown(texto), { complemento });
+    const bolha = novaMsg('user', markdown(texto), { complemento, requisicaoId });
     const geracao = _navegacaoGeracao;
-    const requisicaoId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     t.value = ''; ajustarEntrada();
     if (ESTADO.remoto) {
       // MODO REMOTO: o comando é executado pela Emily do CELULAR. A resposta
@@ -5016,6 +5044,18 @@ window.Emily = {
         case 'status':    if (!ESTADO.parando) aplicarStatus(d.estado, d.texto, d.texto_prefixo); break;
         case 'msg': {
           const autor = d.autor === 'emily' ? 'emily' : 'user';
+          if (autor === 'user' && d.complemento && Number.isInteger(d.indice)) {
+            const fluxo = $('#fluxo-in');
+            if (fluxo) {
+              const existente = $$('.de-user', fluxo).find(el =>
+                el.dataset.indice === String(d.indice) || (d.requisicao_id && el.dataset.requisicao === d.requisicao_id));
+              if (existente) { existente.dataset.indice = String(d.indice); break; }
+            }
+            const opcoes = { complemento: true, indice: d.indice };
+            if (d.anexos?.length) mensagemComAnexos(d.texto || '', d.anexos, opcoes);
+            else novaMsg(autor, markdown(d.texto), opcoes);
+            break;
+          }
           // Histórico também é camada visual: tags Fish ficam armazenadas para
           // preservar o texto original, mas nunca reaparecem ao reabrir o chat.
           const texto = autor === 'emily' ? textoVisivelSemTagsDeVoz(d.texto) : d.texto;

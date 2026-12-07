@@ -32,21 +32,7 @@ def test_conversa_marca_fala_durante_tarefa(tmp_path, monkeypatch):
     assert "durante_tarefa" not in conversas.abrir(cid)[-1]
 
 
-def test_filtro_libera_comentario_depois_da_fala_do_vitor():
+def test_aviso_de_complemento_pede_proximo_passo_sem_nova_confirmacao():
     import modelo
-    agora = [0.0]
-    filtro = modelo.FiltroComentarios(relogio=lambda: agora[0])
-    assert filtro.deixa("Começando pelo código.")
-    filtro.passo()
-    # Logo em seguida, um comentário normal é segurado...
-    assert not filtro.deixa("Lendo mais um arquivo.")
-    # ...mas depois que o Vitor fala no meio da tarefa, o próximo passa.
-    filtro.liberar_proximo()
-    assert filtro.deixa("Vi tua mensagem, Vitor, vou incluir isso.")
-    # E só esse: o seguinte volta à regra normal.
-    assert not filtro.deixa("Outro comentário.")
-
-
-def test_aviso_pede_comentario_de_recebimento():
-    import modelo
-    assert "comentario_progresso" in modelo._AVISO_MENSAGEM_DURANTE_TAREFA
+    assert "próximo passo concreto" in modelo._AVISO_MENSAGEM_DURANTE_TAREFA
+    assert "comentario_progresso" not in modelo._AVISO_MENSAGEM_DURANTE_TAREFA

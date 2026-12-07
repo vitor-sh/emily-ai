@@ -104,3 +104,24 @@ def test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno():
     patch = NS(nome="aplicar_patch", argumentos={}, repetida=False, resultado=NS(ok=True, mudou=True))
     orcamento.observar_plano([patch], plano, arquivos, ja_tinha_plano=True)
     assert not orcamento.interromper()
+
+
+def test_buscas_de_terminal_com_os_mesmos_trechos_em_outra_ordem_nao_contam():
+    from types import SimpleNamespace as NS
+    from orcamento_agente import evidencias_do_lote
+
+    orcamento = OrcamentoAgente()
+    for i in range(10):
+        texto = f"Código de saída: 0\nTempo: {i}s\nSaída:\nrotina.py:{i}:def rotina():\n{i} | return agenda"
+        if i % 2:
+            antes, linhas = texto.split("\nSaída:\n")
+            texto = antes + "\nSaída:\n" + "\n".join(reversed(linhas.splitlines()))
+        consulta = NS(nome="executar_terminal", repetida=False,
+                      argumentos={"comando": f"git grep rotina -- x{i}"},
+                      resultado=NS(ok=True, texto=texto))
+        evidencias, espera = evidencias_do_lote([consulta], codigo=True)
+        assert orcamento.registrar(evidencias, aguardando=espera) is (i == 0)
+    assert orcamento.interromper()
+    consulta.resultado.texto += "\nrotina.py:34:async def enviar_aviso():"
+    assert orcamento.registrar(evidencias_do_lote([consulta], codigo=True)[0])
+    assert not orcamento.interromper()

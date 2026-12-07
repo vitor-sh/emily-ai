@@ -294,9 +294,6 @@ def _receber_resposta_pergunta(janela, ticket, resposta, *, origem=None, cid=Non
                 janela._push("emily_code", {"tipo": "resposta_pergunta", "cid": p["cid"], "texto": texto})
             else:
                 janela._registrar_na_conversa("user", texto, durante_tarefa=True, cid_destino=p["cid"])
-                # A bolha não fecha o painel de progresso nem aparece em outro chat.
-                janela._push("msg", {"autor": "user", "texto": texto,
-                                     "cid": p["cid"], "complemento": True})
     except Exception as e:  # noqa: BLE001
         _log(f"registrar resposta à pergunta: {e}")
     finally:
@@ -2701,6 +2698,8 @@ class Api:
             extra = {"durante_tarefa": True} if durante else {}
             if requisicao_id:
                 extra["requisicao_id"] = requisicao_id
+            if durante and por_voz:
+                extra["origem_voz"] = True
             if cid and not em_demo:
                 extra["cid_destino"] = cid
             self._j._registrar_na_conversa("user", texto, **extra)
@@ -2718,10 +2717,9 @@ class Api:
             cid = self._j._cid
         if not cid:
             return None
-        if por_voz or origem == "retomar":
+        if (por_voz or origem == "retomar") and estado_turno not in {"adicionada", "andamento"}:
             self._j._push("msg", {"autor": "user", "texto": texto, "cid": cid,
-                                  "origem_voz": por_voz, "novo_chat": novo_chat,
-                                  "complemento": estado_turno in {"adicionada", "andamento"}})
+                                  "origem_voz": por_voz, "novo_chat": novo_chat})
         if cb:
             if em_demo:
                 def _responder_demo():
@@ -2734,7 +2732,6 @@ class Api:
             else:
                 estado_turno = estado_turno or modelo.web_turno_receber(cid, texto)
                 if estado_turno == "adicionada":
-                    self._j._push("toast", {"texto": "Recebi. Vou considerar sua mensagem na próxima ação.", "tipo": "ok"})
                     return cid
                 if estado_turno == "andamento":
                     texto_andamento = modelo.web_turno_andamento(cid)
@@ -2887,14 +2884,19 @@ class Api:
         return bool(self.enviar_arquivos([caminho]))
 
     def enviar_arquivos(self, caminhos: list, texto: str = "", cid_destino: Optional[str] = None,
-                        turno_esperado=None) -> str | dict | None:
+                        turno_esperado=None, requisicao_id: str = "") -> str | dict | None:
         """Entrega todos os anexos e a pergunta juntos ao fluxo normal do chat."""
         with self._enviar_lock:
+            if requisicao_id:
+                import conversas
+                if existente := conversas.localizar_requisicao(requisicao_id):
+                    return existente
             if cid_destino is not None and cid_destino != (self._j._cid or ""):
                 return None
-            return self._enviar_arquivos_impl(caminhos, texto, turno_esperado)
+            return self._enviar_arquivos_impl(caminhos, texto, turno_esperado, requisicao_id)
 
-    def _enviar_arquivos_impl(self, caminhos: list, texto: str = "", turno_esperado=None) -> str | dict | None:
+    def _enviar_arquivos_impl(self, caminhos: list, texto: str = "", turno_esperado=None,
+                              requisicao_id: str = "") -> str | dict | None:
         em_demo = self._demo_ativo()
         if not em_demo:
             import modelo
@@ -2950,6 +2952,8 @@ class Api:
 
         def registrar(durante=False):
             extra = {"durante_tarefa": True} if durante else {}
+            if requisicao_id:
+                extra["requisicao_id"] = requisicao_id
             if cid and not em_demo:
                 extra["cid_destino"] = cid
             self._j._registrar_na_conversa("user", registro, anexos=caminhos_validos, **extra)
@@ -2964,9 +2968,6 @@ class Api:
             registrar()
             cid = self._j._cid
         if estado == "adicionada":
-            push = getattr(self._j, "_push", None)
-            if callable(push):
-                push("toast", {"texto": "Recebi os anexos. Vou considerar na próxima ação.", "tipo": "ok"})
             return cid
         if not cid:
             return None
@@ -5455,6 +5456,11 @@ class JanelaEmily:
         trilha = []
         pendentes = {}
         for ev in self._turno_ao_vivo_eventos(cid):
+            if ev["e"] == "msg" and ev["d"].get("complemento"):
+                indice = ev["d"].get("indice")
+                if type(indice) is int:
+                    trilha.append({"tipo": "complemento", "indice": indice})
+                continue
             if ev["e"] != "progresso":
                 continue
             fase = ev["d"].get("fase")
@@ -6102,7 +6108,8 @@ class JanelaEmily:
 
     def _registrar_na_conversa(self, papel: str, texto: str,
                               fontes: list = None, requisicao_id: str = "", anexos: list = None,
-                              durante_tarefa: bool = False, cid_destino: str = "") -> None:
+                              durante_tarefa: bool = False, cid_destino: str = "",
+                              origem_voz: bool = False) -> None:
         if getattr(self, "sem_registro_remoto", False):
             return   # turno remoto: a conversa é do dispositivo que digitou
         try:
@@ -6137,6 +6144,12 @@ class JanelaEmily:
                 requisicao_id=requisicao_id, anexos=anexos, **extra)
             if papel == "emily" and indice is not None:
                 self._push("mensagem_persistida", {"cid": alvo, "indice": indice, "trilha": trilha})
+            elif papel == "user" and durante_tarefa and indice is not None:
+                self._push("msg", {"cid": alvo, "autor": "user", "texto": texto,
+                                  "indice": indice, "complemento": True,
+                                  "origem_voz": origem_voz, "novo_chat": False,
+                                  "requisicao_id": requisicao_id,
+                                  "anexos": [d for a in (anexos or []) if (d := Api._descrever(a))]})
         except Exception as e:  # noqa: BLE001
             _log(f"registrar na conversa: {e}")
 

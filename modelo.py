@@ -4363,6 +4363,8 @@ def _meta_retomada(motor, interrompido: bool = False) -> dict:
         if sid and sid not in sessoes:
             sessoes.append(sid)
     meta: dict = {"sessoes_programacao": sessoes[-3:]}
+    if (getattr(motor, "_contexto_execucao", None) or {}).get("so_navegador_interno"):
+        meta["so_navegador_interno"] = True
     try:
         import trabalho_codigo
         ident = (getattr(motor, "_contexto_execucao", None) or {}).get("turno_id", "")
@@ -4466,16 +4468,21 @@ def _encerrar_por_cancelamento(motor, chave_tarefa, turno=None, ancora=None) -> 
 # Vai como system, antes da fala dele: diz ao modelo que a mensagem chegou no
 # meio do trabalho, para somar ao plano em vez de largar a tarefa.
 _AVISO_MENSAGEM_DURANTE_TAREFA = (
-    "A próxima mensagem do Vitor chegou enquanto você trabalhava, depois da etapa "
-    "que acabou de terminar. Leve em conta agora: corrija o rumo se ele apontou um "
-    "erro e acrescente o que ele pediu a mais. Continue a tarefa em andamento junto "
-    "com isso; só pare ou troque de objetivo se ele mandar. Mostre que recebeu: na "
-    "sua próxima ação, preencha comentario_progresso com UMA frase natural, no seu "
-    "jeito, reagindo ao que ele disse e, se mudar algo, o que vai fazer diferente "
-    "(ex.: 'Os testes passaram; estou revisando o diff.'). Se ele fez uma pergunta "
-    "no meio da tarefa, responda o que já sabe nesse comentário e siga. A última "
-    "instrução humana prevalece quando muda ou cancela um passo anterior. Só encerre "
-    "quando completar o objetivo atual ou quando ele pedir para suspender.")
+    "As últimas mensagens humanas chegaram durante a tarefa e já aparecem no chat. "
+    "Incorpore as correções, restrições e pedidos novos ao trabalho já feito e execute "
+    "o próximo passo concreto. Apenas aplique um aviso informativo, sem anunciar "
+    "de novo que entendeu, recapitular a tarefa ou voltar a investigar o que já foi confirmado. "
+    "Se houver pergunta, responda brevemente quando tiver a informação e continue. "
+    "A instrução humana mais recente prevalece quando mudar ou cancelar um passo anterior.")
+
+_NAVEGACAO_TRABALHO_LOCAL = (
+    "Durante a programação, visite páginas somente no navegador interno da Emily, "
+    "usando navegador_interno_abrir, navegador_interno_ler e navegador_interno_interagir. "
+    "Para login, QR code, escolha de conta ou ação que dependa do Vitor, deixe a página "
+    "aberta no painel interno e chame perguntar_usuario_tarefa (tipo login) com o passo "
+    "exato que ele precisa fazer. Aguarde a resposta e confira a página antes de seguir. "
+    "O navegador pessoal, suas abas e sessões ficam fora da tarefa, inclusive via terminal, "
+    "extensão ou controle visual. Nunca peça senha ou código no chat.")
 
 
 def web_turno_vincular(cid: str) -> None:
@@ -5192,11 +5199,6 @@ class FiltroComentarios:
         if not ok:
             self._falhou_desde = True
 
-    def liberar_proximo(self) -> None:
-        """O próximo comentário passa: o Vitor falou no meio da tarefa e
-        precisa ver que a mensagem chegou."""
-        self._falhou_desde = True
-
     def deixa(self, texto: str) -> bool:
         texto = (texto or "").strip()
         if not texto:
@@ -5432,6 +5434,7 @@ def conversar_com_ferramentas(
             # O pedido literal do Vitor: "pesquisa a fundo" nele leva a
             # pesquisa direto pro modo a fundo (ferramentas._pesquisar).
             "pedido_usuario": pedido_cru,
+            "so_navegador_interno": turno_codigo,
             # O botão de parar também mata o comando que estiver rodando.
             "cancelar_terminal_evento": turno_cancelado,
             "on_progresso": on_progresso,
@@ -5483,11 +5486,17 @@ def conversar_com_ferramentas(
     pendente_anterior = tarefa_pendente.restore(chave_tarefa, ancora_tarefa)
     if pendente_anterior:
         turno.append(pendente_anterior)
+        meta_pendente = tarefa_pendente.meta_do_registro(pendente_anterior)
+        if not turno_codigo and any(meta_pendente.get(chave) for chave in (
+                "so_navegador_interno", "sessoes_programacao", "evidencia_local")):
+            motor._contexto_execucao["so_navegador_interno"] = True
+            mesa.restringir_navegador_pessoal()
+            catalogo = motor.catalogo = mesa.esquemas()
         try:
             import programacao_recuperacao
             programacao_recuperacao.restaurar_turno(
                 motor._contexto_execucao.get("turno_id", ""),
-                tarefa_pendente.meta_do_registro(pendente_anterior))
+                meta_pendente)
         except Exception as erro_retomada:
             print(f"[MODELO] plano da retomada não restaurado: {erro_retomada}")
 
@@ -5616,6 +5625,7 @@ def conversar_com_ferramentas(
         ident_trabalho = motor._contexto_execucao["turno_id"]
         contexto_horario = turno[0].get("content") if turno and turno[0].get("role") == "system" else None
         chave_cache = llm.chave_cache_conversa(_chat_do_turno(canal))
+        orientar_complemento = False
 
         while True:
             novo_horario = _atualizar_horario_system(contexto_horario)
@@ -5650,7 +5660,7 @@ def conversar_com_ferramentas(
                 orcamento.nova_instrucao()
                 forcadas = intervencoes_sem_avanco = respostas_malformadas = 0
                 motor.bloqueios_temporarios.clear()
-                turno.append({"role": "system", "content": _AVISO_MENSAGEM_DURANTE_TAREFA})
+                orientar_complemento = True
             for entrada in entradas:
                 if isinstance(entrada, AnexosDuranteTurno):
                     nova, pedido_novo = entrada.contexto(), entrada.texto
@@ -5669,7 +5679,6 @@ def conversar_com_ferramentas(
                     pedido_cru, historico, rota_nome, lambda: turno,
                     cancelamento=sinal_geracao)
                 motor._contexto_execucao["pedido_usuario"] = pedido_cru
-                comentarios.liberar_proximo()
                 _avisar_progresso(on_progresso, "instrucao", texto=pedido_novo[:160])
             if entradas:
                 _ciclo_ferramenta_mudou(None)
@@ -5734,6 +5743,13 @@ def conversar_com_ferramentas(
             contexto_cfg = llm.rota(rota_nome)
             disponiveis = catalogo
             desde_instrucao = motor.execucoes[inicio_foco:]
+            if not motor._contexto_execucao["so_navegador_interno"] and (
+                    mesa_ferramentas.iniciou_trabalho_local(motor.execucoes)
+                    or (entradas and trabalho_codigo.parece_tarefa_de_codigo(pedido_cru))):
+                motor._contexto_execucao["so_navegador_interno"] = True
+                mesa.restringir_navegador_pessoal()
+                catalogo = motor.catalogo = mesa.esquemas()
+                disponiveis = catalogo
             if not turno_codigo and not ferramentas.CATALOGO_COMPLETO and raiz_trabalho:
                 if not foco_local and mesa_ferramentas.iniciou_trabalho_local(desde_instrucao):
                     foco_local = True
@@ -5770,17 +5786,21 @@ def conversar_com_ferramentas(
                     # definitiva no executor continua valendo para cada tentativa.
                     max_saida = espaco_saida
             mensagens_modelo = turno
+            if motor._contexto_execucao["so_navegador_interno"]:
+                mensagens_modelo = mensagens_modelo + [{"role": "system", "content": _NAVEGACAO_TRABALHO_LOCAL}]
             if plano_atual:
                 proximo = next((p for p in plano_atual if p['estado'] == 'em_andamento'), None)
                 if proximo is None:
                     proximo = next((p for p in plano_atual if p['estado'] == 'pendente'), None)
                 if proximo:
-                    mensagens_modelo = turno + [{"role": "system", "content": (
+                    mensagens_modelo = mensagens_modelo + [{"role": "system", "content": (
                         "Etapa ativa do plano registrado: " + proximo['passo'] + ". "
                         "A mensagem mais recente do usuário define o escopo e a prioridade. "
                         "Use as evidências disponíveis e faça o próximo passo concreto autorizado. "
                         "Atualize o plano quando houver um marco. Abra um registro antigo só para "
                         "buscar um dado específico que faça falta para a decisão atual.")}]
+            if orientar_complemento:
+                mensagens_modelo = mensagens_modelo + [{"role": "system", "content": _AVISO_MENSAGEM_DURANTE_TAREFA}]
             try:
                 fluxo = llm.chamar_com_ferramentas(
                     mensagens_modelo,
@@ -5803,6 +5823,7 @@ def conversar_com_ferramentas(
                 if callable(fechar):
                     fechar()
                 continue
+            orientar_complemento = False
             if stream_visual_imediato and hasattr(fluxo, "definir_limite_decisao_texto"):
                 fluxo.definir_limite_decisao_texto(1)
 

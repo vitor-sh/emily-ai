@@ -89,6 +89,37 @@ def test_mesa_enxuta_mantem_descoberta_das_demais_ferramentas():
     assert contexto_chat.estimate(nova.esquemas()) < contexto_chat.estimate(antiga.esquemas()) / 2
 
 
+def test_programacao_restringe_navegador_pessoal_no_catalogo_e_na_execucao(monkeypatch):
+    import ferramentas as f
+    import llm
+    import laco_ferramentas
+    import mesa_ferramentas
+
+    geral = mesa_ferramentas.mesa_geral()
+    assert geral.permite("abrir_site")
+    geral.abrir(["abrir_site_em_nova_aba"])
+    geral.restringir_navegador_pessoal()
+    for mesa in (geral, mesa_ferramentas.mesa_geral(para_codigo=True)):
+        nomes = {e['function']['name'] for e in mesa.esquemas()}
+        assert {"navegador_interno_abrir", "navegador_interno_interagir", "perguntar_usuario_tarefa"} <= nomes
+        assert not nomes.intersection(f.FERRAMENTAS_NAVEGADOR_PESSOAL)
+        assert not mesa.permite("abrir_site_em_nova_aba")
+        assert "abrir_site_em_nova_aba:" not in mesa.tratar("buscar_ferramentas", {"consulta": "abrir site nova aba"})
+
+    contexto = {"so_navegador_interno": True}
+    motor = laco_ferramentas.Motor(catalogo=geral.esquemas(), mesa=geral, contexto_execucao=contexto)
+    chamada = llm.ChamadaFerramenta(id="pessoal", nome="abrir_site_em_nova_aba", argumentos='{"url":"https://example.org"}')
+    execucao, = motor.executar([chamada])
+    assert execucao.resultado.erro == "navegador_pessoal_na_programacao"
+    assert "perguntar_usuario_tarefa" in execucao.resultado.texto
+    for comando in ("Start-Process 'https://example.org'", 'chrome.exe https://example.org',
+                    'xdg-open https://example.org'):
+        resposta = f.executar_estruturado("executar_terminal", {"comando": comando}, contexto)
+        assert resposta.erro == "navegador_pessoal_na_programacao"
+    assert not f.bloqueio_navegador_pessoal("executar_terminal", {"comando": "git grep example.org"}, contexto)
+    assert not f.bloqueio_navegador_pessoal("navegador_interno_abrir", {"endereco": "https://example.org"}, contexto)
+
+
 def test_recibo_de_uso_libera_apenas_a_reserva_nao_consumida():
     from types import SimpleNamespace
     from llm import _ReservaDeTokens
