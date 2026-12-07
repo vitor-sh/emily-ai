@@ -180,6 +180,9 @@ svg { width: 100%; height: 100%; fill: none; stroke: currentColor;
 .barra-arrasta { flex: 1; height: 100%; }
 .barra-esq, .barra-dir { display: flex; align-items: center; gap: var(--r1); }
 .barra-dir { padding-right: var(--r1); }
+#btn-parar-tarefa[hidden] { display: none; }
+#btn-parar-tarefa { color: var(--erro); }
+#btn-parar-tarefa:disabled { opacity: .6; cursor: default; }
 
 .demo-toggle {
   height: 28px; display: inline-flex; align-items: center; gap: 7px;

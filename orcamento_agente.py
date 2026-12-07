@@ -111,6 +111,8 @@ class OrcamentoAgente:
         self.limite_espera = limite_espera
         self.vistas = set()
         self.sem_avanco = 0
+        self._apoio_sem_marco = 0
+        self._passos_concluidos = 0
 
     def registrar(self, evidencias, *, aguardando=False, sucesso=True):
         novas = set(evidencias) - self.vistas
@@ -130,17 +132,54 @@ class OrcamentoAgente:
             self.sem_avanco += 1
         return avancou
 
+    def observar_plano(self, execucoes, plano, arquivos_da_trilha, *, ja_tinha_plano):
+        """Detecta replanejamento em círculo mesmo com novas saídas de leitura."""
+        from trabalho_codigo import e_verificacao
+
+        concluidos = sum(p["estado"] == "concluido" for p in plano)
+        marco = concluidos > self._passos_concluidos
+        self._passos_concluidos = max(self._passos_concluidos, concluidos)
+        repetiu_apoio = False
+        for e in execucoes:
+            args = e.argumentos or {}
+            if e.nome == "atualizar_plano":
+                repetiu_apoio |= ja_tinha_plano
+            elif e.nome == "contexto_recuperar":
+                # A compactação do mesmo turno gera novos identificadores.
+                # Reler o início dessas trilhas sem filtro volta ao mesmo trabalho.
+                arquivo = args.get("arquivo")
+                repetiu_apoio |= (isinstance(arquivo, str) and arquivo in arquivos_da_trilha
+                                  and not args.get("inicio") and not args.get("consulta"))
+            elif e.resultado.ok and not e.repetida:
+                if e.nome == "executar_terminal":
+                    marco |= ((e.resultado.texto or "").startswith("Código de saída: 0\n")
+                              and e_verificacao(str(args.get("comando") or "")))
+                elif (e.nome in {"aplicar_patch", "editar_arquivo"}
+                      or e.nome.startswith(("programacao_", "pc_programacao_"))):
+                    marco |= bool(e.resultado.mudou)
+        if marco or not plano or concluidos == len(plano):
+            self._apoio_sem_marco = 0
+        elif repetiu_apoio:
+            self._apoio_sem_marco += 1
+
+    @property
+    def replanejamento_circular(self):
+        return self._apoio_sem_marco >= 5
+
     def nova_instrucao(self):
         """Dá espaço para a nova direção, preservando as ações já observadas."""
         self.sem_avanco = 0
+        self._apoio_sem_marco = self._passos_concluidos = 0
         self.ultima_atividade = self.ultima_evidencia = self.clock()
 
     def interromper(self):
-        return (self.sem_avanco >= self.repeticoes or
+        return (self.replanejamento_circular or self.sem_avanco >= self.repeticoes or
                 self.clock() - self.ultima_atividade >= self.inatividade)
 
     @property
     def motivo(self):
+        if self.replanejamento_circular:
+            return 'A tarefa voltou ao plano ou aos registros várias vezes sem concluir uma etapa.'
         if self.sem_avanco >= self.repeticoes:
             return 'As mesmas tentativas se repetiram sem nova evidência ou processo ativo.'
         return 'Não houve atividade confirmada durante a janela de recuperação.'

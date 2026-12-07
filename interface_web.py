@@ -1744,6 +1744,9 @@ class Api:
             _log(f"emily_code_estado: {e}")
             return {"projeto": "", "permitir_sempre": []}
 
+    def turno_ativo_estado(self) -> dict:
+        return self._j._turno_ao_vivo_estado()
+
     def parar_tudo(self, turno_esperado=None) -> dict:
         """Entrega a parada primeiro e libera os recursos em segundo plano."""
         import modelo
@@ -5378,6 +5381,11 @@ class JanelaEmily:
         with self._turno_lock:
             return self._turno_cid
 
+    def _turno_ao_vivo_estado(self) -> dict:
+        with self._turno_lock:
+            return {"cid": self._turno_cid, "turno_id": self._turno_identidade,
+                    "parado": self._turno_parado}
+
     def _turno_ao_vivo_iniciar(self, cid: str) -> None:
         import modelo
         identidade = modelo.web_turno_id(cid)
@@ -5980,6 +5988,7 @@ class JanelaEmily:
                     itens.append(pystray.MenuItem("Entrar no espaço privado", self._tray_trocar_perfil))
                 elif os.getenv("EMILY_ACESSO_PRIVADO") == "1":
                     itens.append(pystray.MenuItem("Continuar sem senha", self._tray_trocar_perfil))
+            itens.append(pystray.MenuItem("Parar tarefa", self._tray_parar_tarefa))
             itens.append(pystray.MenuItem("Reiniciar", self._tray_reiniciar))
             itens.append(pystray.MenuItem("Sair de verdade", self._tray_sair))
             menu = pystray.Menu(*itens)
@@ -6023,6 +6032,11 @@ class JanelaEmily:
             self._tray_mostrar()
             self._push("toast", {"texto": resultado.get("error", "Não consegui reiniciar."),
                                  "tipo": "erro"})
+
+    def _tray_parar_tarefa(self, icon=None, item=None) -> None:
+        turno = self._turno_ao_vivo_estado()["turno_id"]
+        if turno:
+            self._editor_api.parar_tudo(turno)
 
     def _tray_sair(self, icon=None, item=None) -> None:
         """Saída REAL, pedida pelo menu da bandeja."""

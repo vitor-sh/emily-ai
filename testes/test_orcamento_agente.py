@@ -81,3 +81,26 @@ def test_reescrever_plano_reler_arquivo_e_repetir_busca_nao_simulam_progresso():
         evidencias, aguardando = evidencias_do_lote([nova], codigo=codigo)
         assert orcamento.registrar(evidencias, aguardando=aguardando)
         assert not orcamento.interromper()
+
+
+def test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno():
+    from types import SimpleNamespace as NS
+
+    orcamento = OrcamentoAgente()
+    plano = [{"passo": "Corrigir a rotina", "estado": "em_andamento"}]
+    arquivos = {str(i) for i in range(5)}
+    recuperacao = NS(nome="contexto_recuperar", argumentos={})
+    for arquivo in arquivos:
+        recuperacao.argumentos = {"arquivo": arquivo, "consulta": "alarme", "inicio": 0}
+        orcamento.observar_plano([recuperacao], plano, arquivos, ja_tinha_plano=True)
+    assert not orcamento.interromper()
+
+    for arquivo in arquivos:
+        recuperacao.argumentos = {"arquivo": arquivo, "inicio": 0}
+        orcamento.observar_plano([recuperacao], plano, arquivos, ja_tinha_plano=True)
+        orcamento.registrar([arquivo])
+    assert orcamento.interromper()
+
+    patch = NS(nome="aplicar_patch", argumentos={}, repetida=False, resultado=NS(ok=True, mudou=True))
+    orcamento.observar_plano([patch], plano, arquivos, ja_tinha_plano=True)
+    assert not orcamento.interromper()

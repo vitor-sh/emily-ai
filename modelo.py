@@ -5199,7 +5199,12 @@ class FiltroComentarios:
 
     def deixa(self, texto: str) -> bool:
         texto = (texto or "").strip()
-        if not texto or texto in self._mostrados:
+        if not texto:
+            return False
+        palavras = frozenset(re.findall(r"\w+", texto.casefold()))
+        if palavras in self._mostrados or any(
+                len(palavras & anterior) >= 8 and len(palavras & anterior) / len(palavras | anterior) >= .8
+                for anterior in self._mostrados):
             return False
         agora = self._relogio()
         livre = (self._ultimo is None or self._falhou_desde or (
@@ -5209,7 +5214,7 @@ class FiltroComentarios:
             self._ultimo = agora
             self._passos_desde = 0
             self._falhou_desde = False
-            self._mostrados.append(texto)
+            self._mostrados.append(palavras)
         return livre
 
 
@@ -5607,6 +5612,8 @@ def conversar_com_ferramentas(
         inicio_foco = 0
         foco_local = False
         abertas_no_foco = set()
+        arquivos_da_trilha = set()
+        ident_trabalho = motor._contexto_execucao["turno_id"]
         contexto_horario = turno[0].get("content") if turno and turno[0].get("role") == "system" else None
         chave_cache = llm.chave_cache_conversa(_chat_do_turno(canal))
 
@@ -5675,7 +5682,8 @@ def conversar_com_ferramentas(
             # Checagem de rumo em tarefa longa. Vai como SYSTEM, nunca como fala
             # do Vitor: em role=user o modelo lia como pedido novo de "parar e
             # reavaliar", fazia um balanço e encerrava a tarefa no meio.
-            if volta and volta % 8 == 0 and usou_ferramenta:
+            plano_atual = trabalho_codigo.plano_atual(ident_trabalho)
+            if volta and volta % 8 == 0 and usou_ferramenta and not plano_atual:
                 recado = (
                     "Checagem automática de rumo. Confira o objetivo atual. Se há um passo "
                     "de execução já autorizado e os dados necessários estão disponíveis, "
@@ -5703,6 +5711,7 @@ def conversar_com_ferramentas(
                 turno.append({"role": "system", "content": (
                     "Intervenção automática de estagnação " + str(intervencoes_sem_avanco) + "/2. "
                     + orcamento.motivo + " Reavalie o objetivo e as evidências. "
+                    "Use os resultados já disponíveis e execute o próximo passo autorizado. "
                     "Escolha uma ação materialmente diferente que produza evidência nova, "
                     "ou devolva um desfecho estruturado de bloqueio/espera com impedimento "
                     "observado. Não escreva balanço nem promessa de continuação.")})
@@ -5712,6 +5721,7 @@ def conversar_com_ferramentas(
             # turno do assistente vai com content vazio, o modelo perde a
             # própria frase e na volta seguinte repete o que já disse.
             preambulo_falado = ""
+            mostrou_preambulo = False
             texto_do_turno = ""
             # Conversa comum não precisa pagar a janela conservadora usada para
             # descobrir um tool_call tardio. O classificador estrutural acima já
@@ -5736,7 +5746,8 @@ def conversar_com_ferramentas(
             catalogo_modelo = _catalogo_com_comentario(disponiveis, inicial=(volta == 0))
             catalogo_modelo = _filtrar_bloqueios_temporarios(
                 catalogo_modelo, motor.bloqueios_temporarios)
-            turno = compactar_trilha(turno, contexto_chat.arquivar_verificado)
+            turno = compactar_trilha(turno, contexto_chat.arquivar_verificado,
+                                     arquivos_da_trilha=arquivos_da_trilha)
             turno, contexto_estado = contexto_chat.prepare(
                 turno, catalogo_modelo, contexto_cfg.modelo, contexto_cfg.max_tokens or 10000,
                 key=cid_interativo or "normal", progress=on_progresso, cancelamento=sinal_geracao,
@@ -5758,9 +5769,21 @@ def conversar_com_ferramentas(
                     # Um comando ou um desfecho curto ainda cabe. A reserva
                     # definitiva no executor continua valendo para cada tentativa.
                     max_saida = espaco_saida
+            mensagens_modelo = turno
+            if plano_atual:
+                proximo = next((p for p in plano_atual if p['estado'] == 'em_andamento'), None)
+                if proximo is None:
+                    proximo = next((p for p in plano_atual if p['estado'] == 'pendente'), None)
+                if proximo:
+                    mensagens_modelo = turno + [{"role": "system", "content": (
+                        "Etapa ativa do plano registrado: " + proximo['passo'] + ". "
+                        "A mensagem mais recente do usuário define o escopo e a prioridade. "
+                        "Use as evidências disponíveis e faça o próximo passo concreto autorizado. "
+                        "Atualize o plano quando houver um marco. Abra um registro antigo só para "
+                        "buscar um dado específico que faça falta para a decisão atual.")}]
             try:
                 fluxo = llm.chamar_com_ferramentas(
-                    turno,
+                    mensagens_modelo,
                     ferramentas=catalogo_modelo,
                     proibir_ferramenta=False,
                     rota_nome=rota_nome,
@@ -5970,7 +5993,8 @@ def conversar_com_ferramentas(
                     continue
                 preambulo = fluxo.preambulo
                 preambulo_falado = preambulo.strip()
-                if preambulo_falado and comentarios.deixa(preambulo_falado):
+                mostrou_preambulo = bool(preambulo_falado and comentarios.deixa(preambulo_falado))
+                if mostrou_preambulo:
                     if canal == "voz":
                         _transmitir(preambulo, iter(()), acumulador)
                     avisou_na_hora = True
@@ -5995,6 +6019,7 @@ def conversar_com_ferramentas(
                     _avisar_progresso(on_progresso, "descartar_rascunho")
                 if preambulo_falado and comentarios.deixa(preambulo_falado):
                     _avisar_progresso(on_progresso, "fala", texto=preambulo_falado)
+                    mostrou_preambulo = True
             # Executa o que o modelo pediu e devolve o resultado pra ele.
             if not chamadas:
                 respostas_malformadas += 1
@@ -6019,17 +6044,18 @@ def conversar_com_ferramentas(
                 continue
             respostas_malformadas = 0
 
+            comentario_exibido = preambulo_falado if mostrou_preambulo else ""
             for comentario in _extrair_comentarios(chamadas):
                 if comentario == preambulo_falado: continue
                 if comentarios.deixa(comentario):
                     _avisar_progresso(on_progresso, "fala", texto=comentario)
-                    preambulo_falado = (preambulo_falado + "\n" + comentario).strip()
+                    comentario_exibido = (comentario_exibido + "\n" + comentario).strip()
 
             print(f"[TEMPO] volta {volta + 1}: LLM respondeu em "
                   f"{time.monotonic() - _t_volta:.1f}s ({len(chamadas)} ferramenta(s))")
             _t_volta = time.monotonic()
 
-            turno.append(motor.mensagem_do_assistente(chamadas, preambulo_falado))
+            turno.append(motor.mensagem_do_assistente(chamadas, comentario_exibido))
             # Checkpoint ANTES de executar (write-ahead): se a conexão cair, o
             # processo morrer ou o Vitor parar no meio de uma ferramenta longa,
             # a retomada sabe o que estava rodando em vez de perder a volta.
@@ -6092,10 +6118,13 @@ def conversar_com_ferramentas(
                 break
             catalogo = motor.catalogo
             usou_ferramenta = motor.usou_ferramenta
+            orcamento.observar_plano(execucoes, trabalho_codigo.plano_atual(ident_trabalho),
+                                     arquivos_da_trilha, ja_tinha_plano=bool(plano_atual))
             evidencias, aguardando = evidencias_do_lote(execucoes, codigo=turno_codigo)
             if orcamento.registrar(evidencias, aguardando=aguardando):
                 forcadas = 0
-                intervencoes_sem_avanco = 0
+                if not orcamento.replanejamento_circular:
+                    intervencoes_sem_avanco = 0
                 acao_pendente = False
             if orcamento.sem_avanco == 4:
                 turno.append({"role": "system", "content": (

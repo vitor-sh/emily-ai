@@ -120,6 +120,7 @@ function oficina() {
     agente_ui_mensagem: () => ({ ok: true, mensagem: 'Instrução enviada.', estado: ESTADO.agenteUI || {} }),
     responder_pergunta_usuario: () => true,
     responder_aprovacao: () => true,
+    turno_ativo_estado: () => ({}),
     parar_tudo: () => ({ ok: true, parou: ['turno'] }),
     permissoes_estado: () => ({ modo: 'padrao', tomada_pc_perguntar: true, sandbox: true,
       pastas_padrao: ['/home/vitor/Projeto Emily', '/home/vitor/Downloads', '/tmp'], pastas_extras: [],
@@ -379,6 +380,9 @@ const ESTADO = {
   conversas: [],
   atual: null,
   turnoId: null,
+  turnoCid: null,
+  turnoEncerrado: null,
+  turnoRevisao: 0,
   filtro: '',
   anexos: [],
   ultimoPedido: '',
@@ -1254,6 +1258,7 @@ function irPara(tela, { forcar = false } = {}) {
     ajustarEntrada();
   }
   ESTADO.tela = tela;
+  _atualizarBotaoEnviar();
   atualizarPerguntasUsuario();
   if (tela === 'config') montarNavegacaoConfig();
   aplicarBloqueiosDemo();
@@ -4219,10 +4224,16 @@ const _ICO_ENVIAR = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/><
 const _ICO_PARAR = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>';
 
 function _atualizarBotaoEnviar() {
+  const botaoParar = $('#btn-parar-tarefa');
+  if (botaoParar) {
+    botaoParar.hidden = !ESTADO.turnoId;
+    botaoParar.disabled = !!ESTADO.parando;
+  }
   const b = $('#btn-enviar'), t = $('#entrada');
   if (!b || !t) return;
   const temTexto = !!t.value.trim() || ESTADO.anexos.length > 0;
-  const parar = ESTADO.ocupada && !temTexto;
+  const nesteChat = ESTADO.turnoId && ESTADO.turnoCid === ESTADO.atual && ESTADO.tela === 'chat';
+  const parar = (ESTADO.ocupada || nesteChat) && !temTexto;
   if (b.dataset.modo !== (parar ? 'parar' : 'enviar')) {
     b.dataset.modo = parar ? 'parar' : 'enviar';
     b.innerHTML = parar ? _ICO_PARAR : _ICO_ENVIAR;
@@ -4236,23 +4247,51 @@ function definirOcupada(ocupada) {
   ocupada = !!ocupada;
   if (ESTADO.ocupada === ocupada) return;
   ESTADO.ocupada = ocupada;
-  if (!ocupada) ESTADO.parando = false;
+  if (!ocupada && !ESTADO.turnoId) ESTADO.parando = false;
   _atualizarBotaoEnviar();
 }
 
+function assumirTurnoAtivo(d) {
+  if (d.turno_id && d.turno_id === ESTADO.turnoEncerrado) return false;
+  const identificouTurno = d.turno_id && d.turno_id !== ESTADO.turnoId;
+  const mudouChat = ESTADO.turnoCid !== d.cid;
+  const solicitouParada = d.parado && !ESTADO.parando;
+  if (identificouTurno) {
+    ESTADO.turnoId = d.turno_id;
+    ESTADO.turnoRevisao = (ESTADO.turnoRevisao || 0) + 1;
+    ESTADO.parando = false;
+  }
+  if (d.parado) ESTADO.parando = true;
+  if (mudouChat) { ESTADO.turnoCid = d.cid; desenharConversas(); }
+  if (identificouTurno || mudouChat || solicitouParada) _atualizarBotaoEnviar();
+  return true;
+}
+
+async function sincronizarTurnoAtivo() {
+  if (document.hidden) return;
+  const revisao = ESTADO.turnoRevisao;
+  const ativo = await tenta('turno_ativo_estado');
+  if (!ativo || revisao !== ESTADO.turnoRevisao) return;
+  if (ativo.turno_id) assumirTurnoAtivo(ativo);
+  else if (ESTADO.turnoId) window.Emily.on('turno_ao_vivo_fim', {
+    cid: ESTADO.turnoCid, turno_id: ESTADO.turnoId, parado: !!ESTADO.parando, sincronizado: true,
+  });
+}
+
 async function pararEmily() {
-  if (!ESTADO.ocupada || ESTADO.parando) return;
+  if ((!ESTADO.ocupada && !ESTADO.turnoId) || ESTADO.parando) return;
   const turno = ESTADO.turnoId;
+  const nesteChat = ESTADO.tela === 'chat' && (!turno || ESTADO.turnoCid === ESTADO.atual);
   ESTADO.parando = true;
   _atualizarBotaoEnviar();
-  digitando(false);
-  const rascunho = ESTADO.emilyAberta;
+  if (nesteChat) digitando(false);
+  const rascunho = nesteChat ? ESTADO.emilyAberta : null;
   const r = await tenta('parar_tudo', turno || null);
-  if (ESTADO.turnoId && turno && ESTADO.turnoId !== turno) return;
+  if (turno && ESTADO.turnoId !== turno) return;
   if (!r?.ok) {
     ESTADO.parando = false;
     _atualizarBotaoEnviar();
-    if (ESTADO.ocupada) toast('Não consegui parar agora.', 'erro');
+    if (ESTADO.ocupada || turno) toast('Não consegui parar agora.', 'erro');
     return;
   }
   if (rascunho?.isConnected && !rascunho.dataset.indice) rascunho.remove();
@@ -4945,8 +4984,8 @@ window.Emily = {
       }
       if (d.cid && EVENTOS_DO_TURNO.has(evento)) {
         if (_replayChat?.cid === d.cid && d.turno_seq && d.turno_seq <= _replayChat.seq) return;
-        if (d.turno_id) ESTADO.turnoId = d.turno_id;
-        if (ESTADO.turnoCid !== d.cid) { ESTADO.turnoCid = d.cid; desenharConversas(); }
+        if (d.turno_id && ESTADO.turnoId && d.turno_id !== ESTADO.turnoId && evento !== 'turno_ao_vivo_inicio') return;
+        if (!assumirTurnoAtivo(d) || evento === 'turno_ao_vivo_inicio') return;
         if (d.cid !== ESTADO.atual || ESTADO.tela !== 'chat') return;
         if (_restaurandoChat?.cid === d.cid) { _restaurandoChat.fila.push({ e: evento, d }); return; }
       }
@@ -4956,14 +4995,18 @@ window.Emily = {
           if (d.turno_id && ESTADO.turnoId && d.turno_id !== ESTADO.turnoId) break;
           const eraAqui = d.cid === ESTADO.atual && ESTADO.tela === 'chat';
           if (_restaurandoChat?.cid === d.cid) _restaurandoChat.terminou = true;
+          ESTADO.turnoEncerrado = d.turno_id || ESTADO.turnoId;
+          ESTADO.turnoRevisao = (ESTADO.turnoRevisao || 0) + 1;
           ESTADO.turnoCid = null;
           ESTADO.turnoId = null;
+          ESTADO.parando = false;
           definirOcupada(false);
+          _atualizarBotaoEnviar();
           if (eraAqui && d.parado) {
             progresso('parada');
             aplicarStatus('aguardando');
             mostrarContinuarTurnoParado(d.cid);
-          } else if (!eraAqui && !d.parado) {
+          } else if (!eraAqui && !d.parado && !d.sincronizado) {
             toast('A Emily terminou a tarefa da outra conversa.', 'ok');
           }
           recarregarConversas();
@@ -7427,6 +7470,7 @@ function ligarTudo() {
     if (e.key === 'Escape' && ESTADO.ocupada && !$('#entrada').value.trim()) { e.preventDefault(); pararEmily(); }
   };
   $('#btn-enviar').onclick = () => ($('#btn-enviar').dataset.modo === 'parar' ? pararEmily() : enviar());
+  $('#btn-parar-tarefa').onclick = pararEmily;
 
   // Modo remoto: alterna se os comandos do chat executam no celular.
   const btnRemoto = $('#btn-remoto');
@@ -7777,6 +7821,9 @@ async function iniciar() {
   ESTADO.tema = aplicarTema(await tenta('tema_estado') || 'padrao');
   irPara('inicio', { forcar: true });
   document.body.classList.remove('carregando');
+  window.addEventListener('focus', sincronizarTurnoAtivo);
+  document.addEventListener('visibilitychange', sincronizarTurnoAtivo);
+  void sincronizarTurnoAtivo();
 
   const perfil = await tenta('perfil') || {};
   $('#perfil-nome').textContent = perfil.nome || 'Vitor';

@@ -4,12 +4,15 @@ const fs = require('node:fs');
 const app = fs.readFileSync('web/app.js', 'utf8');
 const trecho = app.slice(app.indexOf('const EVENTOS_DO_TURNO'), app.indexOf('function mostrarTurnoPendente'));
 const receber = app.slice(app.indexOf("if (evento === 'msg' && d.origem_voz"), app.indexOf("case 'xadrez_abrir'"));
+const assumirTurno = app.slice(app.indexOf('function assumirTurnoAtivo'), app.indexOf('async function sincronizarTurnoAtivo'));
 const montar = new Function('tenta', `
   let _navegacaoGeracao = 0, _restaurandoChat = null, _replayChat = null;
   const ESTADO = {atual:'a', tela:'config'};
   const log = [];
   const emilyFecha = () => {}, digitando = () => {}, definirOcupada = () => {};
   const desenharConversas = () => {}, recarregarConversas = () => {};
+  const _atualizarBotaoEnviar = () => {};
+  ${assumirTurno}
   const toast = t => log.push(t);
   const irPara = tela => { ++_navegacaoGeracao; ESTADO.tela = tela; _restaurandoChat = _replayChat = null; };
   const desenharHistorico = msgs => log.push(msgs.map(m=>m.texto).join('|'));

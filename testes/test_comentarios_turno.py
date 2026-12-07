@@ -14,7 +14,7 @@ def test_preambulos_em_ordem_nao_viram_resposta_final(monkeypatch,late):
     monkeypatch.setattr(f,'esquemas_com_dominios',lambda *a,**kw:[{'type':'function','function':{'name':tool.nome,'description':tool.descricao,'parameters':{'type':'object','properties':{}}}}])
     for name in ['_registrar_memoria_unificada','_envelhecer_dominios','registrar_ferramenta_executada']:
         monkeypatch.setattr(m,name,lambda *a,**kw:None)
-    monkeypatch.setattr(m,'_mensagens_para_turno',lambda extra='':[])
+    monkeypatch.setattr(m,'_mensagens_para_turno',lambda *a, **kw:[])
     monkeypatch.setattr(m,'_memoria_unificada_ativa',lambda:True)
     monkeypatch.setattr(p,'revisar_apos_ferramentas',lambda pedido,texto,*a:{'texto':texto,'continuar':False})
     phrases=['Vou começar conferindo o recurso compartilhado.','Encontrei a causa; vou verificar o segundo seletor.']
@@ -71,6 +71,15 @@ def test_filtro_deixa_poucos_comentarios_e_agrupa():
     f.passo(ok=False)
     assert f.deixa('O teste falhou; mudando de abordagem.')
     assert not f.deixa('O teste falhou; mudando de abordagem.')  # repetido nunca
+
+
+def test_filtro_nao_repete_o_mesmo_anuncio_com_outras_palavras():
+    import modelo as m
+    filtro = m.FiltroComentarios()
+    assert filtro.deixa("Vou deixar a publicação para depois e verificar agora como a rotina funciona.")
+    filtro.passo(ok=False)
+    assert not filtro.deixa("Vou deixar a publicação para depois e conferir agora como a rotina funciona.")
+    assert filtro.deixa("A rotina falha ao carregar uma agenda vazia.")
 
 
 def test_botao_parar_aborta_o_que_falta_e_para_o_turno(monkeypatch):
@@ -148,7 +157,7 @@ def test_rascunho_que_vira_ferramenta_sai_da_bolha_e_da_fala(monkeypatch):
         'name': tool.nome, 'parameters': {'type': 'object', 'properties': {}}}}])
     for name in ['_registrar_memoria_unificada', '_envelhecer_dominios', 'registrar_ferramenta_executada']:
         monkeypatch.setattr(m, name, lambda *a, **kw: None)
-    monkeypatch.setattr(m, '_mensagens_para_turno', lambda extra='': [])
+    monkeypatch.setattr(m, '_mensagens_para_turno', lambda *a, **kw: [])
     monkeypatch.setattr(m, '_memoria_unificada_ativa', lambda: True)
     import politica_agente
     monkeypatch.setattr(politica_agente, 'revisar_se_preciso', lambda p, t, *a, **k: {'continuar': False, 'texto': t})
@@ -171,7 +180,7 @@ def test_rascunho_que_vira_ferramenta_sai_da_bolha_e_da_fala(monkeypatch):
     antes = m.historico.copy()
     try:
         m.historico.clear()
-        r = m.conversar_com_ferramentas('analisa o ferramentas.py', canal='web', fila_frases=fila,
+        r = m.conversar_com_ferramentas('analisa os registros', canal='web', fila_frases=fila,
                                         on_progresso=lambda fase, dados: eventos.append((fase, dados)))
     finally:
         m.historico[:] = antes

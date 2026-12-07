@@ -5,6 +5,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
@@ -390,7 +392,8 @@ def test_cartao_antigo_nao_consumira_resposta_apos_mudanca_de_pedido(monkeypatch
 
 
 
-def test_parar_sinaliza_antes_de_esperar_limpeza_e_preserva_pedido(monkeypatch, tmp_path):
+@pytest.mark.parametrize("via_bandeja", [False, True])
+def test_parar_sinaliza_antes_de_esperar_limpeza_e_preserva_pedido(monkeypatch, tmp_path, via_bandeja):
     import conversas
     import interface_web
     import modelo
@@ -418,7 +421,14 @@ def test_parar_sinaliza_antes_de_esperar_limpeza_e_preserva_pedido(monkeypatch, 
 
     monkeypatch.setattr(api, "_cancelar_recursos_chat", cleanup)
     try:
-        assert api.parar_tudo(id_turno) == {"ok": True, "turno": True}
+        assert api.turno_ativo_estado() == {"cid": cid, "turno_id": id_turno, "parado": False}
+        if via_bandeja:
+            j._cid = "outro-chat"
+            j._tray_parar_tarefa()
+            j._cid = cid
+        else:
+            assert api.parar_tudo(id_turno) == {"ok": True, "turno": True}
+        assert api.turno_ativo_estado()["parado"] is True
         assert modelo.turno_cancelado.is_set() and voz.parar_fala.is_set()
         assert not api._parada_recursos.is_set()
         assert api.continuar_turno_parado(cid) is False

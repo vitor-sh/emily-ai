@@ -451,3 +451,29 @@ def test_continua_checkpoint_do_orcamento_sem_repetir_a_etapa_salva(agent, monke
     assert registro["meta"]["plano"] == plano
     assert "Etapa 0 verificada." in registro["content"]
     assert pendencias.restore(chave, m.historico) is None
+
+
+@pytest.mark.parametrize("retoma_execucao", [True, False])
+def test_replanejamento_circular_intervem_mesmo_com_resultados_de_consulta_novos(agent, retoma_execucao):
+    run, m, pendencias, chamadas = agent
+    plano = [{"passo": "Ajustar a rotina", "estado": "em_andamento"}]
+    etapas = [("atualizar_plano", {"plano": plano})]
+    for indice in range(5):
+        etapas.extend([indice, ("atualizar_plano", {"plano": plano, "explicacao": f"Consulta {indice}"})])
+
+    def apos_intervencao():
+        assert any("Intervenção automática de estagnação" in x.get("content", "") for x in chamadas[-1])
+        assert any("Etapa ativa" in x.get("content", "") and "Ajustar a rotina" in x["content"]
+                   for x in chamadas[-1])
+        return 91
+
+    if retoma_execucao:
+        etapas += [apos_intervencao, ("atualizar_plano", {"plano": [dict(plano[0], estado="concluido")]}),
+                   "Ajustei e conferi a rotina."]
+        resultado = run(etapas, [{"continuar": False, "tarefa_encerrada": True}], pedido="Corrija a rotina.")
+        assert resultado == "Ajustei e conferi a rotina."
+        assert pendencias.restore(":conversa-teste", m.historico) is None
+    else:
+        resultado = run(etapas + [apos_intervencao, 92], [], pedido="Corrija a rotina.")
+        assert "A tarefa voltou ao plano ou aos registros" in resultado
+        assert pendencias.restore(":conversa-teste", m.historico)

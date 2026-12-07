@@ -66,7 +66,7 @@ def recibos_para_modelo(mensagens, arquivar, limite=1200, *, execucoes=()):
 _MARCADOR_TRILHA = "Evidências anteriores do executor"
 
 
-def compactar_trilha(mensagens, arquivar):
+def compactar_trilha(mensagens, arquivar, *, arquivos_da_trilha=None):
     """Encurta a trilha repetida sem separar chamadas, resultados ou falas humanas."""
     from contexto_chat import estimate
     from saida_ferramentas import truncar_meio
@@ -156,6 +156,8 @@ def compactar_trilha(mensagens, arquivar):
                      str(msg.get("content") or "").startswith(_MARCADOR_TRILHA))
         anterior = [resultado[i] for i in sorted(tirar)]
         arquivo = arquivar(anterior)
+        if arquivos_da_trilha is not None:
+            arquivos_da_trilha.add(arquivo)
 
         from tarefa_pendente import acoes
         linhas = []
