@@ -180,6 +180,20 @@ NUCLEO_DISCORD = (
 GRUPOS_FORA_DA_BUSCA = frozenset({"code"})
 
 
+def iniciou_trabalho_local(execucoes):
+    """Reconhece operações observadas, inclusive quando o pedido veio por referência."""
+    terminais = 0
+    for execucao in execucoes:
+        if execucao.repetida or not execucao.resultado.ok:
+            continue
+        if execucao.nome == "inspecionar_projeto" or execucao.nome.startswith(
+                ("programacao_", "pc_programacao_")):
+            return True
+        if execucao.nome == "executar_terminal":
+            terminais += 1
+    return terminais >= 2
+
+
 def esquemas_para_trabalho_local(catalogo, descobertas, usadas):
     """Mantém operações locais e descoberta quando a tarefa já está no terminal."""
     nomes = set(NUCLEO_PROGRAMACAO) | {
@@ -190,8 +204,16 @@ def esquemas_para_trabalho_local(catalogo, descobertas, usadas):
     nomes.update(usadas)
     if not any(esquema.get("function", {}).get("name") == NOME_BUSCA for esquema in catalogo):
         return catalogo
-    return [esquema for esquema in catalogo
-            if esquema.get("function", {}).get("name") in nomes]
+    filtrados = []
+    for esquema in catalogo:
+        fn = esquema.get("function", {})
+        nome = fn.get("name")
+        if nome == NOME_BUSCA:
+            dominios = fn.get("parameters", {}).get("properties", {}).get("dominio", {}).get("enum", ())
+            filtrados.append(esquema_busca(dominios))
+        elif nome in nomes:
+            filtrados.append(esquema)
+    return filtrados
 
 
 def nomes_do_grupo(grupo: str) -> List[str]:

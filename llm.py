@@ -124,6 +124,10 @@ class _ReservaDeTokens:
         self._brutos_restantes = limite * 3
         self._lock = threading.Lock()
 
+    def saldo(self) -> int:
+        with self._lock:
+            return max(0, min(self.restantes, self._brutos_restantes))
+
     def reservar(self, entrada: int, saida: int):
         estimativa = entrada + saida
         with self._lock:
@@ -160,6 +164,11 @@ class _ReservaDeTokens:
 _reserva_do_turno = ContextVar("emily_reserva_tokens", default=None)
 _cache_do_prompt = ContextVar('emily_cache_do_prompt', default='')
 _conciliar_tentativa = ContextVar("emily_conciliar_tokens", default=None)
+
+
+def saldo_tokens_do_turno():
+    reserva = _reserva_do_turno.get()
+    return reserva.saldo() if reserva is not None else None
 
 
 def chave_cache_conversa(cid: str) -> str:

@@ -9,6 +9,8 @@ def agent(monkeypatch, tmp_path):
         propriedades={'indice': {'type': 'integer'}}, obrigatorios=[], somente_leitura=True,
         executar=lambda indice=0: 'etapa verificada '+str(indice))
     monkeypatch.setitem(f.CATALOGO, tool.nome, tool)
+    esquemas_originais = f.esquemas_com_dominios
+    raiz_original = m._mensagens_para_turno
     monkeypatch.setattr(f, 'esquemas_com_dominios', lambda *a, **k: [{'type':'function','function':{
         'name':tool.nome,'parameters':{'type':'object','properties':{'indice':{'type':'integer'}}}}}])
     for name in ['_registrar_memoria_unificada','_envelhecer_dominios','registrar_ferramenta_executada']:
@@ -22,7 +24,14 @@ def agent(monkeypatch, tmp_path):
     m.historico.clear()
     requests=[]
     real_review = p.revisar_apos_ferramentas
-    def run(sequence, reviews, pedido='Corrija, teste e aplique a mudança.', structured=False, canal='web'):
+    def run(sequence, reviews, pedido='Corrija, teste e aplique a mudança.', structured=False,
+            canal='web', medir=False):
+        if medir:
+            monkeypatch.setattr(f, 'esquemas_com_dominios', esquemas_originais)
+            monkeypatch.setattr(m, '_mensagens_para_turno', raiz_original)
+            monkeypatch.setattr(m, '_bloco_memoria_unificada', lambda *a, **k: "")
+            monkeypatch.setattr(m, '_bloco_pagina_fixada', lambda: "")
+            monkeypatch.setattr(m, '_bloco_ferramentas_executadas', lambda: "")
         seq=iter(sequence); rev=iter(reviews)
         class Flow:
             def __init__(self, step):
@@ -37,6 +46,15 @@ def agent(monkeypatch, tmp_path):
         def request(messages, **kw):
             request.kwargs.append(kw.copy())
             requests.append(messages.copy())
+            if medir:
+                from types import SimpleNamespace
+                entrada = contexto_chat.estimate(messages) + contexto_chat.estimate(kw['ferramentas'])
+                reserva = llm._reserva_do_turno.get()
+                conciliar = reserva.reservar(entrada, kw.get("max_tokens") or 4096)
+                # Recibo sintético sem desconto de cache. O estimador local
+                # conserva margem para a representação de mensagens e schemas.
+                conciliar(SimpleNamespace(prompt_tokens=(entrada * 3 + 4) // 5,
+                                           completion_tokens=140))
             passo = next(seq)
             return Flow(passo() if callable(passo) else passo)
         request.kwargs = []
@@ -374,3 +392,26 @@ def test_refatoracao_longa_recebe_correcoes_sem_disparar_escrita_antiga(agent, m
         assert t.restore(":" + cid, m.historico) is None
     finally:
         m.web_turno_liberar(cid)
+
+
+
+def test_trabalho_local_referenciado_conclui_muitas_etapas_sem_cache(agent, monkeypatch):
+    run, m, _, chamadas = agent
+    import ferramentas
+
+    saida = "Estado verificado. " + "Resultado da verificação local. " * 35
+    monkeypatch.setattr(ferramentas.CATALOGO["inspecionar_projeto"], "executar",
+                        lambda caminho: ferramentas.consulta(f"{caminho}: {saida}"))
+    etapas = [("inspecionar_projeto", {"caminho": f"pasta-{i}"}) for i in range(36)]
+    assert run(etapas + ["Concluí e conferi os resultados."],
+               [{"continuar": False, "tarefa_encerrada": True}],
+               pedido="Então faz isso aqui pelo PC mesmo, começando pelo primeiro item.",
+               medir=True) == "Concluí e conferi os resultados."
+
+    assert len(chamadas) == 37
+    normal = chamadas[0][0]["content"]
+    trabalho = chamadas[1][0]["content"]
+    assert "uma entrega verificável por vez" in trabalho
+    assert len(trabalho) < len(normal) * 0.6
+    assert all(c[0]["content"] == trabalho for c in chamadas[1:])
+    assert all(any(x["role"] == "user" for x in c) for c in chamadas)

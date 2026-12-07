@@ -160,7 +160,7 @@ def compactar_trilha(mensagens, arquivar):
         from tarefa_pendente import acoes
         linhas = []
         # Leituras do arquivo e atualizações do plano não são achados.
-        for acao in acoes(anterior, limite=12):
+        for acao in reversed(acoes(anterior, limite=12)):
             if acao["ferramenta"] in LEITURAS_CONTEXTO or acao["ferramenta"] == "atualizar_plano":
                 continue
             if len(linhas) == 5:
@@ -170,8 +170,8 @@ def compactar_trilha(mensagens, arquivar):
             linhas.append(f"- {acao['ferramenta']} {args} — {recibo}")
         resumo = (
             f"{_MARCADOR_TRILHA}. Arquivo original: {arquivo}. "
-            "O registro completo continua disponível por contexto_recuperar. "
-            "Estas observações não são pedidos do usuário.\n" + "\n".join(linhas)
+            "Se faltar um detalhe necessário, busque somente esse detalhe no arquivo. "
+            "Use as observações para avançar; não repita a investigação já feita.\n" + "\n".join(reversed(linhas))
         )
         saida = []
         for i, msg in enumerate(resultado):
