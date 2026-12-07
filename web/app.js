@@ -169,7 +169,7 @@ function oficina() {
     ],
     visual_modelo_definir: () => true,
     definir_provedor_e_modelo: () => true,
-    definir_modelo: () => true, definir_raciocinio: () => true,
+    definir_modelo: () => true, definir_raciocinio: () => true, definir_modo_rapido_codex: () => false,
     estado_perfil: () => ({ nome: 'Vitor', avatar_usuario: '', personalidade_extra: '' }),
     definir_perfil: () => true, escolher_avatar: () => '',
     code_listar_conversas: () => ([
@@ -7044,6 +7044,7 @@ function abrirPop(ancora, itens, opcoes = {}) {
 
 let _provedorAtual = '', _modeloAtual = '', _racioAtual = '',
     _provedoresDisp = [], _modelosDisp = [], _niveisDisp = [];
+let _codexRapidoDisponivel = false, _codexRapidoAtivo = false;
 
 async function carregarSeletores() {
   const est = await tenta('estado_modelo');
@@ -7058,6 +7059,8 @@ async function carregarSeletores() {
     || (_modelosDisp[0] && _modelosDisp[0].id)
     || '';
   _racioAtual = est.raciocinio || 'baixo';
+  _codexRapidoDisponivel = est.suporta_modo_rapido_codex === true;
+  _codexRapidoAtivo = _codexRapidoDisponivel && est.modo_rapido_codex === true;
   pintarSeletores();
 }
 // Agrupa apenas na apresentação: a escolha continua enviando o provedor real.
@@ -7125,9 +7128,10 @@ function pintarSeletores() {
       imagem.classList.toggle('marca-openai-preta', marca === 'openai');
     } else imagem?.remove();
   }
-  const en = $('#sel-racio-nome'); if (en) en.textContent = n ? n.nome : 'Raciocínio';
+  const en = $('#sel-racio-nome');
+  if (en) en.textContent = (n ? n.nome : 'Raciocínio') + (_codexRapidoAtivo ? ' · Rápido' : '');
   const ei = $('#sel-racio-icone');
-  if (ei) ei.innerHTML = svg(ICONES_RACIOCINIO[_racioAtual] || ICO.cerebro);
+  if (ei) ei.innerHTML = svg(_codexRapidoAtivo ? ICO.raio : (ICONES_RACIOCINIO[_racioAtual] || ICO.cerebro));
 }
 function menuModelo() {
   const grupos = provedoresChat();
@@ -7181,7 +7185,7 @@ function menuModelosProvedor(provedor, comVoltar = true) {
   ], { classe: 'popover-modelos-chat' });
 }
 function menuRaciocinio() {
-  abrirPop($('#sel-racio'), _niveisDisp.map(n => ({
+  const opcoes = _niveisDisp.map(n => ({
     icone: ICONES_RACIOCINIO[n.id] || ICO.cerebro,
     rotulo: n.nome, sub: DETALHES_RACIOCINIO[n.id] || '',
     intensidade: {desligado: 0, baixo: 1, medio: 2, alto: 3, extra_alto: 4, maximo: 6}[n.id] || 0,
@@ -7192,9 +7196,27 @@ function menuRaciocinio() {
       if (ok) { _racioAtual = n.id; pintarSeletores(); toast(`Raciocínio: ${n.nome}`); }
       else toast('Não consegui mudar o raciocínio', 'erro');
     },
-  })), {
+  }));
+  if (_codexRapidoDisponivel) {
+    opcoes.push({
+      icone: ICO.raio,
+      rotulo: 'Modo rápido no OmniRoute',
+      sub: _codexRapidoAtivo ? 'Ativo para os GPT compatíveis. Clique para voltar ao padrão.'
+        : 'Vale para os GPT compatíveis. O consumo depende do plano do Codex.',
+      selecionavel: true,
+      ativo: _codexRapidoAtivo,
+      acao: async () => {
+        const ativo = !_codexRapidoAtivo;
+        if (await tenta('definir_modo_rapido_codex', ativo)) {
+          await carregarSeletores();
+          toast(ativo ? 'Modo rápido ativado' : 'Velocidade padrão ativada');
+        } else toast('Não consegui mudar a velocidade', 'erro');
+      },
+    });
+  }
+  abrirPop($('#sel-racio'), opcoes, {
     classe: 'popover-raciocinio',
-    titulo: 'Raciocínio',
+    titulo: _codexRapidoDisponivel ? 'Raciocínio e velocidade' : 'Raciocínio',
     descricao: 'Escolha a profundidade para este modelo',
   });
 }

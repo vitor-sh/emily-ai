@@ -804,6 +804,7 @@ class Api:
         "definir_modelo": False,
         "visual_modelo_definir": False,
         "definir_raciocinio": False,
+        "definir_modo_rapido_codex": False,
         "definir_volume_voz": False,
         "discord_definir_modelo": False,
         "escolher_avatar": None,
@@ -4403,11 +4404,13 @@ class Api:
         atual_provedor = ""
         atual_modelo = ""
         atual_racio = "baixo"
+        rapido = False
         try:
             import preferencias
             atual_provedor = preferencias.obter("provedor") or ""
             atual_modelo = preferencias.obter("modelo") or ""
             atual_racio = preferencias.obter("raciocinio") or atual_racio
+            rapido = preferencias.obter("modo_rapido_codex") is True
         except Exception as e:  # noqa: BLE001
             _log(f"estado_modelo: prefs ({e})")
         try:
@@ -4418,10 +4421,13 @@ class Api:
             provedor_vivo = llm.TABELA_ATIVA or atual_provedor
             modelo_vivo = llm.ROTAS["conversa"].modelo if "conversa" in llm.ROTAS else ""
             racio_vivo = llm.ROTAS["conversa"].raciocinio if "conversa" in llm.ROTAS else atual_racio
+            suporta_rapido = llm.suporta_modo_rapido_codex(provedor_vivo, modelo_vivo or atual_modelo)
             return {
                 "provedor": provedor_vivo,
                 "modelo": modelo_vivo or atual_modelo,
                 "raciocinio": racio_vivo,
+                "suporta_modo_rapido_codex": suporta_rapido,
+                "modo_rapido_codex": suporta_rapido and rapido,
                 # Lista plana (legado): só modelos do provedor ativo.
                 "modelos": llm.modelos_disponiveis(),
                 # Lista agrupada (novo): provedores + modelos de cada um.
@@ -4491,6 +4497,20 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log(f"definir_raciocinio: {e}")
             return False
+
+    def definir_modo_rapido_codex(self, ativo: bool) -> bool:
+        """Uma preferência para todos os modelos compatíveis do gateway."""
+        if type(ativo) is not bool or self._demo_ativo():
+            return False
+        import llm
+        import preferencias
+        rota = llm.ROTAS.get("conversa")
+        if not rota or not llm.suporta_modo_rapido_codex(rota.provedor, rota.modelo):
+            return False
+        if not preferencias.definir(modo_rapido_codex=ativo):
+            return False
+        llm.definir_modo_rapido_codex(ativo)
+        return True
 
     # ── Volume da voz ─────────────────────────────────────────────
     # O Vitor achava a voz alta e não tinha como regular. O fator vive no

@@ -99,6 +99,14 @@ class ErroResposta(ErroLLM):
     """O provedor respondeu, mas a resposta não tinha conteúdo utilizável."""
 
 
+class ErroModeloCodexIndisponivel(ErroConfiguracao):
+    """A rota Codex rejeitou o modelo selecionado ou sua versão de cliente."""
+
+
+class ErroModoRapidoCodex(ErroConfiguracao):
+    """A rota Codex recusou o nível de serviço solicitado."""
+
+
 class ErroOrcamentoTokens(ErroLLM):
     """A próxima tentativa excederia o orçamento do turno."""
 
@@ -199,6 +207,8 @@ def descrever_erro(erro: Exception) -> str:
                 "espaço preservando a tarefa.")
     if isinstance(erro, ErroLimiteTaxa):
         return "O serviço de IA atingiu o limite de requisições e não voltou após as tentativas."
+    if isinstance(erro, (ErroModeloCodexIndisponivel, ErroModoRapidoCodex)):
+        return str(erro)
     if isinstance(erro, ErroConfiguracao):
         return "O serviço de IA recusou a configuração ou a credencial. Confira as configurações."
     if isinstance(erro, ErroTransporte):
@@ -535,8 +545,25 @@ def _modelo_gpt6(modelo: str) -> bool:
 def _modelo_codex_local(modelo: str) -> bool:
     cfg = PROVEDORES_CONFIG.get("openai")
     return bool(cfg and cfg.tipo == "omniroute_codex"
-                and re.fullmatch(r"cx/gpt-(?:[6-9]|[1-9][0-9]+)(?:\.\d+)?-[a-z]+",
+                and re.fullmatch(r"(?:cx|codex)/gpt-(?:[6-9]|[1-9][0-9]+)(?:\.\d+)?-[a-z]+",
                                  (modelo or "").lower()))
+
+
+_modo_rapido_codex = False
+_MODELOS_CODEX_RAPIDOS = frozenset({
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+})
+
+
+def suporta_modo_rapido_codex(provedor: str, modelo: str) -> bool:
+    return (provedor == "openai" and _modelo_codex_local(modelo)
+            and modelo.lower().partition("/")[2] in _MODELOS_CODEX_RAPIDOS)
+
+
+def definir_modo_rapido_codex(ativo: bool) -> None:
+    global _modo_rapido_codex
+    _modo_rapido_codex = ativo is True
 
 
 def _modelo_nvidia_kimi_k31(modelo: str) -> bool:
@@ -1008,6 +1035,8 @@ class ProvedorOpenAI(Provedor):
             cache_aceito = "prompt_cache_key" not in rejeitados
         if chave_cache and encaminha_cache and cache_aceito:
             extra_body["prompt_cache_key"] = chave_cache
+        if suporta_modo_rapido_codex(self.nome, modelo):
+            extra_body["service_tier"] = "priority" if _modo_rapido_codex else "default"
         if extra_body:
             corpo["extra_body"] = extra_body
 
@@ -1078,6 +1107,23 @@ class ProvedorOpenAI(Provedor):
             raise ErroContextoExcedido(
                 f"o provedor '{self.nome}' recusou a chamada por limite de contexto"
             ) from e
+
+        if status in (400, 403, 404) and self.nome == "openai" and _modelo_codex_local(modelo):
+            if any(sinal in texto_lower for sinal in (
+                "model_not_found", "model_not_in_accessible_catalog", "requires a newer version",
+                "not supported when using codex",
+            )):
+                raise ErroModeloCodexIndisponivel(
+                    "O OmniRoute não conseguiu abrir esse modelo do Codex. Confira a versão do gateway "
+                    "e a disponibilidade do modelo no espaço de trabalho da conta conectada."
+                ) from e
+            if "service_tier" in params_enviados and any(sinal in texto_lower for sinal in (
+                "service_tier", "service tier", "speed tier",
+            )):
+                raise ErroModoRapidoCodex(
+                    "O OmniRoute recusou a velocidade solicitada. Confira as opções da conta conectada "
+                    "ou selecione a velocidade padrão no menu de raciocínio."
+                ) from e
 
         # O endpoint pode não conhecer o parâmetro de raciocínio desse build.
         if status == 400 or "400" in texto:

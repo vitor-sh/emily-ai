@@ -100,22 +100,24 @@ _MODELOS_CODEX = frozenset({
 
 
 def saida_codex(modelo):
-    return 128_000 if modelo.lower() in _MODELOS_CODEX else None
+    return 128_000 if modelo.lower().replace("codex/", "cx/", 1) in _MODELOS_CODEX else None
 
 
 def janela_documentada(modelo):
     import llm
-    if modelo.lower() in _MODELOS_CODEX and llm._modelo_codex_local(modelo):
+    if saida_codex(modelo) and llm._modelo_codex_local(modelo):
         return 872_000
     return None
 
 
 def resolve(model):
     model=str(model or '').lower()
-    if model.startswith('cx/'):
+    if model.startswith(('cx/', 'codex/')):
         import llm
         if llm._modelo_codex_local(model):
-            value = catalogo_em_cache('openai').get(model)
+            modelos = catalogo_em_cache('openai')
+            nome = model.partition('/')[2]
+            value = modelos.get('cx/' + nome) or modelos.get('codex/' + nome)
             if value:
                 return value, 'Catálogo Codex do OmniRoute local', True
         return 272000,'Catálogo Codex da assinatura (07/10/2026)',True

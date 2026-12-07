@@ -250,6 +250,7 @@ try:
     else:
         llm.definir_modelo_conversa(_modelo)
     llm.definir_raciocinio_conversa(_prefs.get("raciocinio", ""))
+    llm.definir_modo_rapido_codex(_prefs.get("modo_rapido_codex", False))
 except Exception as _erro_prefs:  # noqa: BLE001
     print(f"[MAIN] não apliquei as preferências salvas: {_erro_prefs}")
 

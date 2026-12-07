@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -71,6 +72,31 @@ def _porta_ocupada() -> bool:
         return False
 
 
+_VERSAO_GPT62 = (0, 166, 0)
+
+
+def _versao_codex_omniroute(cli: Path) -> str | None:
+    """Ajusta o padrão de compatibilidade nas versões antigas do gateway."""
+    definida = os.getenv("CODEX_CLIENT_VERSION", "").strip()
+    if re.fullmatch(r"\d+\.\d+\.\d+", definida):
+        return definida
+    raiz = cli.parent.parent
+    legado = Path.home() / ".omniroute"
+    perfil = legado if legado.is_dir() else Path(os.environ["APPDATA"]) / "omniroute"
+    try:
+        config = perfil / ".env"
+        if config.is_file() and re.search(r"^\s*(?:export\s+)?CODEX_CLIENT_VERSION\s*=",
+                                           config.read_text(encoding="utf-8-sig"), re.MULTILINE):
+            return None  # O CLI lê a escolha do operador.
+        codigo = (raiz / "src/shared/constants/codexClient.ts").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    padrao = re.search(r'DEFAULT_CODEX_CLIENT_VERSION\s*=\s*"(\d+)\.(\d+)\.(\d+)"', codigo)
+    if padrao and tuple(map(int, padrao.groups())) < _VERSAO_GPT62:
+        return ".".join(map(str, _VERSAO_GPT62))
+    return None
+
+
 def iniciar() -> bool:
     """Liga o CLI sem console, com todos os filhos vinculados à janela."""
     global _job, _processo
@@ -115,6 +141,8 @@ def iniciar() -> bool:
         }
         ambiente = {k: v for k, v in os.environ.items() if k.upper() in nomes}
         ambiente["OMNIROUTE_SERVER_HOST"] = "127.0.0.1"
+        if versao := _versao_codex_omniroute(cli):
+            ambiente["CODEX_CLIENT_VERSION"] = versao
         processo = subprocess.Popen(
             [node, "--input-type=module", "-e", _INICIAR_CLI, str(cli),
              "serve", "--port", str(_PORTA), "--no-open", "--no-tray"],

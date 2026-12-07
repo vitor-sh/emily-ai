@@ -67,6 +67,7 @@ _PADROES: Dict[str, Any] = {
     "provedor": None,           # None = usar o provedor ativo do .env
     "modelo": _modelo_padrao(),
     "raciocinio": "baixo",
+    "modo_rapido_codex": False,  # configuração local do gateway
     "personalidade_extra": "",
     "espiadinha": False,        # comentário espontâneo de vez em quando
     "autonomia_experimental": False,  # iniciativas práticas de baixo impacto
