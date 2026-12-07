@@ -184,3 +184,56 @@ def test_voltas_com_logs_extensos_nao_acumulam_recibos_no_prompt(tmp_path, monke
         assert contexto_chat.estimate(trilha) < 6000
         assert normalizar_pares(trilha) == trilha
     assert len(list(tmp_path.glob("*.json"))) >= 26
+
+
+
+def test_orcamento_desconta_so_cache_confirmado_e_preserva_teto_bruto():
+    from types import SimpleNamespace as NS
+    import pytest
+    from llm import ErroOrcamentoTokens, _ReservaDeTokens
+
+    reserva = _ReservaDeTokens(10000)
+    uso_cache = NS(prompt_tokens=8000, completion_tokens=100,
+                   prompt_tokens_details=NS(cached_tokens=8000))
+    debitar = reserva.reservar(8000, 1000)
+    debitar(uso_cache)
+    debitar(uso_cache)
+    assert reserva.restantes == 9100
+
+    # Saldo ponderado teria espaço, mas o teto bruto barra a próxima rodada.
+    reserva.reservar(8000, 1000)(uso_cache)
+    reserva.reservar(7500, 500)(NS(prompt_tokens=7500, completion_tokens=100,
+                                   prompt_tokens_details=NS(cached_tokens=7500)))
+    assert reserva.restantes == 7350
+    with pytest.raises(ErroOrcamentoTokens):
+        reserva.reservar(6000, 1000)
+
+
+def test_orcamento_ignora_recibo_de_cache_impossivel_e_mantem_estima_sem_recibo():
+    from types import SimpleNamespace as NS
+    from llm import _ReservaDeTokens
+
+    reserva = _ReservaDeTokens(10000)
+    reserva.reservar(2000, 1000)(None)
+    reserva.reservar(2000, 1000)(
+        NS(prompt_tokens=2000, completion_tokens=100,
+           prompt_tokens_details=NS(cached_tokens=2001)))
+    assert reserva.restantes == 4900
+
+
+def test_orcamento_padrao_comporta_consultas_em_varias_etapas(monkeypatch):
+    from types import SimpleNamespace as NS
+    import llm
+
+    monkeypatch.delenv("EMILY_ORCAMENTO_TURNO_TOKENS", raising=False)
+
+    @llm.limitar_tokens_do_turno
+    def checar():
+        reserva = llm._reserva_do_turno.get()
+        for i in range(24):
+            reserva.reservar(20000, 4096)(
+                NS(prompt_tokens=19000, completion_tokens=250,
+                   prompt_tokens_details=NS(cached_tokens=0 if i % 3 == 0 else 12800)))
+        assert reserva.restantes > 0
+
+    checar()

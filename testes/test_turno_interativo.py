@@ -436,3 +436,22 @@ def test_parar_sinaliza_antes_de_esperar_limpeza_e_preserva_pedido(monkeypatch, 
         modelo.web_turno_liberar(cid)
         modelo.turno_cancelado.clear()
         voz.parar_fala.clear()
+
+
+
+def test_casinha_limpa_selecao_e_ignora_abertura_antiga(monkeypatch):
+    import interface_web
+    import modelo
+
+    historicos = []
+    monkeypatch.setattr(interface_web, "_api_registrada", None)
+    monkeypatch.setattr(modelo, "definir_historico", historicos.append)
+    janela = SimpleNamespace(_cid="anterior", _turno_ao_vivo_cid=lambda: "anterior")
+    api = interface_web.Api(janela)
+    assert api.ir_tela_inicial(2)
+    assert janela._cid is None and not historicos
+    assert api.abrir_conversa("anterior", 1) == {"bloqueada": True}
+    assert janela._cid is None
+    janela._turno_ao_vivo_cid = lambda: None
+    assert api.ir_tela_inicial(3)
+    assert historicos == [[]]

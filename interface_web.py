@@ -885,6 +885,7 @@ class Api:
         self._demo_turnos = 0
         self._demo_lock = threading.RLock()
         self._enviar_lock = threading.RLock()
+        self._revisao_navegacao = 0
         self._parada_recursos = threading.Event()
         self._parada_recursos.set()
         self._ptt_lock = threading.Lock()
@@ -2382,7 +2383,16 @@ class Api:
             _log(f"listar_conversas: {e}")
             return []
 
-    def abrir_conversa(self, cid: str) -> list:
+    def abrir_conversa(self, cid: str, revisao: int | None = None) -> list | dict:
+        if revisao is None:
+            return self._abrir_conversa(cid)
+        with self._enviar_lock:
+            if revisao < self._revisao_navegacao:
+                return {"bloqueada": True}
+            self._revisao_navegacao = revisao
+            return self._abrir_conversa(cid)
+
+    def _abrir_conversa(self, cid: str) -> list:
         # Trocar de chat com tarefa rodando é permitido: o turno grava e emite
         # eventos pelo chat DELE (_cid_registro), não pelo chat aberto na tela.
         if self._demo_ativo():
@@ -2493,6 +2503,19 @@ class Api:
         except Exception as e:  # noqa: BLE001 - sessão longa nunca derruba o chat
             _log(f"sessão longa: {e}")
             return None
+
+    def ir_tela_inicial(self, revisao: int) -> bool:
+        """Desseleciona o chat sem apagar histórico ou interromper um turno."""
+        import modelo
+
+        with self._enviar_lock:
+            if revisao < self._revisao_navegacao:
+                return False
+            self._revisao_navegacao = revisao
+            self._j._cid = None
+            if not modelo.web_turno_ativo() and not self._turno_vivo("cid"):
+                modelo.definir_historico([])
+            return True
 
     def nova_conversa(self) -> Optional[str]:
         # Abrir um chat novo durante uma tarefa é permitido; só ENVIAR nele fica

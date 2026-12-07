@@ -115,17 +115,24 @@ from contextvars import ContextVar
 from functools import wraps
 
 
+ORCAMENTO_PADRAO_TURNO = 400_000
+
+
 class _ReservaDeTokens:
     def __init__(self, limite: int):
         self.restantes = limite
+        self._brutos_restantes = limite * 3
         self._lock = threading.Lock()
 
     def reservar(self, entrada: int, saida: int):
         estimativa = entrada + saida
         with self._lock:
-            if estimativa > self.restantes:
+            if estimativa > min(self.restantes, self._brutos_restantes):
+                _log(f"orçamento do turno: faltou espaço para {estimativa} tokens reservados "
+                     f"(saldo ponderado={self.restantes}, saldo bruto={self._brutos_restantes})")
                 raise ErroOrcamentoTokens("Limite de tokens atingido antes de enviar uma nova chamada.")
             self.restantes -= estimativa
+            self._brutos_restantes -= estimativa
         conciliada = False
 
         def conciliar(uso):
@@ -136,7 +143,15 @@ class _ReservaDeTokens:
                 return
             with self._lock:
                 if not conciliada:
-                    self.restantes += estimativa - prompt - resposta
+                    # O recibo do provedor identifica quanto da entrada veio
+                    # do cache. Mantém um peso residual e um teto bruto.
+                    cache = _tokens_do_cache(uso) or 0
+                    if cache > prompt:
+                        cache = 0
+                    desconto = cache * 9 // 10
+                    bruto = prompt + resposta
+                    self.restantes += estimativa - bruto + desconto
+                    self._brutos_restantes += estimativa - bruto
                     conciliada = True
 
         return conciliar
@@ -179,15 +194,15 @@ class _StreamComMedicao:
 
 
 def limitar_tokens_do_turno(func):
-    """Limita o total estimado de entrada mais a saída reservada por tentativa."""
+    """Reserva cada chamada e concilia os totais bruto e ponderado por turno."""
     @wraps(func)
     def executar(*args, **kwargs):
         if _reserva_do_turno.get() is not None:
             return func(*args, **kwargs)
         try:
-            limite = int(os.getenv("EMILY_ORCAMENTO_TURNO_TOKENS", "180000"))
+            limite = int(os.getenv("EMILY_ORCAMENTO_TURNO_TOKENS", ORCAMENTO_PADRAO_TURNO))
         except ValueError:
-            limite = 180000
+            limite = ORCAMENTO_PADRAO_TURNO
         token = _reserva_do_turno.set(_ReservaDeTokens(max(4096, limite)))
         try:
             return func(*args, **kwargs)

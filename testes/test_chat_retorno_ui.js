@@ -22,7 +22,7 @@ const montar = new Function('tenta', `
     }
   }}};
   ${trecho}
-  return {ESTADO, log, irPara, abrirConversa, voltarAoChat, on: window.Emily.on};
+  return {ESTADO, log, irPara, abrirConversa, voltarAoChat, voltarAoInicio, on: window.Emily.on};
 `);
 const msg = texto => ({texto,papel:'user',indice:0});
 const ev = (fase, turno_seq) => ({cid:'a', fase, turno_seq});
@@ -73,6 +73,28 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   corridas.a([msg('Chat a')]);
   await a;
   assert.deepEqual(rapido.log, ['Chat b']);
+  let carregarAnterior;
+  let ultimaRevisao;
+  const home = montar(async (m,cid,revisao) => {
+    if (m === 'abrir_conversa') {
+      ultimaRevisao = revisao;
+      return new Promise(resolve => {carregarAnterior = resolve;});
+    }
+    if (m === 'ir_tela_inicial') {
+      assert.ok(cid > ultimaRevisao, 'a casinha recebe uma revisão mais recente');
+      return true;
+    }
+    return [];
+  });
+  const abrindo = home.abrirConversa('anterior');
+  home.voltarAoInicio();
+  assert.equal(home.ESTADO.tela, 'inicio');
+  assert.equal(home.ESTADO.atual, null, 'a seleção some sem esperar o backend');
+  carregarAnterior([msg('Conversa anterior')]);
+  await abrindo;
+  assert.equal(home.ESTADO.tela, 'inicio');
+  assert.equal(home.ESTADO.atual, null);
+  assert.deepEqual(home.log, []);
   console.log('ok: retorno de menu, troca rápida, erro de carga, replay sem duplicação e fim durante a restauração');
 })().catch(err => {console.error(err); process.exitCode=1;});
 

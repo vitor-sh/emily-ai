@@ -66,6 +66,7 @@ function oficina() {
       { papel: 'assistant', texto: 'Ó, achei. Falta o **import** na linha 12:\n\n```python\nimport ferramentas\n```\n\nDois detalhes:\n\n- o interpretador selecionado é o do sistema, não o do venv\n- o `modelo.py` tem alteração não salva\n\nQuer que eu conserte?' },
     ]),
     nova_conversa: () => 'novo',
+    ir_tela_inicial: () => true,
     renomear_conversa: () => true, apagar_conversa: () => true,
     fixar_conversa: () => true, arquivar_conversa: () => true,
     buscar_conversas: () => [],
@@ -3952,6 +3953,19 @@ const EVENTOS_DO_TURNO = new Set([
   'imagem_progresso', 'salvar', 'mensagem_persistida',
   'aprovacao', 'aprovacao_fim', 'turno_ao_vivo_inicio']);
 
+let _revisaoNavegacaoChat = Date.now() * 1000;
+let _sincronizandoInicio = null;
+
+function voltarAoInicio() {
+  const revisao = ++_revisaoNavegacaoChat;
+  ESTADO.atual = null;
+  emilyFecha();
+  digitando(false);
+  definirOcupada(false);
+  irPara('inicio', { forcar: true });
+  _sincronizandoInicio = tenta('ir_tela_inicial', revisao);
+}
+
 function voltarAoChat() {
   if (ESTADO.atual) return abrirConversa(ESTADO.atual);
   irPara('inicio');
@@ -3960,7 +3974,8 @@ function voltarAoChat() {
 async function abrirConversa(cid) {
   if (ESTADO.atual === cid && ESTADO.tela === 'chat' && !_restaurandoChat) return;
   const pedido = ++_navegacaoGeracao;
-  let msgs = await tenta('abrir_conversa', cid);
+  const revisao = ++_revisaoNavegacaoChat;
+  let msgs = await tenta('abrir_conversa', cid, revisao);
   if (pedido !== _navegacaoGeracao || msgs?.bloqueada) return;
   if (!Array.isArray(msgs)) return toast('Não consegui carregar o histórico. Tente abrir o chat novamente.', 'erro');
   ESTADO.atual = cid;
@@ -3985,7 +4000,7 @@ async function abrirConversa(cid) {
   // Se a resposta terminou entre as duas leituras, o primeiro histórico
   // pode ainda não contê-la. A leitura final também traz a trilha salva.
   if (carga.terminou || (!eventos?.length && ESTADO.turnoCid === cid)) {
-    const atualizadas = await tenta('abrir_conversa', cid);
+    const atualizadas = await tenta('abrir_conversa', cid, revisao);
     if (_restaurandoChat !== carga) return;
     if (Array.isArray(atualizadas)) {
       msgs = atualizadas;
@@ -4416,6 +4431,17 @@ function desenharAnexos() {
 }
 
 async function enviar() {
+  if (ESTADO.tela === 'inicio' && _sincronizandoInicio) {
+    const geracao = _navegacaoGeracao;
+    const sincronizacao = _sincronizandoInicio;
+    const ok = await sincronizacao;
+    if (geracao !== _navegacaoGeracao) return;
+    if (!ok) {
+      toast('Não consegui abrir um chat novo. Clique na casinha para tentar novamente.', 'erro');
+      return;
+    }
+    if (_sincronizandoInicio === sincronizacao) _sincronizandoInicio = null;
+  }
   const t = $('#entrada');
   const texto = t.value.trim();
   if (ESTADO.parando || (!texto && !ESTADO.anexos.length)) return;
@@ -7370,7 +7396,7 @@ async function menuGithub() {
 function ligarTudo() {
   // Mover, redimensionar, minimizar/maximizar/fechar são da moldura NATIVA
   // do Windows agora — não há mais botões de janela pra ligar aqui.
-  $('#btn-inicio').onclick = () => irPara('inicio', { forcar: true });
+  $('#btn-inicio').onclick = voltarAoInicio;
   $('#btn-sidebar').onclick = () => {
     if (ESTADO.tela !== 'config') document.body.classList.toggle('sem-lateral');
   };
@@ -7657,7 +7683,7 @@ document.addEventListener('keydown', e => {
     || document.activeElement?.isContentEditable;
 
   if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); novaConversa(); return; }
-  if (e.ctrlKey && e.key.toLowerCase() === 'h' && e.shiftKey) { e.preventDefault(); irPara('inicio', { forcar: true }); return; }
+  if (e.ctrlKey && e.key.toLowerCase() === 'h' && e.shiftKey) { e.preventDefault(); voltarAoInicio(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === 'b') {
     e.preventDefault();
     if (ESTADO.tela !== 'config') $('#btn-sidebar').click();
