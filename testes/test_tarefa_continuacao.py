@@ -399,6 +399,7 @@ def test_trabalho_local_referenciado_conclui_muitas_etapas_sem_cache(agent, monk
     run, m, _, chamadas = agent
     import ferramentas
 
+    monkeypatch.setenv("EMILY_ORCAMENTO_TURNO_TOKENS", "400000")
     saida = "Estado verificado. " + "Resultado da verificação local. " * 35
     monkeypatch.setattr(ferramentas.CATALOGO["inspecionar_projeto"], "executar",
                         lambda caminho: ferramentas.consulta(f"{caminho}: {saida}"))
@@ -415,3 +416,38 @@ def test_trabalho_local_referenciado_conclui_muitas_etapas_sem_cache(agent, monk
     assert len(trabalho) < len(normal) * 0.6
     assert all(c[0]["content"] == trabalho for c in chamadas[1:])
     assert all(any(x["role"] == "user" for x in c) for c in chamadas)
+
+
+def test_continua_checkpoint_do_orcamento_sem_repetir_a_etapa_salva(agent, monkeypatch):
+    import ferramentas
+
+    run, m, pendencias, chamadas = agent
+    monkeypatch.delenv("EMILY_ORCAMENTO_TURNO_TOKENS", raising=False)
+    feitas = []
+
+    def verificar(indice):
+        feitas.append(indice)
+        return f"Etapa {indice} verificada."
+
+    monkeypatch.setattr(ferramentas.CATALOGO["teste_etapa_continuacao"], "executar", verificar)
+    m.historico[:] = [{"role": "user", "content": "Verifique cada etapa do projeto."}]
+    plano = [{"passo": "Inventariar o projeto", "estado": "concluido"},
+             {"passo": "Verificar o resultado", "estado": "pendente"}]
+    chave = ":conversa-teste"
+    inventario = [
+        {"role": "assistant", "tool_calls": [{"id": "inventario", "function": {
+            "name": "teste_etapa_continuacao", "arguments": '{"indice":0}'}}]},
+        {"role": "tool", "tool_call_id": "inventario", "content": "Etapa 0 verificada."},
+    ]
+    assert pendencias.save(chave, m.historico, m.historico + inventario, {"plano": plano})
+    m.historico.append({"role": "assistant", "content": "A tarefa chegou ao orçamento deste turno."})
+
+    concluido = [dict(passo, estado="concluido") for passo in plano]
+    assert run([1, ("atualizar_plano", {"plano": concluido}), "Verifiquei o resultado."],
+               [{"continuar": False, "tarefa_encerrada": True}],
+               pedido="Continua Emily, me fala o que descobriu.") == "Verifiquei o resultado."
+    assert feitas == [1]
+    registro = next(mensagem for mensagem in chamadas[0] if mensagem.get("meta"))
+    assert registro["meta"]["plano"] == plano
+    assert "Etapa 0 verificada." in registro["content"]
+    assert pendencias.restore(chave, m.historico) is None

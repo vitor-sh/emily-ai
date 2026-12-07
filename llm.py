@@ -115,9 +115,6 @@ from contextvars import ContextVar
 from functools import wraps
 
 
-ORCAMENTO_PADRAO_TURNO = 400_000
-
-
 class _ReservaDeTokens:
     def __init__(self, limite: int):
         self.restantes = limite
@@ -162,6 +159,7 @@ class _ReservaDeTokens:
 
 
 _reserva_do_turno = ContextVar("emily_reserva_tokens", default=None)
+_medir_tokens_do_turno = ContextVar("emily_medir_tokens", default=False)
 _cache_do_prompt = ContextVar('emily_cache_do_prompt', default='')
 _conciliar_tentativa = ContextVar("emily_conciliar_tokens", default=None)
 
@@ -203,20 +201,23 @@ class _StreamComMedicao:
 
 
 def limitar_tokens_do_turno(func):
-    """Reserva cada chamada e concilia os totais bruto e ponderado por turno."""
+    """Mede o uso do turno. Só aplica um teto acumulado quando configurado."""
     @wraps(func)
     def executar(*args, **kwargs):
-        if _reserva_do_turno.get() is not None:
+        if _medir_tokens_do_turno.get():
             return func(*args, **kwargs)
         try:
-            limite = int(os.getenv("EMILY_ORCAMENTO_TURNO_TOKENS", ORCAMENTO_PADRAO_TURNO))
+            limite = int(os.getenv("EMILY_ORCAMENTO_TURNO_TOKENS", "0"))
         except ValueError:
-            limite = ORCAMENTO_PADRAO_TURNO
-        token = _reserva_do_turno.set(_ReservaDeTokens(max(4096, limite)))
+            limite = 0
+        reserva = _ReservaDeTokens(max(4096, limite)) if limite > 0 else None
+        token_reserva = _reserva_do_turno.set(reserva)
+        token_medicao = _medir_tokens_do_turno.set(True)
         try:
             return func(*args, **kwargs)
         finally:
-            _reserva_do_turno.reset(token)
+            _medir_tokens_do_turno.reset(token_medicao)
+            _reserva_do_turno.reset(token_reserva)
     return executar
 
 
@@ -3387,10 +3388,12 @@ def chamar(
     modelo_primario = modelo or cfg.modelo
     tokens_final = max_tokens if max_tokens is not None else cfg.max_tokens
     reserva = _reserva_do_turno.get()
+    medir_uso = _medir_tokens_do_turno.get()
+    if medir_uso:
+        tokens_final = tokens_final or 4096
     entrada_reservada = 0
     if reserva is not None:
         from contexto_chat import estimate
-        tokens_final = tokens_final or 4096
         entrada = [m.bruta if m.bruta is not None else
                    {"role": m.papel, "content": m.texto,
                     "imagens": [{"type": "image_url"} for _ in (m.imagens or [])]}
@@ -3476,21 +3479,23 @@ def chamar(
                 limitador_atual.devolver()
                 break
             conciliar = None
+            debitar = None
             if reserva is not None:
                 try:
                     debitar = reserva.reservar(entrada_reservada, tokens_final)
-
-                    def conciliar(uso, *, debitar=debitar, modelo_medido=modelo_final,
-                                  provedor_medido=_provedor_id, envio=time.monotonic()):
-                        debitar(uso)
-                        entrada = getattr(uso, "prompt_tokens", None)
-                        if type(entrada) is int:
-                            _evento_execucao("model_tokens", f"{provedor_medido}:{modelo_medido}", envio,
-                                             input_tokens=entrada, cached_input_tokens=_tokens_do_cache(uso),
-                                             output_tokens=getattr(uso, "completion_tokens", None))
                 except ErroOrcamentoTokens:
                     limitador_atual.devolver()
                     raise
+            if medir_uso:
+                def conciliar(uso, *, debitar=debitar, modelo_medido=modelo_final,
+                              provedor_medido=_provedor_id, envio=time.monotonic()):
+                    if debitar is not None:
+                        debitar(uso)
+                    entrada = getattr(uso, "prompt_tokens", None)
+                    if type(entrada) is int:
+                        _evento_execucao("model_tokens", f"{provedor_medido}:{modelo_medido}", envio,
+                                         input_tokens=entrada, cached_input_tokens=_tokens_do_cache(uso),
+                                         output_tokens=getattr(uso, "completion_tokens", None))
             try:
                 inicio = time.monotonic()
                 contexto_http = _recuperacao_http.set(recuperacao)

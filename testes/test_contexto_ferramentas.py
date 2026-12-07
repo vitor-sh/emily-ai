@@ -221,22 +221,39 @@ def test_orcamento_ignora_recibo_de_cache_impossivel_e_mantem_estima_sem_recibo(
     assert reserva.restantes == 4900
 
 
-def test_orcamento_padrao_comporta_consultas_em_varias_etapas(monkeypatch):
+def test_turno_sem_teto_acumulado_ainda_mede_uso_do_stream(monkeypatch):
     from types import SimpleNamespace as NS
     import llm
 
     monkeypatch.delenv("EMILY_ORCAMENTO_TURNO_TOKENS", raising=False)
+    cfg = llm.Rota("openai", "cx/gpt-6.2-sol", max_tokens=4096)
+    monkeypatch.setattr(llm, "rota", lambda _: cfg)
+    monkeypatch.setattr(llm, "limitador_de", lambda *args: NS(adquirir=lambda **kw: True))
+    monkeypatch.setitem(llm.PROVEDORES_CONFIG, "openai", NS(tipo="omniroute_codex", rpm=60))
+    provedor = llm.ProvedorOpenAI("openai", "http://localhost:20128/v1", "teste")
+    monkeypatch.setitem(llm.PROVEDORES, "openai", provedor)
+    monkeypatch.setattr(llm, "_cliente_para_tentativa", lambda cliente, stream: cliente)
+    consumos = []
+    monkeypatch.setattr(llm, "_evento_execucao", lambda tipo, *args, **kw:
+                        consumos.append(kw) if tipo == "model_tokens" else None)
+
+    def criar(**corpo):
+        assert corpo["stream_options"] == {"include_usage": True}
+        yield NS(choices=[NS(delta=NS(content="etapa concluída"))])
+        yield NS(choices=[], usage=NS(prompt_tokens=20_000, completion_tokens=250))
+
+    cliente = NS(chat=NS(completions=NS(create=criar)))
+    monkeypatch.setattr(provedor, "_obter_cliente", lambda: cliente)
 
     @llm.limitar_tokens_do_turno
     def checar():
-        reserva = llm._reserva_do_turno.get()
-        for i in range(24):
-            reserva.reservar(20000, 4096)(
-                NS(prompt_tokens=19000, completion_tokens=250,
-                   prompt_tokens_details=NS(cached_tokens=0 if i % 3 == 0 else 12800)))
-        assert reserva.restantes > 0
+        for _ in range(70):
+            fluxo = llm.chamar([{"role": "user", "content": "Continue a análise."}], stream=True)
+            assert list(fluxo) == ["etapa concluída"]
 
     checar()
+    assert len(consumos) == 70
+    assert sum(recibo["input_tokens"] for recibo in consumos) == 1_400_000
 
 
 
