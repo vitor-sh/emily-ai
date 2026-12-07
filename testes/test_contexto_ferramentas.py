@@ -166,3 +166,21 @@ def test_saida_extensa_vai_resumida_desde_o_primeiro_envio_com_original_recupera
     assert len(curto["content"]) < len(texto) / 4
     arquivo = payload["contexto_saida"].split()[2].rstrip(".")
     assert contexto_chat.recover(arquivo)["trechos"][0]["mensagem"] == str(json.dumps(par[1], ensure_ascii=False))[:12000]
+
+
+
+def test_voltas_com_logs_extensos_nao_acumulam_recibos_no_prompt(tmp_path, monkeypatch):
+    import contexto_chat
+    from contexto_ferramentas import compactar_trilha, recibos_para_modelo
+    from saida_ferramentas import normalizar_pares
+
+    monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
+    trilha = [{"role": "user", "content": "Valide sem alterar a API"}]
+    for numero in range(26):
+        log = f"Código de saída: 0\nTeste {numero}\n" + "log completo de compilação e teste!\n" * 1400
+        chamada, resultado = _troca(numero, log)
+        trilha.extend([chamada, *recibos_para_modelo([resultado], contexto_chat.arquivar_verificado)])
+        trilha = compactar_trilha(trilha, contexto_chat.arquivar_verificado)
+        assert contexto_chat.estimate(trilha) < 6000
+        assert normalizar_pares(trilha) == trilha
+    assert len(list(tmp_path.glob("*.json"))) >= 26

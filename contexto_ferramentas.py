@@ -81,13 +81,15 @@ def compactar_trilha(mensagens, arquivar):
             i += 1
         if ids == recibos:
             blocos.append((inicio, i, estimate(mensagens[inicio:i])))
-    if not blocos or (len(blocos) <= 9 and sum(b[2] for b in blocos) <= 7500):
+    # Aguenta algumas rodadas antes de reescrever o prefixo para o cache.
+    # Se o contexto continuar crescendo, reduza ao miolo recente entre podas.
+    if not blocos or (len(blocos) <= 5 and sum(b[2] for b in blocos) <= 4800):
         return mensagens
 
     recentes = []
     tokens = 0
     for bloco in reversed(blocos):
-        if recentes and (len(recentes) == 4 or tokens + bloco[2] > 4000):
+        if recentes and (len(recentes) == 3 or tokens + bloco[2] > 2600):
             break
         recentes.append(bloco)
         tokens += bloco[2]
