@@ -5951,7 +5951,8 @@ def conversar_com_ferramentas(
                         # Só o executor pode preencher uma pendência objetiva.
                         revisao = {"continuar": True, "desfecho": "continuar"}
                     elif (turno_codigo and not faltas_codigo
-                          and (not pendente_anterior or (pedidos_da_retomada and plano_atual))
+                          and (not pendente_anterior or (pedidos_da_retomada
+                               and (plano_atual or meta_pendente.get("evidencia_local"))))
                           and resposta_direta_de_codigo
                           and trabalho_codigo.verificacao_local_concluida(
                               ident_codigo, pedidos_da_retomada + "\n" + pedido_cru)):

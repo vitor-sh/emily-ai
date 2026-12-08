@@ -429,6 +429,21 @@ def test_fim_de_codigo_local_exige_revisao_e_respeita_entregas_adicionais(tmp_pa
     assert not tc.verificacao_local_concluida(turno, "Corrija o código sem erros e publique a release.")
 
 
+def test_trabalho_documental_verificado_pode_concluir_e_deixa_ponto_de_retomada(tmp_path):
+    ident = "documentacao-local-verificada"
+    arquivo = tmp_path / "README.md"
+    tc.registrar_edicao(ident, [arquivo], "ponto", str(tmp_path))
+    assert tc.pendencias(ident) == []
+    assert tc.evidencia_local(ident)["arquivos_editados"] == [str(arquivo)]
+
+    retomado = "documentacao-local-retomada"
+    tc.restaurar_evidencia_local(retomado, tc.evidencia_local(ident))
+    assert not tc.revisao_local_confirmada(retomado)
+    tc.registrar_comando(retomado, "python -B agenda_cli.py exemplo.json --json", True, True, pasta=tmp_path)
+    tc.registrar_revisao(retomado, [str(tmp_path)])
+    assert tc.verificacao_local_concluida(retomado, "Atualize o README e confira o exemplo.")
+
+
 def test_busca_direta_pagina_preserva_escopo_e_respeita_git(tmp_path):
     import subprocess
     from programacao_ambiente import buscar_no_projeto

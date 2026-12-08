@@ -59,6 +59,7 @@ _APENAS_LISTAGEM = re.compile(r"(?:^|\s)(?:--help|-h|--version|--collect-only|--
 @dataclass
 class Turno:
     plano: List[dict] = field(default_factory=list)
+    arquivos_editados: List[str] = field(default_factory=list)
     codigo_editado: List[str] = field(default_factory=list)
     verificado_depois_da_edicao: bool = False
     falhas_de_verificacao: int = 0
@@ -95,8 +96,10 @@ def e_codigo(caminho: str) -> bool:
 
 def registrar_edicao(ident: str, caminhos, ponto: Optional[str] = None, raiz: str = "") -> None:
     t = turno(ident)
-    codigo = [str(c) for c in caminhos if e_codigo(c)]
-    if codigo:
+    editados = [str(c) for c in caminhos]
+    if editados:
+        t.arquivos_editados = list(dict.fromkeys([*t.arquivos_editados, *editados]))
+        codigo = [c for c in editados if e_codigo(c)]
         t.codigo_editado = list(dict.fromkeys([*t.codigo_editado, *codigo]))
         t.revisao_local += 1
         t.verificado_depois_da_edicao = False
@@ -153,7 +156,7 @@ def registrar_comando(ident: str, comando: str, ok: bool, terminou: bool, *,
                        revisao: int | None = None, pasta: Path | None = None) -> None:
     """Só aceita a saída do processo que iniciou na revisão ainda em trabalho."""
     t = turno(ident)
-    if (not t.codigo_editado or not terminou or not e_verificacao(comando)
+    if (not t.arquivos_editados or not terminou or not e_verificacao(comando)
             or (revisao is not None and t.revisao_local != revisao)):
         return
     if t.raizes_editadas and pasta is not None:
@@ -195,6 +198,7 @@ def evidencia_local(ident: str) -> dict:
     if t is None or not t.revisao_local:
         return {}
     return {
+        "arquivos_editados": t.arquivos_editados,
         "codigo_editado": t.codigo_editado, "revisao": t.revisao_local,
         "raizes": sorted(t.raizes_editadas), "pontos": t.pontos,
     }
@@ -205,6 +209,8 @@ def restaurar_evidencia_local(ident: str, evidencia) -> None:
         return
     t = turno(ident)
     t.codigo_editado = [c for c in evidencia.get("codigo_editado", []) if isinstance(c, str)]
+    t.arquivos_editados = [c for c in evidencia.get("arquivos_editados", t.codigo_editado)
+                          if isinstance(c, str)]
     t.raizes_editadas = {r for r in evidencia.get("raizes", []) if isinstance(r, str)}
     t.pontos = {r: i for r, i in evidencia.get("pontos", {}).items()
                 if isinstance(r, str) and isinstance(i, str)}
@@ -225,6 +231,8 @@ def restaurar_ponto_local(ident: str, ponto: str) -> None:
         return
     t.codigo_editado = [c for c in t.codigo_editado
                         if not any(Path(c).is_relative_to(raiz) for raiz in raizes)]
+    t.arquivos_editados = [c for c in t.arquivos_editados
+                           if not any(Path(c).is_relative_to(raiz) for raiz in raizes)]
     t.raizes_editadas.difference_update(raizes)
     t.raizes_verificadas.difference_update(raizes)
     for raiz in raizes:
@@ -301,7 +309,7 @@ _PROIBICAO = re.compile(
 
 def revisao_local_confirmada(ident: str) -> bool:
     t = _turnos.get(ident)
-    return bool(t and t.codigo_editado and t.verificado_depois_da_edicao
+    return bool(t and t.arquivos_editados and t.verificado_depois_da_edicao
                 and t.pontos and t.diff_revisado and not t.sessoes_com_edicao
                 and all(p["estado"] == "concluido" for p in t.plano))
 

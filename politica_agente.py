@@ -73,11 +73,12 @@ PROMPT += "\n" + PESQUISA_DIRETA
 REVISAO_CONCLUSAO = """
 Use um único objeto JSON com desfecho e, se precisar corrigir o rascunho, texto.
 desfecho é continuar, concluido, aguardando_usuario, bloqueado, cancelado ou conversa.
-Se houver captura direcionada bem-sucedida e ainda faltar outra ação, explique essa ação
-em proxima_acao e copie em trecho_do_pedido a frase exata do pedido atual que a autoriza.
-Para um teste simples já verificado, devolva concluido com a evidência existente.
-Inclua apenas os campos de evidência exigidos pelo desfecho. pendencias é uma lista curta.
-concluido exige evidência do objetivo inteiro e pendencias vazias; preparação não é conclusão.
+Para concluido, inclua evidencia_conclusao com o resultado observado que comprova o
+objetivo inteiro e use pendencias=[]. Esses nomes são os campos lidos pelo executor.
+Exemplo de estrutura: {"desfecho":"concluido","evidencia_conclusao":"Resultado observado",
+"pendencias":[],"texto":null}. Use a evidência existente de um teste já verificado.
+Para continuar, diga em proxima_acao o que ainda falta fazer e copie em trecho_do_pedido
+a frase humana que exige essa ação. Preparação sozinha não é uma conclusão.
 aguardando_usuario exige dependencia_humana=true e motivo_parada explicando a decisão
 indispensável, seus efeitos e por que não há parte independente viável. Pedir reconfirmação
 para ações autorizadas ou preferência rotineira não satisfaz esse critério: use continuar.
@@ -298,7 +299,6 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "alterado basta em mudanças simples. Não exija suíte completa, testes redundantes ou "
              "nova inspeção visual se a evidência atual já cobre a mudança e não há risco pendente. "
              "Você revisa um rascunho antes de entregá-lo. "
-             'Exemplo de resposta mínima: {"desfecho":"continuar"}. '
              "Uma explicação isolada e uma interrupção não encerram o trabalho pendente. "
              "Considere o objetivo autorizado no histórico, não só a última frase. "
              "Use desfecho=continuar SOMENTE quando o usuário solicitou uma ação ainda viável "
@@ -324,7 +324,12 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
             **({"recuperacao": RecuperacaoRede(
                 300, cancelamento=cancelamento), "cancelamento": cancelamento}
                if cancelamento is not None else {}))
-        obj = normalizar_revisao(json.loads(_texto(resposta)))
+        declarada = json.loads(_texto(resposta))
+        obj = normalizar_revisao(declarada)
+        if obj["continuar"] and declarada.get("desfecho") == "concluido" and not declarada.get("pendencias"):
+            # Falta de um campo é falha do parecer. Refaça a revisão, em vez
+            # de pedir ao executor que volte a executar uma tarefa já feita.
+            raise ValueError("parecer concluído sem o campo evidencia_conclusao")
         corrigido = obj.get("texto")
         if corrigido is None:
             if obj.get("continuar") is True:

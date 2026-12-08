@@ -246,6 +246,31 @@ def test_revisor_aceita_desfecho_sem_repetir_rascunho(monkeypatch):
     assert len(chamadas) == 1
 
 
+def test_conclusao_sem_campo_de_evidencia_refaz_a_revisao(monkeypatch):
+    import llm
+    import politica_agente
+
+    respostas = iter([
+        '{"desfecho":"concluido","pendencias":[]}',
+        '{"desfecho":"concluido","evidencia_conclusao":"A saída foi conferida"}',
+    ])
+    chamadas = []
+
+    def revisar(mensagens, **_kw):
+        chamadas.append(mensagens[0]["content"])
+        return next(respostas)
+
+    monkeypatch.setattr(llm, "chamar", revisar)
+    resultado = politica_agente.revisar_resposta(
+        "Confira o exemplo.", "A saída do exemplo foi conferida.", [], "conversa",
+    )
+
+    assert resultado["tarefa_encerrada"]
+    assert resultado["texto"] == "A saída do exemplo foi conferida."
+    assert len(chamadas) == 2
+    assert all("evidencia_conclusao" in mensagem for mensagem in chamadas)
+
+
 def test_conversa_nao_depende_do_revisor_por_ferramenta_antiga(monkeypatch):
     import llm, politica_agente as p
     monkeypatch.setattr(llm, 'chamar', lambda *a, **k: pytest.fail('revisor chamado'))
