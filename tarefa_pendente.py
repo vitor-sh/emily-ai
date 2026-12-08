@@ -101,7 +101,6 @@ def restore(key, history):
                     _resumo_acoes(lista) +
                     '\nSão observações de uma execução incompleta. Confira o pedido humano no histórico. '
                     'Use contexto_recuperar com archive se faltar um fato específico do registro. '
-                    'Consulte status da sessão de programação para reutilizar testes e conferências da revisão atual; a interrupção não invalida evidências aprovadas. '
                     'Não retome se o usuário cancelou, mudou o objetivo ou pediu apenas explicação.'}
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -133,7 +132,7 @@ def _orientacao(meta):
     if plano:
         partes.append('Plano no momento da parada: ' + '; '.join(
             f"[{p.get('estado')}] {p.get('passo')}" for p in plano[:12])
-            + '. Recoloque esse plano com atualizar_plano e siga do passo que não estava concluído.')
+            + '. O plano foi recuperado. Siga do primeiro passo em aberto.')
     if meta.get('interrompido'):
         partes.append('A execução foi parada pelo Vitor: só continue se a mensagem atual dele pedir para continuar.')
     return ('\n' + '\n'.join(partes)) if partes else ''

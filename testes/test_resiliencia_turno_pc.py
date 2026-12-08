@@ -111,6 +111,9 @@ def test_trilha_preserva_falas_e_atividade_de_todas_as_retomadas(tmp_path, monke
     ]
     conversas.marcar_turno_parado(cid, antes)
     conversas.acrescentar(cid, "user", conversas.PEDIDO_RETOMAR_TURNO)
+    assert conversas.atividade_da_retomada(cid) == [
+        {"ferramenta": "ler_arquivo", "situacao_anterior": "Concluída"},
+    ]
     edicao = {"tipo": "ferramenta", "nome": "aplicar_patch", "situacao": "Concluída"}
     conversas.marcar_turno_parado(cid, [edicao])
     esperada = antes + [{"tipo": "complemento", "indice": 2}, edicao]

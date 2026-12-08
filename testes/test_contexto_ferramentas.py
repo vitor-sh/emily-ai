@@ -84,6 +84,22 @@ def test_revisor_conserva_edicao_teste_e_diff_apos_compactar():
     assert len(evidencias) == 9
 
 
+def test_revisor_sabe_que_a_pergunta_do_cartao_foi_concluida_antes_da_pausa():
+    from contexto_ferramentas import registro_para_revisao
+
+    falas = [{"role": "user", "content": "Antes de editar, me pergunte o título."},
+             {"role": "user", "content": "Saída JSON"}]
+    anterior = [
+        {"ferramenta": "perguntar_usuario_tarefa", "situacao_anterior": "Concluída"},
+        {"ferramenta": "aplicar_patch", "situacao_anterior": "Falhou"},
+    ]
+
+    registro = registro_para_revisao(falas, retomada=anterior)
+
+    assert registro[:2] == falas
+    assert json.loads(registro[-1]["content"]) == anterior[:1]
+
+
 def test_orcamento_reserva_entrada_e_saida_e_nao_vaza_entre_turnos(monkeypatch):
     import pytest
     import llm

@@ -5397,11 +5397,13 @@ def conversar_com_ferramentas(
     import trabalho_codigo
     pedido_codigo = pedido_cru
     pedidos_da_retomada = ""
+    atividade_da_retomada = ()
     if web_turno_cid():
         import conversas
         if pedido_cru == conversas.PEDIDO_RETOMAR_TURNO:
             pedidos_da_retomada = conversas.pedidos_da_retomada(web_turno_cid())
             pedido_codigo = pedidos_da_retomada or conversas.contexto_retomada(web_turno_cid()) or pedido_cru
+            atividade_da_retomada = conversas.atividade_da_retomada(web_turno_cid())
     turno_codigo = (canal == "emily_code" or memory_pool == "code"
                     or trabalho_codigo.parece_tarefa_de_codigo(pedido_codigo))
     mesa = mesa_ferramentas.mesa_geral(
@@ -5489,6 +5491,12 @@ def conversar_com_ferramentas(
     arquivo_do_checkpoint = None
     if pendente_anterior:
         turno.append(pendente_anterior)
+        if any(e["ferramenta"] in {"perguntar_usuario_tarefa", "code_perguntar"}
+               and e["situacao_anterior"] == "Concluída" for e in atividade_da_retomada):
+            turno.append({"role": "system", "content": (
+                "Há uma pergunta do cartão já concluída no trabalho interrompido. "
+                "A resposta do usuário está no histórico humano. Reutilize essa resposta; "
+                "abra outro cartão apenas se faltar uma nova decisão.")})
         meta_pendente = tarefa_pendente.meta_do_registro(pendente_anterior)
         arquivo_do_checkpoint = meta_pendente.get("arquivo_do_checkpoint")
         if not turno_codigo and any(meta_pendente.get(chave) for chave in (
@@ -5950,11 +5958,12 @@ def conversar_com_ferramentas(
                         revisao = {"continuar": False, "desfecho": "concluido",
                                    "tarefa_encerrada": True, "texto": texto_do_turno}
                     else:
-                        registro = registro_para_revisao(turno, motor.execucoes)
+                        registro = registro_para_revisao(turno, motor.execucoes, atividade_da_retomada)
                         if revisao_local:
                             registro.append(revisao_local)
                         revisao = politica_agente.revisar_se_preciso(
-                            pedido_cru, texto_do_turno, registro, rota_nome,
+                            (pedidos_da_retomada + "\n" + pedido_cru).strip(),
+                            texto_do_turno, registro, rota_nome,
                             execucoes=motor.execucoes,
                             pendente=bool(pendente_anterior) or bool(faltas_codigo),
                             pendencias_deterministicas=faltas_codigo,

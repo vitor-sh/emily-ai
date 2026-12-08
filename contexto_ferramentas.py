@@ -217,7 +217,7 @@ def _recibos_do_executor(execucoes):
     } for _, e in sorted(recentes.items())]
 
 
-def registro_para_revisao(mensagens, execucoes=()):
+def registro_para_revisao(mensagens, execucoes=(), retomada=()):
     """O verificador recebe fatos recentes, não a persona e logs brutos do agente."""
     from saida_ferramentas import truncar_meio
     from tarefa_pendente import MARKER as PENDENTE, acoes
@@ -233,6 +233,15 @@ def registro_para_revisao(mensagens, execucoes=()):
             (PENDENTE, "CONTEXTO COMPACTADO DA CONVERSA", _MARCADOR_TRILHA))
     ][-3:]
     evidencias = _recibos_do_executor(execucoes) or acoes(mensagens, limite=10)
+    if retomada:
+        # Mantém ao menos a confirmação de ações distintas do trecho parado.
+        por_ferramenta = {e["ferramenta"]: e for e in retomada
+                          if e["situacao_anterior"] == "Concluída"}
+        prioritarias = ("perguntar_usuario_tarefa", "code_perguntar", "aplicar_patch",
+                        "editar_arquivo", "revisar_mudancas", "executar_terminal")
+        historico = [por_ferramenta[nome] for nome in prioritarias if nome in por_ferramenta]
+        if historico:
+            contexto.append({"role": "tool", "content": json.dumps(historico, ensure_ascii=False)})
     if evidencias:
         contexto.append({"role": "tool", "content": json.dumps(evidencias, ensure_ascii=False)})
     return falas + contexto

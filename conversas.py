@@ -558,6 +558,18 @@ def pedidos_da_retomada(cid: str) -> str:
         return "\n".join(reversed(pedidos))
 
 
+def atividade_da_retomada(cid: str) -> list:
+    """Comprovantes do chat parado, antes de recriar o fluxo de ferramentas."""
+    with _lock:
+        c = _achar(cid) or {}
+        anterior = c.get("turno_para_retomada") or {}
+        return [
+            {"ferramenta": e["nome"], "situacao_anterior": e["situacao"]}
+            for e in anterior.get("trilha", [])
+            if e.get("tipo") == "ferramenta" and e.get("nome") and e.get("situacao")
+        ]
+
+
 def contexto_retomada(cid: str) -> str:
     """Resumo factual dos passos antes do crash, sem fingir que deram certo."""
     with _lock:
