@@ -387,6 +387,13 @@ class Motor:
 
     def _executar_uma(self, c) -> Execucao:
         argumentos = c.args()
+        if c.nome in {"contexto_recuperar", "contexto_ler_mensagem"} and (
+                str(argumentos.get("arquivo") or "") in self._contexto_execucao.get("trilhas_em_loop", ())):
+            return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
+                resultado=ferramentas.ResultadoFerramenta(
+                    texto=("Esta trilha contém resultados já observados neste turno. Para obter um fato novo, "
+                           "leia o arquivo original do projeto ou avance para a ação ou verificação atual."),
+                    ok=False, mudou=False, erro="trilha_em_loop"))
         bloqueio = ferramentas.bloqueio_navegador_pessoal(c.nome, argumentos, self._contexto_execucao)
         if bloqueio is not None:
             return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos, resultado=bloqueio)

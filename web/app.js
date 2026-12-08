@@ -2588,7 +2588,10 @@ function emilyRespostaFinal(texto, fontes = []) {
   let bolha = ESTADO.emilyAberta || ESTADO.emilyBolhaDoTurno;
   if (!bolha || !bolha.isConnected) bolha = null;
   const corpo = bolha && bolha.querySelector('.msg-corpo');
-  if (corpo) _apresentarTexto(corpo, t);
+  if (corpo) {
+    bolha.parentElement.appendChild(bolha);
+    _apresentarTexto(corpo, t);
+  }
   else { bolha = novaMsg('emily', ''); _apresentarTexto(bolha?.querySelector('.msg-corpo'),t); }
   fontesDaResposta(bolha, fontes);
   if (ESTADO.acoesFimTarefa?.length) {
@@ -2680,20 +2683,21 @@ const _NOME_BONITO = {
   ler_arquivos:             { rotulo: 'Lendo arquivos do projeto',   ico: ICO.codigo },
   inspecionar_projeto:      { rotulo: 'Inspecionando o projeto',      ico: ICO.pasta },
   programacao_finalizar_emily: { rotulo: 'Validando a atualização da Emily', ico: ICO.check },
-  contexto_ler_mensagem:    { rotulo: 'Relendo uma mensagem',         ico: ICO.cerebro },
+  contexto_ler_mensagem:    { rotulo: 'Consultando contexto',         ico: ICO.cerebro },
   comando_do_pc:            { rotulo: 'Rodando um comando no PC',     ico: ICO.terminal },
   trocar_monitor:           { rotulo: 'Trocando de monitor',          ico: ICO.monitor },
   controlar_luz:            { rotulo: 'Mexendo na luz',                 ico: ICO.lampada },
   controlar_tomada:         { rotulo: 'Mexendo na tomada',              ico: ICO.tomada },
   casa_estado:              { rotulo: 'Olhando a lâmpada e a tomada',   ico: ICO.lampada },
   agendar_casa:             { rotulo: 'Mexendo na agenda da casa',      ico: ICO.lampada },
-  contexto_recuperar:       { rotulo: 'Relendo a conversa',             ico: ICO.cerebro },
+  contexto_recuperar:       { rotulo: 'Consultando contexto',         ico: ICO.cerebro },
+  compactacao_contexto:    { rotulo: 'Otimizando a conversa',        ico: ICO.arquivo || ICO.cubo },
   desfazer_ultima_acao:     { rotulo: 'Desfazendo a última ação',       ico: ICO.refazer },
   definir_modo:             { rotulo: 'Trocando o modo',                ico: ICO.engrenagem },
   modo_bastidor:            { rotulo: 'Ajustando o modo bastidor',      ico: ICO.engrenagem },
   maximizar_app:            { rotulo: 'Maximizando a janela',           ico: ICO.monitor },
   minimizar_app:            { rotulo: 'Minimizando a janela',           ico: ICO.monitor },
-  perguntar_usuario_tarefa: { rotulo: 'Perguntando uma coisa',          ico: ICO.chat },
+  perguntar_usuario_tarefa: { rotulo: 'Pedindo uma resposta',          ico: ICO.chat },
   regras_do_servidor:       { rotulo: 'Lendo as regras do servidor',    ico: ICO.chat },
   estado_da_escuta_de_call: { rotulo: 'Vendo a escuta da call',         ico: ICO.voz },
   o_que_ouvi_na_call:       { rotulo: 'Lembrando o que ouvi na call',   ico: ICO.voz },
@@ -3034,28 +3038,51 @@ function _rolarProgressoPara(passos, el) {
   });
 }
 
-/* Agrupamento no estilo do Codex (tui/src/exec_cell: "Exploring/Explored"):
-   leituras, buscas e listagens seguidas viram UMA linha; comandos seguidos
-   viram outra. O detalhe de cada passo continua a um clique. */
+/* Cada bloco entre falas tem até três linhas, com os passos abertos sob demanda. */
 const _CATEGORIAS_PROGRESSO = {
-  leitura: ['ler_arquivo', 'procurar_no_pc', 'programacao_ler', 'programacao_buscar',
+  leitura: ['ler_arquivo', 'ler_arquivos', 'inspecionar_projeto', 'buscar_no_projeto',
+            'procurar_no_pc', 'programacao_ler', 'programacao_buscar',
             'programacao_arquivos', 'programacao_diff', 'programacao_comparar',
-            'programacao_listar', 'programacao_status', 'code_ler_arquivo', 'code_buscar',
-            'contexto_recuperar', 'contexto_ler_mensagem', 'lembrar_fatos',
+            'programacao_listar', 'code_ler_arquivo', 'code_buscar',
+            'lembrar_fatos',
             'github_ler_arquivo', 'github_listar_arquivos', 'github_ver_repo',
-            'nuvem_listar', 'nuvem_buscar', 'nuvem_ler', 'oracle_status', 'oracle_logs', 'oracle_eventos_android', 'buscar_ferramentas',
-            'abrir_ferramentas', 'processos_listar', 'analisar_disco', 'casa_estado'],
+            'nuvem_listar', 'nuvem_buscar', 'nuvem_ler', 'oracle_status', 'oracle_logs', 'oracle_eventos_android',
+            'processos_listar', 'analisar_disco', 'casa_estado'],
+  contexto: ['contexto_recuperar', 'contexto_ler_mensagem'],
+  ferramentas: ['buscar_ferramentas', 'abrir_ferramentas'],
+  revisao: ['revisar_mudancas', 'code_git_diff'],
+  testes: ['programacao_testar_mudanca', 'programacao_android'],
   edicao: ['editar_arquivo', 'aplicar_patch', 'restaurar_ponto', 'criar_arquivo_txt', 'criar_pasta', 'mover_arquivo',
            'copiar_arquivo', 'renomear_arquivo', 'extrair_arquivo', 'programacao_editar',
            'programacao_criar', 'programacao_atualizar', 'programacao_resolver',
            'code_editar_arquivo', 'code_criar_arquivo', 'github_escrever_arquivo'],
   terminal: ['executar_terminal', 'processo_ler', 'cancelar_terminal', 'descobrir_comando',
-             'programacao_executar', 'programacao_cancelar', 'programacao_ambiente', 'programacao_testar_mudanca',
-             'programacao_android', 'code_executar_terminal'],
+             'programacao_executar', 'programacao_status', 'programacao_cancelar',
+             'programacao_ambiente', 'code_executar_terminal'],
   pesquisa: ['pesquisar_internet', 'buscar_na_web'],
   tela: ['ver_tela', 'programacao_ver_imagem', 'programacao_previa', 'programacao_replay', 'capturar_tela',
          'traduzir_tela', 'ler_instrucoes_da_tela'],
   aplicacao: ['programacao_aplicar', 'programacao_publicar'],
+};
+const _ROTULOS_PROGRESSO = {
+  navegador: ['Usando o navegador', 'Usou o navegador'],
+  tela: ['Conferindo a tela', 'Conferiu a tela'],
+  edicao: ['Editando arquivos', 'Editou arquivos'],
+  terminal: ['Executando comandos', 'Executou comandos'],
+  leitura: ['Lendo arquivos', 'Leu arquivos'],
+  revisao: ['Revisando alterações', 'Revisou alterações'],
+  testes: ['Rodando testes', 'Rodou testes'],
+  contexto: ['Consultando contexto', 'Consultou contexto'],
+  ferramentas: ['Buscando ferramentas', 'Preparou ferramentas'],
+  compactacao_contexto: ['Otimizando a conversa', 'Conversa otimizada'],
+  atualizar_plano: ['Atualizando o plano', 'Atualizou o plano'],
+  perguntar_usuario_tarefa: ['Aguardando resposta', 'Resposta recebida'],
+  pesquisa: ['Pesquisando na web', 'Pesquisou na web'],
+  aplicacao: ['Aplicando alterações', 'Aplicou alterações'],
+  musica: ['Ajustando a música', 'Ajustou a música'],
+  discord: ['Usando o Discord', 'Usou o Discord'],
+  github: ['Usando o GitHub', 'Usou o GitHub'],
+  nuvem: ['Consultando a nuvem', 'Consultou a nuvem'],
 };
 const _CATEGORIA_DE = Object.fromEntries(Object.entries(_CATEGORIAS_PROGRESSO)
   .flatMap(([cat, nomes]) => nomes.map(n => [n, cat])));
@@ -3075,16 +3102,18 @@ function _categoriaProgresso(nome) {
 
 function _grupoProgresso(passos, nome) {
   const categoria = _categoriaProgresso(nome);
-  // Junta só com o grupo IMEDIATAMENTE acima. Um comentário no meio fecha o
-  // grupo: o que ela fez depois de comentar aparece embaixo do comentário,
-  // nunca puxado para cima dele.
-  const ultimo = passos.lastElementChild;
-  let grupo = ultimo?.classList.contains('grupo-ferramentas') && ultimo.dataset.categoria === categoria
-    ? ultimo : null;
+  const grupos = [];
+  for (let el = passos.lastElementChild; el; el = el.previousElementSibling) {
+    if (el.classList.contains('comentario-progresso')) break;
+    if (el.classList.contains('grupo-ferramentas')) grupos.push(el);
+  }
+  const ultimo = grupos[0];
+  const mesmoGrupo = passos.lastElementChild === ultimo && ultimo?.dataset.categoria === categoria;
+  let grupo = grupos.length >= 3 || mesmoGrupo ? ultimo : null;
   if (!grupo) {
     grupo = document.createElement('section'); grupo.className = 'grupo-ferramentas';
     grupo.dataset.categoria = categoria;
-    grupo.innerHTML = `<button class="grupo-linha" type="button" aria-expanded="false"><span class="progresso-icone-simbolo"></span><span class="progresso-rot"></span><span class="grupo-seta">⌄</span></button><div class="grupo-detalhes" hidden></div>`;
+    grupo.innerHTML = `<button class="grupo-linha" type="button" aria-expanded="false"><span class="progresso-icone-simbolo" aria-hidden="true"></span><span class="progresso-rot"></span><span class="grupo-seta" aria-hidden="true">⌄</span></button><div class="grupo-detalhes" hidden></div>`;
     grupo.querySelector('button').onclick = () => {
       const detalhe = grupo.querySelector('.grupo-detalhes'); detalhe.hidden = !detalhe.hidden;
       grupo.querySelector('button').setAttribute('aria-expanded', String(!detalhe.hidden));
@@ -3097,44 +3126,31 @@ function _grupoProgresso(passos, nome) {
 function _atualizarGruposProgresso(painel) {
   if (!painel?.querySelectorAll) return;
   painel.querySelectorAll('.grupo-ferramentas').forEach(grupo => {
-    const etapas = [...grupo.querySelectorAll('.passo')];
+    const etapas = [...grupo.querySelectorAll('.passo[data-nome]')];
     const ativa = etapas.filter(e => e.classList.contains('trabalhando')).at(-1);
     const ultima = ativa || etapas.at(-1); if (!ultima) return;
     grupo.classList.toggle('trabalhando', Boolean(ativa));
     grupo.classList.toggle('falhou', etapas.some(e => e.classList.contains('falhou')));
     const bonito = _nomeBonito(ultima.dataset.nome);
-    // Presente enquanto trabalha, passado quando acaba ("Lendo"/"Leu"),
-    // com a contagem: igual ao Exploring/Explored do Codex.
-    const titulos = {
-      navegador: ['Usando o navegador', 'Usou o navegador'],
-      tela: ['Conferindo a tela', 'Conferiu a tela'],
-      edicao: ['Editando arquivos', 'Editou arquivos'],
-      terminal: ['Rodando comandos', 'Rodou comandos'],
-      leitura: ['Lendo e procurando', 'Leu e procurou'],
-      pesquisa: ['Pesquisando na web', 'Pesquisou na web'],
-      aplicacao: ['Aplicando alterações', 'Aplicou alterações'],
-      musica: ['Mexendo na música', 'Mexeu na música'],
-      discord: ['Mexendo no Discord', 'Mexeu no Discord'],
-      github: ['Mexendo no GitHub', 'Mexeu no GitHub'],
-      nuvem: ['Mexendo na nuvem', 'Mexeu na nuvem'],
-    };
-    const contextos = [...new Set(etapas.map(e => e.dataset.contexto).filter(Boolean))];
-    const rotulo = grupo.querySelector('.progresso-rot');
-    const nomes = new Set(etapas.map(e => e.dataset.nome));
-    const par = titulos[grupo.dataset.categoria];
-    let texto;
-    if (etapas.length === 1 || (!par && nomes.size === 1)) {
-      texto = bonito.rotulo + (contextos.length === 1 ? ' · ' + contextos[0] : '');
-    } else {
-      texto = (par ? par[ativa ? 0 : 1] : bonito.rotulo) + ` · ${etapas.length}`;
-      // Até 3 alvos com nome curto aparecem: "Leu e procurou · 4 · app.js, estilo.css…"
-      const curtos = contextos.map(c => c.split('/').filter(Boolean).at(-1) || c).filter(c => c.length <= 40);
-      if (curtos.length) texto += ' · ' + curtos.slice(0, 3).join(', ') + (curtos.length > 3 ? '…' : '');
-    }
-    if (grupo.classList.contains('falhou')) texto += ' · houve uma falha';
-    rotulo.textContent = texto;
+    const par = _ROTULOS_PROGRESSO[_categoriaProgresso(ultima.dataset.nome)];
+    const falhou = ultima.classList.contains('falhou');
+    const texto = (par?.[ativa || falhou ? 0 : 1] || bonito.rotulo)
+      + (falhou ? ' · com atenção' : !ativa && !par ? ' · concluído' : '');
+    grupo.querySelector('.progresso-rot').textContent = texto;
+    grupo.querySelector('.grupo-linha').setAttribute('aria-label',
+      `${texto}. ${etapas.length} ${etapas.length === 1 ? 'ação' : 'ações'}.`);
     grupo.querySelector('.progresso-icone-simbolo').innerHTML = svg(bonito.ico,'ico');
   });
+}
+
+function _comentarioProgresso(texto) {
+  const el = document.createElement('article');
+  el.className = 'msg de-emily comentario-progresso';
+  const avatar = typeof _avatarEmily !== 'undefined' ? _avatarEmily : '';
+  const av = avatar ? `<span class="av"><img src="${esc(avatar)}" alt=""></span>` : `<span class="av av-progresso">${svg(ICO.chat)}</span>`;
+  el.innerHTML = `<header class="msg-autor">${av}<span>Emily</span></header><div class="msg-corpo"></div>`;
+  _desenharMarkdown($('.msg-corpo', el), texto);
+  return el;
 }
 
 function _criarProgresso() {
@@ -3323,13 +3339,17 @@ function progresso(fase, dados = {}) {
 
   if (fase === 'compactacao') {
     let el = passos.querySelector('.passo-contexto.trabalhando');
-    if (!el) { el = document.createElement('div'); el.className = 'passo fala passo-contexto';
-      el.innerHTML = `<span class="passo-fala-marca">${svg(ICO.arquivo || ICO.cubo)}</span><div class="passo-txt"><span class="passo-nota"></span></div>`;
-      passos.appendChild(el); painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'passo passo-contexto passo-salvo';
+      el.dataset.nome = 'compactacao_contexto';
+      _grupoProgresso(passos, el.dataset.nome).querySelector('.grupo-detalhes').appendChild(el);
+      painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
     }
     el.classList.toggle('trabalhando', !['concluido','erro','cancelada'].includes(dados.estado));
-    $('.passo-nota',el).textContent = dados.texto || 'Compactando contexto';
-    painel.dataset.ultimaFase = 'fala';
+    el.classList.toggle('falhou', ['erro','cancelada'].includes(dados.estado));
+    el.textContent = dados.texto || _nomeBonito(el.dataset.nome).rotulo;
+    painel.dataset.ultimaFase = 'ferramenta';
     if (dados.estado === 'erro') painel.dataset.falhas=String(Number(painel.dataset.falhas||0)+1);
     _atualizarResumoProgresso(painel); _rolarProgressoPara(passos,el);
   } else if (['reconectando', 'reconectado', 'erro_conexao', 'erro_modelo'].includes(fase)) {
@@ -3454,14 +3474,18 @@ function progresso(fase, dados = {}) {
       _rolarProgressoPara(passos, el);
     }
   } else if (fase === 'plano' && Array.isArray(dados.passos)) {
-    // Plano da tarefa (atualizar_plano): uma caixinha só, atualizada no lugar.
+    // O plano permanece acessível na linha da ferramenta que o atualizou.
     let el = passos.querySelector('.passo-plano');
     if (!el) {
       el = document.createElement('div');
       el.className = 'passo fala passo-plano';
-      passos.appendChild(el);
       painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
     }
+    const passo = $$('.passo[data-nome="atualizar_plano"]', passos).at(-1);
+    if (!passo) el.dataset.nome = 'atualizar_plano';
+    else if (passo !== el) delete el.dataset.nome;
+    (passo?.closest('.grupo-detalhes')
+      || _grupoProgresso(passos, 'atualizar_plano').querySelector('.grupo-detalhes')).appendChild(el);
     const marca = { concluido: '✓', em_andamento: '▸', pendente: '○' };
     el.innerHTML = `<span class="passo-fala-marca">${svg(ICO.check)}</span><div class="passo-txt">` +
       `<strong>Plano</strong>${dados.explicacao ? `<small>${esc(dados.explicacao)}</small>` : ''}` +
@@ -3489,12 +3513,7 @@ function progresso(fase, dados = {}) {
       ESTADO.falasProcesso.push(txt);
       painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
       painel.dataset.ultimaFase = 'fala';
-      const el = document.createElement('article');
-      el.className = 'msg de-emily comentario-progresso';
-      const avatar = typeof _avatarEmily !== 'undefined' ? _avatarEmily : '';
-      const av = avatar ? `<span class="av"><img src="${esc(avatar)}" alt=""></span>` : `<span class="av av-progresso">${svg(ICO.chat)}</span>`;
-      el.innerHTML = `<header class="msg-autor">${av}<span>Emily</span></header><div class="msg-corpo"></div>`;
-      _desenharMarkdown(el.querySelector('.msg-corpo'), txt);
+      const el = _comentarioProgresso(txt);
       passos.appendChild(el);
       _atualizarResumoProgresso(painel);
       _rolarProgressoPara(passos, el);
@@ -3637,9 +3656,9 @@ function aplicarStatus(estado, texto = '', textoPrefixo = '') {
   const e = String(estado || 'aguardando').toLowerCase();
   if (['pensando', 'ocupada', 'falando'].includes(e)) definirOcupada(true);
   else if (e === 'aguardando' || e === 'erro') definirOcupada(false);
-  box.dataset.e = e;
-  // O texto do status é o que o Python manda; sem ele, o rótulo do estado.
-  $('.status-txt', box).textContent = (e === 'falando' ? ROTULO.falando : (texto || ROTULO[e] || e));
+  box.dataset.estadoOriginal = e;
+  box.dataset.rotuloOriginal = e === 'falando' ? ROTULO.falando : (texto || ROTULO[e] || e);
+  _atualizarStatusTopo();
 
   if (e === 'falando') {
     digitando(false);
@@ -4075,9 +4094,10 @@ function mostrarTurnoPendente(cid, pendencia) {
     if (pendencia.trilha?.length) {
       const atividade = document.createElement('section');
       desenharTrilhaSalva(atividade, pendencia.trilha);
-      atividade.querySelector('details').open = true;
-      fluxo.appendChild(atividade);
-      (ESTADO.trechosAtividade ||= []).push(atividade);
+      if (atividade.childElementCount) {
+        fluxo.appendChild(atividade);
+        (ESTADO.trechosAtividade ||= []).push(atividade);
+      }
     }
     mostrarContinuarTurnoParado(cid);
     return;
@@ -4158,8 +4178,7 @@ function desenharHistorico(msgs) {
         if (m.trilha?.length) {
           const atividade = document.createElement('section');
           desenharTrilhaSalva(atividade, m.trilha);
-          atividade.querySelector('details').open = true;
-          alvo.appendChild(atividade);
+          if (atividade.childElementCount) alvo.appendChild(atividade);
         }
         return;
       }
@@ -4180,7 +4199,7 @@ function desenharHistorico(msgs) {
 }
 
 function desenharTrilhaSalva(el, trilha) {
-  if (!el || !Array.isArray(trilha) || !trilha.length || el.querySelector('.trilha-salva')) return;
+  if (!el || !Array.isArray(trilha) || !trilha.length || el.dataset.trilhaRenderizada) return;
   let trecho = [];
   for (const etapa of trilha) {
     if (etapa.tipo !== 'complemento') { trecho.push(etapa); continue; }
@@ -4194,20 +4213,27 @@ function desenharTrilhaSalva(el, trilha) {
     desenharTrilhaSalva(atividade, trecho);
     trecho = [];
   }
+  el.dataset.trilhaRenderizada = '1';
   if (!trecho.length) return;
-  const painel = document.createElement('details');
+  const painel = document.createElement('section');
   painel.className = 'trilha-salva';
-  const titulo = document.createElement('summary');
-  titulo.textContent = 'Histórico da tarefa';
-  const lista = document.createElement('ol');
-  trecho.forEach(etapa => {
-    const item = document.createElement('li');
-    item.textContent = etapa.tipo === 'fala' ? etapa.texto
-      : `${_nomeBonito(etapa.nome).rotulo} — ${etapa.situacao}`;
-    lista.appendChild(item);
-  });
-  painel.append(titulo, lista);
-  el.appendChild(painel);
+  painel.setAttribute('aria-label', 'Histórico da tarefa');
+  for (const etapa of trecho) {
+    if (etapa.tipo === 'fala') {
+      if (etapa.texto) painel.appendChild(_comentarioProgresso(etapa.texto));
+      continue;
+    }
+    const item = document.createElement('div');
+    const nome = etapa.nome || 'ferramenta';
+    item.className = 'passo passo-salvo';
+    item.dataset.nome = nome;
+    item.classList.toggle('falhou', !['Concluída', 'Concluído'].includes(etapa.situacao));
+    item.textContent = `${_nomeBonito(nome).rotulo} · ${etapa.situacao || 'Sem resultado confirmado'}`;
+    _grupoProgresso(painel, nome).querySelector('.grupo-detalhes').appendChild(item);
+  }
+  _atualizarGruposProgresso(painel);
+  if (el.classList.contains('msg')) el.before(painel);
+  else el.appendChild(painel);
 }
 
 async function novaConversa() {
@@ -4251,7 +4277,18 @@ function ajustarEntrada() {
 const _ICO_ENVIAR = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 const _ICO_PARAR = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>';
 
+function _atualizarStatusTopo() {
+  const box = $('#status');
+  if (!box) return;
+  const original = box.dataset.estadoOriginal || 'aguardando';
+  const ativo = ESTADO.turnoId && original === 'aguardando';
+  box.dataset.e = ativo || ESTADO.parando ? 'ocupada' : original;
+  $('.status-txt', box).textContent = ESTADO.parando ? 'Parando'
+    : ativo ? 'Trabalhando' : box.dataset.rotuloOriginal || 'Aguardando';
+}
+
 function _atualizarBotaoEnviar() {
+  _atualizarStatusTopo();
   const botaoParar = $('#btn-parar-tarefa');
   if (botaoParar) {
     botaoParar.hidden = !ESTADO.turnoId;

@@ -44,7 +44,8 @@ _VERIFICA = re.compile(
     r"|node\s+(?:--test\b|-e\s|(?:\"[^\"]+\.js\"|'[^']+\.js'|[^\s'\"-][^\s'\"]*\.js)(?:\s|$))"
     r"|(?:cargo|go|dotnet|mvn)\s+(?:test|build|check|clippy|vet|verify|package)\b"
     r"|gradlew?\s+.*(?:test|assemble|build|check|lint)"
-    r"|(?:python(?:3(?:\.\d+)?)?|py(?:\s+-3(?:\.\d+)?))\s+"
+    r"|(?:python(?:3(?:\.\d+)?)?|py(?:\s+-3(?:\.\d+)?)?)\s+"
+    r"(?:(?:-[BEIPsSuq]|-[WX]\s+\S+)\s+)*"
     r"(?:-m\s+(?:py_compile|compileall|pytest|unittest)\b|-c\s|"
     r"(?:\"[^\"]+\.py\"|'[^']+\.py'|[^\s'\"-][^\s'\"]*\.py)(?:\s|$))"
     r"|(?:bash|sh)\s+\S+\.sh(?:\s|$))",
@@ -119,6 +120,22 @@ def e_verificacao(comando: str) -> bool:
     for sufixo in (".exe", ".cmd", ".bat"):
         nome = nome.removesuffix(sufixo)
     return bool(_VERIFICA.match(nome + comando[executavel.end():]))
+
+
+def orientacao_verificacao_composta(ident: str, comando: str) -> str:
+    """Quando falta verificação, indique como obter o código de saída dela."""
+    t = _turnos.get(ident)
+    if not t or not t.codigo_editado or t.verificado_depois_da_edicao:
+        return ""
+    separadores = [m for m in _OPERADOR_SHELL.finditer(comando) if m.group(1)]
+    if not separadores:
+        return ""
+    limites = [0, *(m.end() for m in separadores)]
+    fins = [*(m.start() for m in separadores), len(comando)]
+    if any(e_verificacao(comando[a:b]) for a, b in zip(limites, fins)):
+        return ("\n\nA saída é do comando combinado. Para confirmar o teste na revisão atual, "
+                "rode a verificação em uma chamada própria, com o diretório do projeto no campo pasta.")
+    return ""
 
 
 def registrar_comando(ident: str, comando: str, ok: bool, terminou: bool, *,
@@ -249,7 +266,8 @@ def pendencias(ident: str) -> List[str]:
     if t.codigo_editado and not t.verificado_depois_da_edicao:
         faltas.append("você editou código (" + ", ".join(Path(c).name for c in t.codigo_editado[:4])
                       + ") e ainda não rodou nada que teste a mudança DEPOIS da última edição: rode "
-                      "os testes do projeto, um build, ou o próprio programa/trecho com executar_terminal")
+                      "um teste, build ou programa em uma chamada própria de executar_terminal, "
+                      "com a pasta explícita. Faça o diff e outras verificações em chamadas separadas")
     if t.codigo_editado and t.pontos and not t.diff_revisado:
         faltas.append("revise o diff do que mudou com revisar_mudancas antes de concluir")
     return faltas
@@ -270,12 +288,16 @@ _PROIBICAO = re.compile(
 )
 
 
-def verificacao_local_concluida(ident: str, pedido: str) -> bool:
+def revisao_local_confirmada(ident: str) -> bool:
     t = _turnos.get(ident)
     return bool(t and t.codigo_editado and t.verificado_depois_da_edicao
                 and t.pontos and t.diff_revisado and not t.sessoes_com_edicao
-                and all(p["estado"] == "concluido" for p in t.plano)
-                and not _EFEITO_ADICIONAL.search(_PROIBICAO.sub("", pedido or "")))
+                and all(p["estado"] == "concluido" for p in t.plano))
+
+
+def verificacao_local_concluida(ident: str, pedido: str) -> bool:
+    return (revisao_local_confirmada(ident)
+            and not _EFEITO_ADICIONAL.search(_PROIBICAO.sub("", pedido or "")))
 
 
 def mensagem_de_cobranca(ident: str) -> Optional[str]:
@@ -353,7 +375,8 @@ Se uma etapa permite avançar, faça a ação; atualize o plano junto de um marc
 gastar uma rodada só com o próximo item. Use contexto_recuperar para saídas arquivadas. Use sessão de programação quando precisar de uma cópia isolada,
 prévia ou atualização da própria Emily (programacao_iniciar com propria_emily=true).
 Na sessão, mantenha o mesmo ID, use programacao_ambiente, teste na revisão atual e espere
-programacao_status. Encerre prévias antes de aplicar. Confira conflitos e preserve alterações
+programacao_status. Para teste local via terminal, execute o teste em uma chamada própria
+com o diretório do projeto no campo pasta. Encerre prévias antes de aplicar. Confira conflitos e preserve alterações
 concorrentes. Para a própria Emily, finalize com programacao_finalizar_emily e publique somente
 quando autorizado. Só anuncie a release após o workflow publicar. Se precisar reiniciar, use
 o fluxo oficial e respeite a decisão do usuário. Em ajustes visuais, valide o comportamento

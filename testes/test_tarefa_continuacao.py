@@ -94,6 +94,45 @@ def test_rascunhos_repetidos_nao_substituem_a_acao_nem_exigem_novo_turno(agent):
     assert t.restore(':conversa-teste',m.historico) is None
 
 
+def test_revisao_recebe_confirmacao_atual_de_teste_e_diff(agent, monkeypatch):
+    run, _, _, requests = agent
+    import trabalho_codigo
+
+    monkeypatch.setattr(trabalho_codigo, "revisao_local_confirmada", lambda _: True)
+    resultado = run(
+        [0, "A alteração local foi testada e o diff foi revisado."],
+        [{"continuar": False, "tarefa_encerrada": True}],
+        pedido="Corrija a função e publique a release.",
+    )
+
+    assert resultado == "A alteração local foi testada e o diff foi revisado."
+    assert any("alterações locais testadas" in m.get("content", "") for m in requests[-1])
+    assert not trabalho_codigo.verificacao_local_concluida("qualquer", "publique a release")
+
+
+@pytest.mark.parametrize("entrega_externa", [False, True])
+def test_retomada_classifica_pelo_pedido_original(agent, monkeypatch, entrega_externa):
+    run, _, tarefa, requests = agent
+    import conversas
+    import trabalho_codigo
+
+    pedido = "Corrija a função e rode os testes."
+    if entrega_externa:
+        pedido += " Publique a release."
+    monkeypatch.setattr(conversas, "pedidos_da_retomada", lambda _cid: pedido)
+    monkeypatch.setattr(tarefa, "restore", lambda *_: {"role": "system", "content": tarefa.MARKER})
+    monkeypatch.setattr(trabalho_codigo, "revisao_local_confirmada", lambda _: True)
+    monkeypatch.setattr(trabalho_codigo, "plano_atual", lambda _: [
+        {"passo": "verificar a mudança", "estado": "concluido"},
+    ])
+    revisoes = [{"continuar": False, "tarefa_encerrada": True}] if entrega_externa else []
+
+    saida = run([0, "A versão local está verificada."], revisoes, pedido=conversas.PEDIDO_RETOMAR_TURNO)
+
+    assert saida == "A versão local está verificada."
+    assert len(requests) == 2
+
+
 def test_pendencia_deterministica_impede_sucesso_prematuro_e_perda_do_checkpoint(agent, monkeypatch):
     run,m,t,requests=agent
     import ferramentas as f
@@ -479,3 +518,30 @@ def test_replanejamento_circular_intervem_mesmo_com_resultados_de_consulta_novos
         resultado = run(etapas + [apos_intervencao, 92], [], pedido="Corrija a rotina.")
         assert "A tarefa voltou ao plano ou aos registros" in resultado
         assert pendencias.restore(":conversa-teste", m.historico)
+
+
+def test_releitura_das_proprias_saidas_intervem_sem_plano(agent, monkeypatch):
+    import re
+    import ferramentas
+
+    run, m, pendencias, chamadas = agent
+    ferramenta = ferramentas.CATALOGO['teste_etapa_continuacao']
+    monkeypatch.setattr(ferramenta, 'executar', lambda indice: f'Relatório {indice}\n' + 'Dados do projeto. ' * 500)
+    arquivos = []
+
+    def reler():
+        arquivo = next(re.search(r"Arquivo original: ([a-f0-9]{64})", msg['content'])[1]
+                       for msg in reversed(chamadas[-1]) if 'Arquivo original: ' in str(msg.get('content')))
+        arquivos.append(arquivo)
+        return 'contexto_recuperar', {"arquivo": arquivo, "consulta": "Relatório"}
+
+    def insistir():
+        assert any("Intervenção automática de estagnação" in msg.get('content', '') for msg in chamadas[-1])
+        return 'contexto_recuperar', {"arquivo": arquivos[-1], "consulta": f"Outra busca {len(chamadas)}"}
+
+    etapas = [passo for indice in range(5) for passo in (indice, reler)]
+    resultado = run(etapas + [insistir, insistir], [], pedido="Corrige a rotina da agenda local.")
+    assert len(set(arquivos)) == 5
+    assert any("Esta trilha contém resultados já observados" in mensagem.get('content', '') for mensagem in chamadas[-1])
+    assert "A tarefa voltou ao plano ou aos registros" in resultado
+    assert pendencias.restore(":conversa-teste", m.historico)

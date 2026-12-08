@@ -6143,6 +6143,9 @@ class JanelaEmily:
                 alvo, papel, texto, fontes=fontes,
                 requisicao_id=requisicao_id, anexos=anexos, **extra)
             if papel == "emily" and indice is not None:
+                mensagens = conversas.abrir(alvo)
+                if indice < len(mensagens) and mensagens[indice].get("texto") == texto:
+                    trilha = mensagens[indice].get("trilha", trilha)
                 self._push("mensagem_persistida", {"cid": alvo, "indice": indice, "trilha": trilha})
             elif papel == "user" and durante_tarefa and indice is not None:
                 self._push("msg", {"cid": alvo, "autor": "user", "texto": texto,

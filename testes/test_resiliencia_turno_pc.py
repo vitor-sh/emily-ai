@@ -66,11 +66,14 @@ def test_ponto_persistido_e_ack_idempotente(tmp_path, monkeypatch):
     assert ponto["passo"] == "criar arquivo"
     assert ponto["conferir_acao"] is True
     assert len(conversas.abrir(cid)) == 1
-    conversas.acrescentar(cid, "user", "Continue")
+    conversas.acrescentar(cid, "user", "Use UTF-8", durante_tarefa=True)
+    conversas.acrescentar(cid, "user", conversas.PEDIDO_RETOMAR_TURNO)
     assert "confirme o estado antes de repetir" in conversas.contexto_retomada(cid)
+    assert conversas.pedidos_da_retomada(cid) == "Criar arquivo\nUse UTF-8"
     conversas.acrescentar(cid, "emily", "Arquivo criado.")
     assert conversas.turno_pendente(cid) is None
     assert conversas.contexto_retomada(cid) == ""
+    assert conversas.pedidos_da_retomada(cid) == ""
     conversas.recarregar()
 
 
@@ -92,6 +95,35 @@ def test_conversa_casual_nao_mostra_wifi_ao_aguardar_resposta(tmp_path, monkeypa
     assert conversas.turno_pendente_visivel(cid) is None
     conversas.recarregar()
 
+
+def test_trilha_preserva_falas_e_atividade_de_todas_as_retomadas(tmp_path, monkeypatch):
+    import conversas
+
+    monkeypatch.setattr(conversas, "ARQUIVO", tmp_path / "retomadas.json")
+    conversas.recarregar()
+    cid = conversas.criar("Corrigir agenda")
+    conversas.acrescentar(cid, "user", "Corrija a agenda")
+    conversas.acrescentar(cid, "user", "Preserve os acentos", durante_tarefa=True)
+    antes = [
+        {"tipo": "fala", "texto": "Encontrei o arquivo."},
+        {"tipo": "complemento", "indice": 1},
+        {"tipo": "ferramenta", "nome": "ler_arquivo", "situacao": "Concluída"},
+    ]
+    conversas.marcar_turno_parado(cid, antes)
+    conversas.acrescentar(cid, "user", conversas.PEDIDO_RETOMAR_TURNO)
+    edicao = {"tipo": "ferramenta", "nome": "aplicar_patch", "situacao": "Concluída"}
+    conversas.marcar_turno_parado(cid, [edicao])
+    esperada = antes + [{"tipo": "complemento", "indice": 2}, edicao]
+    assert conversas.turno_pendente(cid)["trilha"] == esperada
+
+    conversas.acrescentar(cid, "user", conversas.PEDIDO_RETOMAR_TURNO)
+    conversas.acrescentar(cid, "emily", "Tudo testado.", trilha=[
+        {"tipo": "ferramenta", "nome": "executar_terminal", "situacao": "Concluída"},
+    ])
+    conversas.recarregar()
+    trilha = conversas.abrir(cid)[-1]["trilha"]
+    assert trilha[:-1] == esperada + [{"tipo": "complemento", "indice": 3}]
+    assert trilha[-1]["nome"] == "executar_terminal"
 
 def test_regeneracao_interrompida_tambem_deixa_ponto_de_retomada(tmp_path, monkeypatch):
     import conversas
@@ -163,7 +195,7 @@ def test_falha_do_modelo_mantem_pedido_e_mostra_erro(monkeypatch):
                         lambda *_a, **_k: (_ for _ in ()).throw(
                             llm.ErroTransporte("connection timeout")))
     monkeypatch.setattr(ferramentas, "esquemas_com_dominios", lambda *_a, **_k: [])
-    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda _extra="": [])
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda _extra="", **_kw: [])
     monkeypatch.setattr(modelo, "_promessa_pendente_consumir", lambda: "")
     eventos = []
     anterior = list(modelo.historico)

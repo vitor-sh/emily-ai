@@ -167,6 +167,48 @@ async function testarEnvio() {
   w.$('.pergunta-atalho').click();
   w.$('.pergunta-chat').click();
   assert.equal(w.perguntaNoComposer('chat').id, 'p', 'só o botão de resposta vincula o compositor');
+
+  fluxo.innerHTML = '';
+  w.ESTADO.progresso = null;
+  w.definirOcupada = () => {};
+  w.novaMsg('user', 'Mantém também o total ignorado', {indice: 1});
+  w.eval(app.slice(app.indexOf('function mostrarContinuarTurnoParado('), app.indexOf('async function novaConversa(')));
+  w.mostrarTurnoPendente('chat-ativo', {parado: true, trilha: [
+    {tipo:'fala', texto:'Estou lendo o projeto.'}, {tipo:'complemento', indice:1},
+  ]});
+  assert.match(fluxo.firstElementChild.textContent, /Estou lendo o projeto/);
+  const retomar = w.$('.continuar-turno-parado button');
+  assert.equal(retomar.textContent, 'Continuar');
+  w.tenta = async (metodo, cid) => {
+    assert.equal(metodo, 'continuar_turno_parado');
+    assert.equal(cid, 'chat-ativo');
+    return true;
+  };
+  await retomar.onclick();
+  assert.equal(w.$('.continuar-turno-parado'), null);
+
+  // Ao reabrir, falas da Emily e do Vitor continuam entre as mesmas ações.
+  fluxo.innerHTML = '';
+  w.novaMsg('user', 'corrija o CLI', {indice: 0});
+  w.novaMsg('user', 'preserva os acentos', {indice: 1});
+  const resposta = w.novaMsg('emily', 'Pronto, testei o CLI.', {indice: 2});
+  const etapa = nome => ({tipo: 'ferramenta', nome, situacao: 'Concluída'});
+  const trilha = [
+    etapa('ler_arquivos'), {tipo:'fala', texto:'Achei a função.'},
+    ...['aplicar_patch', 'executar_terminal', 'revisar_mudancas', 'contexto_recuperar'].map(etapa),
+    {tipo:'complemento', indice:1},
+    {tipo:'fala', texto:'Acrescentei um teste para os acentos.'},
+    etapa('executar_terminal'),
+  ];
+  w.desenharTrilhaSalva(resposta, trilha);
+  w.desenharTrilhaSalva(resposta, trilha);
+  assert.deepEqual(ordem(), ['user:corrija o CLI', '', 'user:preserva os acentos', 'trilha-salva', 'msg de-emily']);
+  const antesDoComplemento = fluxo.children[1];
+  assert.equal(w.$$('.grupo-ferramentas', antesDoComplemento).length, 4);
+  assert.equal(w.$$('.passo-salvo', antesDoComplemento).length, 5);
+  assert.match(antesDoComplemento.textContent, /Achei a função/);
+  assert.match(resposta.previousElementSibling.textContent, /Acrescentei um teste/);
+  assert.doesNotMatch(resposta.textContent, /Acrescentei um teste/);
   dom.window.close();
   console.log('ok: texto, anexos e indicador durante tarefa');
 }

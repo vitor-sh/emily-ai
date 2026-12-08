@@ -1635,6 +1635,10 @@ def _executar_terminal(comando: str, confirmado: bool = False, entrada: str = ""
         if texto == terminal.MSG_REAVALIAR:
             return ResultadoFerramenta(texto=texto, ok=False, mudou=False, erro="instrucao_nova")
         return recusa(texto)
+    if turno and ao_resultado is None and texto.startswith("Código de saída: 0\n"):
+        orientacao = trabalho_codigo.orientacao_verificacao_composta(turno, comando)
+        if orientacao:
+            return consulta(texto + orientacao)
     return consulta(texto) if ao_resultado is not None else texto
 
 

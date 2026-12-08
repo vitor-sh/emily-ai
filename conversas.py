@@ -459,8 +459,6 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
         fontes_ok = _fontes_validas(fontes) if papel == "emily" else []
         if fontes_ok:
             mensagem["fontes"] = fontes_ok
-        if papel == "emily" and trilha:
-            mensagem["trilha"] = trilha
         c["mensagens"].append(mensagem)
         if papel == "user" and durante_tarefa:
             pass  # a tarefa em andamento continua sendo o turno pendente
@@ -477,7 +475,12 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
                 "situacao": "em andamento", "conferir_acao": False,
                 "quando": time.time(), "etapas": [], "tarefa": False,
             }
+            if texto == PEDIDO_RETOMAR_TURNO and _pendencia_e_tarefa(anterior):
+                c["turno_pendente"]["indice_retomada"] = len(c["mensagens"]) - 1
         elif papel == "emily":
+            atividade = _trilha_com_retomada(c, trilha)
+            if atividade:
+                mensagem["trilha"] = atividade
             c.pop("turno_pendente", None)
             c.pop("turno_para_retomada", None)
             c.pop("_galhos_antes_regen", None)
@@ -526,6 +529,33 @@ def turno_pendente_visivel(cid: str) -> Optional[dict]:
 
 
 PEDIDO_RETOMAR_TURNO = "Continue a tarefa anterior. Confira o estado atual antes de repetir qualquer ação."
+
+
+def _trilha_com_retomada(conversa, trilha):
+    """Mantém os passos anteriores à retomada separados pela mensagem que a iniciou."""
+    atual = conversa.get("turno_pendente") or {}
+    anterior = conversa.get("turno_para_retomada") or {}
+    indice = atual.get("indice_retomada")
+    antigos = anterior.get("trilha")
+    if type(indice) is int and isinstance(antigos, list) and antigos:
+        return (antigos + [{"tipo": "complemento", "indice": indice}] + (trilha or []))[-200:]
+    return trilha or []
+
+
+def pedidos_da_retomada(cid: str) -> str:
+    """Recupera as falas do usuário do turno parado, inclusive os complementos."""
+    with _lock:
+        c = _achar(cid) or {}
+        if not _pendencia_e_tarefa(c.get("turno_para_retomada")):
+            return ""
+        pedidos = []
+        for mensagem in reversed(c.get("mensagens", [])):
+            if mensagem.get("papel") != "user":
+                break
+            texto = mensagem.get("texto", "")
+            if texto and texto != PEDIDO_RETOMAR_TURNO:
+                pedidos.append(texto)
+        return "\n".join(reversed(pedidos))
 
 
 def contexto_retomada(cid: str) -> str:
@@ -591,7 +621,7 @@ def marcar_turno_parado(cid: str, trilha: list) -> None:
         c = _achar(cid)
         pendente = (c or {}).get("turno_pendente")
         if isinstance(pendente, dict):
-            pendente.update(parado=True, trilha=trilha)
+            pendente.update(parado=True, trilha=_trilha_com_retomada(c, trilha))
             _salvar()
 
 

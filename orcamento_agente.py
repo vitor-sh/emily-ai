@@ -47,12 +47,12 @@ def _linhas_inspecao(comando, texto):
             for linha in linhas if linha.strip()}
 
 
-def evidencias_do_lote(execucoes, *, codigo=False):
+def evidencias_do_lote(execucoes, *, codigo=False, arquivos_do_turno=()):
     """Falhas e consultas de espera não renovam o orçamento de progresso."""
     evidencias = []
     aguardando = False
     for execucao in execucoes:
-        if execucao.repetida or not execucao.resultado.ok:
+        if execucao.repetida or getattr(execucao, "escalonou", False) or not execucao.resultado.ok:
             continue
         nome = execucao.nome
         texto = execucao.resultado.texto or ""
@@ -63,6 +63,8 @@ def evidencias_do_lote(execucoes, *, codigo=False):
             # Alterar o tamanho ou filtro da mesma página não produz avanço.
             try:
                 arquivo = argumentos["arquivo"]
+                if arquivo in arquivos_do_turno:
+                    continue  # São resultados que já foram entregues neste turno.
                 dados = json.loads(texto)
                 if nome == "contexto_recuperar":
                     paginas = [(linha["indice"], 0) for linha in dados["trechos"]]
@@ -158,7 +160,7 @@ class OrcamentoAgente:
             self.sem_avanco += 1
         return avancou
 
-    def observar_plano(self, execucoes, plano, arquivos_da_trilha, *, ja_tinha_plano):
+    def observar_plano(self, execucoes, plano, arquivos_do_turno, *, ja_tinha_plano):
         """Detecta replanejamento em círculo mesmo com novas saídas de leitura."""
         from trabalho_codigo import e_verificacao
 
@@ -170,12 +172,11 @@ class OrcamentoAgente:
             args = e.argumentos or {}
             if e.nome == "atualizar_plano":
                 repetiu_apoio |= ja_tinha_plano
-            elif e.nome == "contexto_recuperar":
+            elif e.nome in {"contexto_recuperar", "contexto_ler_mensagem"}:
                 # A compactação do mesmo turno gera novos identificadores.
-                # Reler o início dessas trilhas sem filtro volta ao mesmo trabalho.
+                # Uma nova página ou filtro ainda revisita observações do mesmo turno.
                 arquivo = args.get("arquivo")
-                repetiu_apoio |= (isinstance(arquivo, str) and arquivo in arquivos_da_trilha
-                                  and not args.get("inicio") and not args.get("consulta"))
+                repetiu_apoio |= isinstance(arquivo, str) and arquivo in arquivos_do_turno
             elif e.resultado.ok and not e.repetida:
                 if e.nome == "executar_terminal":
                     marco |= ((e.resultado.texto or "").startswith("Código de saída: 0\n")
@@ -183,7 +184,7 @@ class OrcamentoAgente:
                 elif (e.nome in {"aplicar_patch", "editar_arquivo"}
                       or e.nome.startswith(("programacao_", "pc_programacao_"))):
                     marco |= bool(e.resultado.mudou)
-        if marco or not plano or concluidos == len(plano):
+        if marco:
             self._apoio_sem_marco = 0
         elif repetiu_apoio:
             self._apoio_sem_marco += 1

@@ -90,14 +90,14 @@ def test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno():
     plano = [{"passo": "Corrigir a rotina", "estado": "em_andamento"}]
     arquivos = {str(i) for i in range(5)}
     recuperacao = NS(nome="contexto_recuperar", argumentos={})
-    for arquivo in arquivos:
-        recuperacao.argumentos = {"arquivo": arquivo, "consulta": "alarme", "inicio": 0}
+    for i in range(10):
+        recuperacao.argumentos = {"arquivo": f"arquivo-anterior-{i}", "consulta": "alarme", "inicio": 0}
         orcamento.observar_plano([recuperacao], plano, arquivos, ja_tinha_plano=True)
     assert not orcamento.interromper()
 
     for arquivo in arquivos:
-        recuperacao.argumentos = {"arquivo": arquivo, "inicio": 0}
-        orcamento.observar_plano([recuperacao], plano, arquivos, ja_tinha_plano=True)
+        recuperacao.argumentos = {"arquivo": arquivo, "consulta": "alarme", "inicio": 3}
+        orcamento.observar_plano([recuperacao], [], arquivos, ja_tinha_plano=False)
         orcamento.registrar([arquivo])
     assert orcamento.interromper()
 

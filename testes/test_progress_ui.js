@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'estilo.css'), 'utf8');
 
 assert.match(app, /p\.className = 'progresso trabalhando aberto'/, 'trilha começa aberta durante a tarefa');

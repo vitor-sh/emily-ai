@@ -7,7 +7,7 @@ const w=dom.window;
 w.ICO=new Proxy({},{get:(_,name)=>String(name)});w.ICO_GITHUB='github';w.svg=()=>'<svg></svg>';w.esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 w.$=(s,r=w.document)=>r.querySelector(s);w.$$=(s,r=w.document)=>Array.from(r.querySelectorAll(s));
 w.ESTADO={tela:'chat',progresso:null,falasProcesso:[]};
-for(const name of ['irPara','emilyFecha','restaurarAberturaAutomaticaNavegador','_renderBolha','rolarSePerto','abrirPainelNavegador'])w[name]=()=>{};
+for(const name of ['irPara','emilyFecha','restaurarAberturaAutomaticaNavegador','_renderBolha','rolarSePerto','abrirPainelNavegador','definirOcupada'])w[name]=()=>{};
 w.digitando=ligado=>{if(!ligado)w.document.querySelector('#digitando')?.remove();};
 // Usa o mesmo renderer Markdown do chat, não um substituto do teste.
 const md=app.slice(app.indexOf('const _COD_NOME ='),app.indexOf('function _temMarkdown'));
@@ -23,7 +23,7 @@ for(let i=0;i<5;i++){
  w.progresso('resultado',{nome:'programacao_editar',ok:i!==2,resultado:i===2?'falhou':'alterado'});
 }
 let groups=w.document.querySelectorAll('.grupo-ferramentas');assert.equal(groups.length,1);assert.equal(groups[0].querySelectorAll('.passo').length,5);assert.ok(groups[0].classList.contains('falhou'));
-assert.ok(groups[0].querySelector('.grupo-detalhes').hidden);assert.equal(w.getComputedStyle(groups[0].querySelector('.grupo-linha .progresso-rot')).fontSize,'14px');
+assert.ok(groups[0].querySelector('.grupo-detalhes').hidden);assert.equal(w.getComputedStyle(groups[0].querySelector('.grupo-linha .progresso-rot')).fontSize,'13px');
 assert.equal(w.getComputedStyle(groups[0].querySelector('.grupo-detalhes .passo-ativo')).display,'none');
 w.progresso('fala',{texto:'Achei a causa; vou testar o **segundo seletor**.'});
 w.progresso('ferramenta',{nome:'programacao_editar',args:{arquivo:'web/app.js'}});
@@ -43,14 +43,24 @@ w.progresso('fim');w.progresso('inicio');
 function step(nome){w.progresso('ferramenta',{nome});w.progresso('resultado',{nome,ok:true,resultado:'ok'});}
 step('navegador_interno_abrir');step('navegador_interno_ler');step('navegador_interno_clicar');
 assert.equal(w.document.querySelectorAll('.grupo-ferramentas').length,1);
-assert.equal(w.document.querySelector('.grupo-linha .progresso-rot').textContent,'Usando o navegador');
-for(let i=0;i<12;i++) step('categoria_'+i);
-assert.equal(w.document.querySelectorAll('.grupo-ferramentas').length,6);
+assert.equal(w.document.querySelector('.grupo-linha .progresso-rot').textContent,'Usou o navegador');
+step('ler_arquivos');
+w.progresso('ferramenta',{nome:'executar_terminal',args:{comando:'comando com detalhes privados'}});
+groups=w.document.querySelectorAll('.grupo-ferramentas');
+assert.equal(groups[2].querySelector('.progresso-rot').textContent,'Executando comandos');
+assert.doesNotMatch(groups[2].querySelector('.progresso-rot').textContent,/privados/);
+w.progresso('resultado',{nome:'executar_terminal',ok:true});
+assert.equal(groups[2].querySelector('.progresso-rot').textContent,'Executou comandos');
+for(let i=0;i<9;i++) step('categoria_'+i);
+step('contexto_recuperar');
+assert.equal(w.document.querySelectorAll('.grupo-ferramentas').length,3);
 assert.equal(w.document.querySelectorAll('.passo').length,15,'detalhes de todas as execuções preservados');
-assert.equal(w.document.querySelectorAll('.grupo-ferramentas')[5].dataset.categoria,'categoria_11');
+assert.equal(groups[2].querySelector('.progresso-rot').textContent,'Consultou contexto');
+groups[2].querySelector('button').click();
+assert.match(groups[2].querySelector('.grupo-detalhes').textContent,/comando com detalhes privados/);
 w.progresso('fala',{texto:'Agora vou conferir o resultado.'});
 for(let i=0;i<10;i++) step('outra_'+i);
-assert.equal(w.document.querySelectorAll('.grupo-ferramentas').length,12,'cada comentário ganha seis linhas próprias');
+assert.equal(w.document.querySelectorAll('.grupo-ferramentas').length,6,'cada trecho tem no máximo três linhas');
 assert.equal(w.document.querySelectorAll('.comentario-progresso').length,1);
 w.progresso('fim');assert.equal(w.document.querySelector('.progresso'),null);
 dom.window.close();console.log('ok: agrupamento, detalhes reais, avatar, Markdown, ordem e recolhimento');

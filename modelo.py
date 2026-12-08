@@ -5396,10 +5396,12 @@ def conversar_com_ferramentas(
     import mesa_ferramentas
     import trabalho_codigo
     pedido_codigo = pedido_cru
+    pedidos_da_retomada = ""
     if web_turno_cid():
         import conversas
         if pedido_cru == conversas.PEDIDO_RETOMAR_TURNO:
-            pedido_codigo = conversas.contexto_retomada(web_turno_cid()) or pedido_cru
+            pedidos_da_retomada = conversas.pedidos_da_retomada(web_turno_cid())
+            pedido_codigo = pedidos_da_retomada or conversas.contexto_retomada(web_turno_cid()) or pedido_cru
     turno_codigo = (canal == "emily_code" or memory_pool == "code"
                     or trabalho_codigo.parece_tarefa_de_codigo(pedido_codigo))
     mesa = mesa_ferramentas.mesa_geral(
@@ -5484,9 +5486,11 @@ def conversar_com_ferramentas(
         chave_tarefa = (owner_user_id + ':' + chat_code) if chat_code else ''
     ancora_tarefa = list(historico)
     pendente_anterior = tarefa_pendente.restore(chave_tarefa, ancora_tarefa)
+    arquivo_do_checkpoint = None
     if pendente_anterior:
         turno.append(pendente_anterior)
         meta_pendente = tarefa_pendente.meta_do_registro(pendente_anterior)
+        arquivo_do_checkpoint = meta_pendente.get("arquivo_do_checkpoint")
         if not turno_codigo and any(meta_pendente.get(chave) for chave in (
                 "so_navegador_interno", "sessoes_programacao", "evidencia_local")):
             motor._contexto_execucao["so_navegador_interno"] = True
@@ -5621,7 +5625,13 @@ def conversar_com_ferramentas(
         inicio_foco = 0
         foco_local = False
         abertas_no_foco = set()
-        arquivos_da_trilha = set()
+        arquivos_do_turno = set()
+
+        def arquivar_evidencia(mensagens):
+            arquivo = contexto_chat.arquivar_verificado(mensagens)
+            arquivos_do_turno.add(arquivo)
+            return arquivo
+
         ident_trabalho = motor._contexto_execucao["turno_id"]
         contexto_horario = turno[0].get("content") if turno and turno[0].get("role") == "system" else None
         chave_cache = llm.chave_cache_conversa(_chat_do_turno(canal))
@@ -5705,6 +5715,7 @@ def conversar_com_ferramentas(
                          str(m.get("content", "")).startswith("Checagem automática de rumo."))]
                 turno.append({"role": "system", "content": recado})
             ultima = orcamento.interromper()
+            motor._contexto_execucao["trilhas_em_loop"] = arquivos_do_turno if orcamento.replanejamento_circular else ()
             if ultima:
                 intervencoes_sem_avanco += 1
                 if intervencoes_sem_avanco > 2:
@@ -5762,8 +5773,7 @@ def conversar_com_ferramentas(
             catalogo_modelo = _catalogo_com_comentario(disponiveis, inicial=(volta == 0))
             catalogo_modelo = _filtrar_bloqueios_temporarios(
                 catalogo_modelo, motor.bloqueios_temporarios)
-            turno = compactar_trilha(turno, contexto_chat.arquivar_verificado,
-                                     arquivos_da_trilha=arquivos_da_trilha)
+            turno = compactar_trilha(turno, arquivar_evidencia)
             turno, contexto_estado = contexto_chat.prepare(
                 turno, catalogo_modelo, contexto_cfg.modelo, contexto_cfg.max_tokens or 10000,
                 key=cid_interativo or "normal", progress=on_progresso, cancelamento=sinal_geracao,
@@ -5786,6 +5796,17 @@ def conversar_com_ferramentas(
                     # definitiva no executor continua valendo para cada tentativa.
                     max_saida = espaco_saida
             mensagens_modelo = turno
+            revisao_local = None
+            if trabalho_codigo.revisao_local_confirmada(ident_trabalho):
+                revisao_local = {"role": "system", "content": (
+                    "Estado confirmado pelas ferramentas nesta revisão: alterações locais testadas, "
+                    "diff revisado e nenhuma etapa aberta no plano. Isso comprova o trabalho local "
+                    "e substitui cobranças antigas do teste e do diff. Se não houver uma exigência "
+                    "específica do usuário sem evidência, entregue a resposta final com os resultados.")}
+                mensagens_modelo = [m for m in mensagens_modelo
+                                    if not (m["role"] == "system"
+                                            and str(m.get("content", "")).startswith("O rascunho foi retido:"))]
+                mensagens_modelo.append(revisao_local)
             if motor._contexto_execucao["so_navegador_interno"]:
                 mensagens_modelo = mensagens_modelo + [{"role": "system", "content": _NAVEGACAO_TRABALHO_LOCAL}]
             if plano_atual:
@@ -5921,13 +5942,17 @@ def conversar_com_ferramentas(
                     if faltas_codigo and resposta_direta_de_codigo:
                         # Só o executor pode preencher uma pendência objetiva.
                         revisao = {"continuar": True, "desfecho": "continuar"}
-                    elif (turno_codigo and not faltas_codigo and not pendente_anterior
+                    elif (turno_codigo and not faltas_codigo
+                          and (not pendente_anterior or (pedidos_da_retomada and plano_atual))
                           and resposta_direta_de_codigo
-                          and trabalho_codigo.verificacao_local_concluida(ident_codigo, pedido_cru)):
+                          and trabalho_codigo.verificacao_local_concluida(
+                              ident_codigo, pedidos_da_retomada + "\n" + pedido_cru)):
                         revisao = {"continuar": False, "desfecho": "concluido",
                                    "tarefa_encerrada": True, "texto": texto_do_turno}
                     else:
                         registro = registro_para_revisao(turno)
+                        if revisao_local:
+                            registro.append(revisao_local)
                         revisao = politica_agente.revisar_se_preciso(
                             pedido_cru, texto_do_turno, registro, rota_nome,
                             execucoes=motor.execucoes,
@@ -5990,6 +6015,15 @@ def conversar_com_ferramentas(
                     )
                     if cobranca:
                         instrucao_continuacao += "\n" + cobranca
+                    elif revisao_local and revisao.get("proxima_acao"):
+                        instrucao_continuacao = (
+                            "A revisão identificou este requisito como ainda sem evidência: "
+                            + str(revisao.get("trecho_do_pedido") or "")[:500]
+                            + "\nPróxima ação sugerida pela revisão: " + str(revisao["proxima_acao"])[:500]
+                            + ". Confira se ela continua necessária e autorizada pelo pedido atual.")
+                    turno = [m for m in turno if not (m.get("role") == "system" and
+                             str(m.get("content", "")).startswith(
+                                ("O rascunho foi retido:", "A revisão identificou este requisito")))]
                     turno.append({"role": "system", "content": instrucao_continuacao})
                     if descartavel or texto_emitido:
                         acumulador.descartar()
@@ -6095,7 +6129,7 @@ def conversar_com_ferramentas(
             print(f"[TEMPO] volta {volta + 1}: ferramentas rodaram em "
                   f"{time.monotonic() - _t_volta:.1f}s")
             recibos = mensagens_economicas(motor.mensagens(execucoes, integral=True), saidas_recebidas)
-            turno.extend(recibos_para_modelo(recibos, contexto_chat.arquivar_verificado, execucoes=execucoes))
+            turno.extend(recibos_para_modelo(recibos, arquivar_evidencia, execucoes=execucoes))
             if instrucao_nova():
                 usou_ferramenta = motor.usou_ferramenta
                 catalogo = motor.catalogo
@@ -6140,8 +6174,17 @@ def conversar_com_ferramentas(
             catalogo = motor.catalogo
             usou_ferramenta = motor.usou_ferramenta
             orcamento.observar_plano(execucoes, trabalho_codigo.plano_atual(ident_trabalho),
-                                     arquivos_da_trilha, ja_tinha_plano=bool(plano_atual))
-            evidencias, aguardando = evidencias_do_lote(execucoes, codigo=turno_codigo)
+                                     arquivos_do_turno, ja_tinha_plano=bool(plano_atual))
+            evidencias, aguardando = evidencias_do_lote(execucoes, codigo=turno_codigo,
+                                                       arquivos_do_turno=arquivos_do_turno)
+            # Permite ler o checkpoint na retomada. Consultá-lo novamente é
+            # apoio, como reler um arquivo de resultados criado nesta execução.
+            if arquivo_do_checkpoint and any(
+                    e.nome in {"contexto_recuperar", "contexto_ler_mensagem"}
+                    and e.resultado.ok and e.argumentos.get("arquivo") == arquivo_do_checkpoint
+                    for e in execucoes):
+                arquivos_do_turno.add(arquivo_do_checkpoint)
+                arquivo_do_checkpoint = None
             if orcamento.registrar(evidencias, aguardando=aguardando):
                 forcadas = 0
                 if not orcamento.replanejamento_circular:

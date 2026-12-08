@@ -7,7 +7,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def revisao_isolada(monkeypatch):
     import politica_agente
-    monkeypatch.setattr(politica_agente, "revisar_resposta", lambda p,t,m,r:
+    monkeypatch.setattr(politica_agente, "revisar_resposta", lambda p, t, m, r, cancelamento=None:
         {"continuar": "não carregou direito" in t, "texto": t})
 
 
@@ -130,7 +130,7 @@ def test_clique_perto_do_limite_ganha_leitura_de_confirmacao(monkeypatch):
                         chamadas.append(kw) or next(fluxos))
     monkeypatch.setattr(ferramentas, "executar_estruturado", lambda *_a, **_kw:
                         ferramentas.ResultadoFerramenta("ok", ok=True, mudou=True))
-    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a:
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a, **_kw:
                         [{"role": "system", "content": "Teste"}])
     monkeypatch.setattr(modelo, "_emitir_fala", lambda *_a, **_kw: None)
     monkeypatch.setattr(modelo, "_falar_aviso", lambda *_a, **_kw: None)
@@ -188,7 +188,7 @@ def test_tarefa_nao_encerra_quando_modelo_admite_resultado_parcial(
     monkeypatch.setattr(llm, "chamar_com_ferramentas", chamar)
     monkeypatch.setattr(ferramentas, "executar_estruturado", lambda *_a, **_kw:
                         ferramentas.ResultadoFerramenta("Site aberto", ok=True, mudou=True))
-    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a: [
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a, **_kw: [
         {"role": "system", "content": "Teste"}])
     monkeypatch.setattr(modelo, "_emitir_fala", lambda *_a, **_kw: None)
     monkeypatch.setattr(modelo, "_falar_aviso", lambda *_a, **_kw: None)

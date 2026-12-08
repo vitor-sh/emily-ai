@@ -149,12 +149,35 @@ def test_ponto_fora_de_git_guarda_cada_arquivo(tmp_path, monkeypatch):
     ("rg pytest", False), ("Write-Output 'npm test'", False), ("pytest; echo ok", False),
     ("python -m pytest | Tee-Object teste.log", False),
     ("py -3.13 -m pytest", True), ("npm.cmd run lint", True),
+    ("py -B -m unittest -v", True), ("py -3.13 -B -I -m unittest", True),
+    ("python -X utf8 -B agenda_cli.py exemplo.json", True),
+    ("py -B -m unittest; Write-Output ok", False),
     ("python -c 'print(1); print(2)'", True),
     (r'& ".venv\Scripts\python.exe" -m pytest', True),
     ("python -m pytest --collect-only", False), ("python -m pip install pasta.py", False),
 ])
 def test_o_que_conta_como_verificacao(cmd, conta):
     assert tc.e_verificacao(cmd) is conta
+
+
+def test_terminal_registra_py_b_e_orienta_separar_comandos(monkeypatch, tmp_path):
+    import ferramentas
+    import terminal
+
+    ident = "validacao-terminal-composta"
+    tc.registrar_edicao(ident, [str(tmp_path / 'agenda.py')], raiz=str(tmp_path))
+
+    def simular_terminal(*args, **kw):
+        if callback := kw.get('ao_resultado'):
+            callback(0)
+        return "Código de saída: 0\nTempo: 0s\nSaída:\nOK", True
+
+    monkeypatch.setattr(terminal, 'executar', simular_terminal)
+    agrupado = ferramentas._executar_terminal("py -B -m unittest -v; Write-Output ok", turno=ident, pasta=str(tmp_path))
+    assert "uma chamada própria" in agrupado.texto
+    assert not tc.turno(ident).verificado_depois_da_edicao
+    separado = ferramentas._executar_terminal("py -B -m unittest -v", turno=ident, pasta=str(tmp_path))
+    assert separado.ok and tc.turno(ident).verificado_depois_da_edicao
 
 
 def test_portao_cobra_teste_plano_e_revisao_e_libera_depois():

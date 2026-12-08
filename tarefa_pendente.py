@@ -95,11 +95,12 @@ def restore(key, history):
                 return None  # edição/regeneração não retoma o ramo abandonado
             lista = (data.get('acoes') or [])[-12:]
             referencia = {'archive': data['archive']}
-            return {'role': 'system', 'meta': data.get('meta') or {},
+            return {'role': 'system', 'meta': dict(data.get('meta') or {},
+                                                   arquivo_do_checkpoint=data['archive']),
                     'content': MARKER + json.dumps(referencia, ensure_ascii=False) + _orientacao(data.get('meta') or {}) +
                     _resumo_acoes(lista) +
                     '\nSão observações de uma execução incompleta. Confira o pedido humano no histórico. '
-                    'Use contexto_recuperar com archive para consultar o registro completo. '
+                    'Use contexto_recuperar com archive se faltar um fato específico do registro. '
                     'Consulte status da sessão de programação para reutilizar testes e conferências da revisão atual; a interrupção não invalida evidências aprovadas. '
                     'Não retome se o usuário cancelou, mudou o objetivo ou pediu apenas explicação.'}
         except (OSError, ValueError, KeyError, TypeError):
