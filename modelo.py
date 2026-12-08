@@ -5950,7 +5950,7 @@ def conversar_com_ferramentas(
                         revisao = {"continuar": False, "desfecho": "concluido",
                                    "tarefa_encerrada": True, "texto": texto_do_turno}
                     else:
-                        registro = registro_para_revisao(turno)
+                        registro = registro_para_revisao(turno, motor.execucoes)
                         if revisao_local:
                             registro.append(revisao_local)
                         revisao = politica_agente.revisar_se_preciso(

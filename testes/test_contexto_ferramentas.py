@@ -57,6 +57,33 @@ def test_revisor_recebe_recibos_sem_reenviar_logs_e_persona():
     assert len(json.dumps(registro)) < 1000 and "persona" not in json.dumps(registro)
 
 
+def test_revisor_conserva_edicao_teste_e_diff_apos_compactar():
+    from contexto_ferramentas import registro_para_revisao
+    from ferramentas import ResultadoFerramenta
+    from laco_ferramentas import Execucao
+
+    def recibo(nome, texto, args=None, mudou=False):
+        return Execucao(nome=nome, id_chamada=nome, argumentos=args or {},
+                       resultado=ResultadoFerramenta(texto, ok=True, mudou=mudou))
+
+    execucoes = [
+        recibo("aplicar_patch", "README.md editado", mudou=True),
+        recibo("executar_terminal", "Código de saída: 0\nExemplo confere",
+               {"comando": "@'\nassert 1 == 1\n'@ | python -B -"}),
+        recibo("revisar_mudancas", "Diff do README.md"),
+    ] + [recibo("ler_arquivo", f"Consulta posterior {i}") for i in range(20)]
+    mensagens = [{"role": "user", "content": "Documente o exemplo e confira o diff."}]
+
+    evidencias = json.loads(registro_para_revisao(mensagens, execucoes)[-1]["content"])
+
+    assert [e["ferramenta"] for e in evidencias[:3]] == [
+        "aplicar_patch", "executar_terminal", "revisar_mudancas",
+    ]
+    assert evidencias[0]["mudou"] is True
+    assert "Exemplo confere" in evidencias[1]["resultado"]
+    assert len(evidencias) == 9
+
+
 def test_orcamento_reserva_entrada_e_saida_e_nao_vaza_entre_turnos(monkeypatch):
     import pytest
     import llm

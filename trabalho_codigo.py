@@ -37,6 +37,10 @@ _EXT_CODIGO = {".py", ".js", ".ts", ".tsx", ".jsx", ".kt", ".kts", ".java", ".go
 # Uma busca por "pytest" ou uma pipeline cujo último comando passa não serve.
 _OPERADOR_SHELL = re.compile(r"""'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|([;&|<>\r\n])""")
 _PRIMEIRO_ARGUMENTO = re.compile(r"""^(?:'([^']+)'|"([^"]+)"|([^\s'"]+))(?=\s|$)""")
+_PYTHON = r"(?:python(?:3(?:\.\d+)?)?|py(?:\s+-3(?:\.\d+)?)?)\s+(?:(?:-[BEIPsSuq]|-[WX]\s+\S+)\s+)*"
+_PYTHON_STDIN = re.compile(_PYTHON + r"-$", re.IGNORECASE)
+_ENTRADA_POWERSHELL = re.compile(r"@'\r?\n(?P<codigo>.+?)\r?\n'@[ \t]*\|[ \t]*(?P<comando>[^\r\n]+)",
+                               re.DOTALL)
 _VERIFICA = re.compile(
     r"^(?:(?:pytest|tox|nox|tsc|eslint|ruff|mypy|flake8|pylint|shellcheck|ctest|"
     r"jest|vitest|mocha|make)(?:\s|$)"
@@ -44,8 +48,7 @@ _VERIFICA = re.compile(
     r"|node\s+(?:--test\b|-e\s|(?:\"[^\"]+\.js\"|'[^']+\.js'|[^\s'\"-][^\s'\"]*\.js)(?:\s|$))"
     r"|(?:cargo|go|dotnet|mvn)\s+(?:test|build|check|clippy|vet|verify|package)\b"
     r"|gradlew?\s+.*(?:test|assemble|build|check|lint)"
-    r"|(?:python(?:3(?:\.\d+)?)?|py(?:\s+-3(?:\.\d+)?)?)\s+"
-    r"(?:(?:-[BEIPsSuq]|-[WX]\s+\S+)\s+)*"
+    r"|" + _PYTHON +
     r"(?:-m\s+(?:py_compile|compileall|pytest|unittest)\b|-c\s|"
     r"(?:\"[^\"]+\.py\"|'[^']+\.py'|[^\s'\"-][^\s'\"]*\.py)(?:\s|$))"
     r"|(?:bash|sh)\s+\S+\.sh(?:\s|$))",
@@ -108,6 +111,13 @@ def registrar_edicao(ident: str, caminhos, ponto: Optional[str] = None, raiz: st
 
 def e_verificacao(comando: str) -> bool:
     comando = (comando or "").strip()
+    entrada = _ENTRADA_POWERSHELL.fullmatch(comando)
+    if entrada:
+        # Um texto literal alimenta um único processo. Outra linha de
+        # fechamento no corpo pode indicar comandos depois da primeira entrada.
+        if re.search(r"^'@", entrada["codigo"], re.MULTILINE):
+            return False
+        comando = entrada["comando"].strip()
     if comando.startswith("& "):  # Operador de chamada do PowerShell, sem pipeline.
         comando = comando[2:].lstrip()
     if any(m.group(1) for m in _OPERADOR_SHELL.finditer(comando)):
@@ -119,7 +129,8 @@ def e_verificacao(comando: str) -> bool:
     nome = nome.replace("\\", "/").rsplit("/", 1)[-1].lower()
     for sufixo in (".exe", ".cmd", ".bat"):
         nome = nome.removesuffix(sufixo)
-    return bool(_VERIFICA.match(nome + comando[executavel.end():]))
+    normalizado = nome + comando[executavel.end():]
+    return bool(_PYTHON_STDIN.fullmatch(normalizado) if entrada else _VERIFICA.match(normalizado))
 
 
 def orientacao_verificacao_composta(ident: str, comando: str) -> str:

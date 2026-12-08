@@ -184,7 +184,40 @@ def compactar_trilha(mensagens, arquivar):
         return mensagens
 
 
-def registro_para_revisao(mensagens):
+def _recibos_do_executor(execucoes):
+    from saida_ferramentas import truncar_meio
+    from trabalho_codigo import e_verificacao
+
+    recentes = {}
+    marcos = {}
+    for indice in range(len(execucoes) - 1, -1, -1):
+        e = execucoes[indice]
+        if e.repetida or e.escalonou or e.nome in LEITURAS_CONTEXTO | {"atualizar_plano"}:
+            continue
+        if len(recentes) < 6:
+            recentes[indice] = e
+        if not e.resultado.ok:
+            continue
+        if e.nome == "revisar_mudancas":
+            marcos.setdefault("revisao", (indice, e))
+        elif e.nome in {"perguntar_usuario_tarefa", "code_perguntar"}:
+            marcos.setdefault("resposta_usuario", (indice, e))
+        elif e.nome == "executar_terminal" and e_verificacao(e.argumentos.get("comando", "")):
+            if (e.resultado.texto or "").startswith("Código de saída: 0\n"):
+                marcos.setdefault("verificacao", (indice, e))
+        elif e.resultado.mudou:
+            marcos.setdefault("alteracao", (indice, e))
+    recentes.update(marcos.values())
+    return [{
+        "ferramenta": e.nome,
+        "argumentos": truncar_meio(json.dumps(e.argumentos, ensure_ascii=False, default=str), 100),
+        "resultado": truncar_meio(e.resultado.texto or "", 160),
+        "ok": e.resultado.ok,
+        "mudou": e.resultado.mudou,
+    } for _, e in sorted(recentes.items())]
+
+
+def registro_para_revisao(mensagens, execucoes=()):
     """O verificador recebe fatos recentes, não a persona e logs brutos do agente."""
     from saida_ferramentas import truncar_meio
     from tarefa_pendente import MARKER as PENDENTE, acoes
@@ -199,7 +232,7 @@ def registro_para_revisao(mensagens):
         if isinstance(m.get("content"), str) and m["content"].startswith(
             (PENDENTE, "CONTEXTO COMPACTADO DA CONVERSA", _MARCADOR_TRILHA))
     ][-3:]
-    evidencias = acoes(mensagens, limite=10)
+    evidencias = _recibos_do_executor(execucoes) or acoes(mensagens, limite=10)
     if evidencias:
         contexto.append({"role": "tool", "content": json.dumps(evidencias, ensure_ascii=False)})
     return falas + contexto
