@@ -184,6 +184,12 @@ def main() -> int:
     exe = RAIZ / "dist" / "Emily" / "Emily.exe"
     if not exe.is_file():
         raise RuntimeError("PyInstaller não gerou Emily.exe")
+    # aplicar_local.py compara a fonte com o commit de que este exe saiu.
+    commit = subprocess.run(["git", "-C", str(RAIZ), "rev-parse", "HEAD"],
+                            capture_output=True, text=True)
+    if commit.returncode == 0:
+        (exe.parent / "_internal" / ".emily-build-commit").write_text(
+            commit.stdout.strip(), encoding="utf-8")
     if not (exe.parent / "_internal" / "playwright-browsers").is_dir():
         raise RuntimeError("Chromium do Playwright não entrou no pacote")
     for obrigatorio in ("emilyimage.png", "web/index.html", "web/acesso.html",
