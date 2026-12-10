@@ -210,6 +210,65 @@ def wikipedia_mais_vistas(idioma: str = "pt", limite: int = 15) -> List[dict]:
 
 
 # ═════════════════════════════════════════════════════════════════
+# BUSCA DO KIRO (gateway local, Windows)
+# ═════════════════════════════════════════════════════════════════
+
+_KIRO_URL = os.getenv("EMILY_KIRO_BUSCA_URL", "http://127.0.0.1:20135/v1/messages")
+
+
+def _chave_kiro() -> str:
+    chave = os.getenv("EMILY_KIRO_GATEWAY_KEY", "")
+    if chave or os.name != "nt":
+        return chave
+    try:
+        from dotenv import dotenv_values
+        local = os.getenv("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+        return dotenv_values(os.path.join(local, "Emily", "KiroGateway", ".env")).get(
+            "PROXY_API_KEY") or ""
+    except Exception:  # noqa: BLE001 - fonte grátis nunca derruba a pesquisa
+        return ""
+
+
+def kiro_busca(consulta: str, limite: int = 10) -> List[dict]:
+    """Links da busca do Kiro, de graça. Traz muitos sites com trechos curtos.
+
+    Usa o web_search nativo do gateway, que chama a busca direto, sem gastar uma
+    resposta do modelo. Os trechos são curtos (uma ou duas frases), por isso o
+    pipeline lê depois as páginas mais relevantes (_enriquecer_via_http).
+    """
+    chave = _chave_kiro()
+    if not chave:
+        return []
+    try:
+        r = requests.post(_KIRO_URL, timeout=(3, 12), headers={
+            "x-api-key": chave, "anthropic-version": "2023-06-01",
+            "content-type": "application/json"}, json={
+            "model": "kr/claude-haiku-4.5", "max_tokens": 1024,
+            "tools": [{"type": "web_search_20250305", "name": "web_search"}],
+            "messages": [{"role": "user", "content": consulta[:400]}]})
+        r.raise_for_status()
+        blocos = r.json().get("content") or []
+    except (requests.RequestException, ValueError) as e:
+        _log(f"Kiro (busca) indisponível: {e}")
+        return []
+    saida = []
+    for bloco in blocos:
+        if bloco.get("type") != "web_search_tool_result":
+            continue
+        for item in bloco.get("content") or []:
+            url = str(item.get("url") or "")
+            if not url.startswith(("http://", "https://")):
+                continue
+            idade = str(item.get("page_age") or "")
+            saida.append(_fonte(url, str(item.get("title") or url),
+                                str(item.get("encrypted_content") or item.get("snippet") or ""),
+                                "Kiro", "" if idade in ("", "None") else idade))
+            if len(saida) >= limite:
+                return saida
+    return saida
+
+
+# ═════════════════════════════════════════════════════════════════
 # HACKER NEWS
 # ═════════════════════════════════════════════════════════════════
 

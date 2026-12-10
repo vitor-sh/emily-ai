@@ -107,6 +107,18 @@ foram revertidas para o critério do Fedora:
   pesquisa rápida encurtada, "uma fonte basta") foram revertidas para o
   comportamento do Fedora. Continua só o teto de chamadas da Brave por
   pesquisa, que protege a cota grátis de cerca de 1.000 chamadas por mês.
+- **Pesquisa unificada.** A busca do Kiro (`fontes_extras.kiro_busca`) roda de
+  graça junto com a Brave. Ela usa o `web_search` nativo do gateway, que chama
+  a busca direto, sem gastar uma resposta do modelo. O Kiro acha cerca de 10
+  sites com uma ou duas frases cada. A Brave acha 2 ou 3 com trechos longos.
+  `pesquisa._ler_paginas_kiro` lê as páginas que só o Kiro achou (2, 3 ou 5,
+  conforme a profundidade) e garante a elas lugar no resultado. Muitos sites de
+  jogos respondem 403 do Cloudflare para leitura sem navegador, então nem toda
+  página abre. Desliga com `EMILY_PESQUISA_KIRO=0` no `.env`. Se o gateway
+  estiver fora, a pesquisa segue só com a Brave.
+- O leitor de páginas andava em círculo quando um site redirecionava `/pagina`
+  para `/pagina/`, porque a validação de endereço tirava a barra de novo. Agora
+  `_validar_url_publica` devolve o endereço original.
 
 Ao mexer no laço, desconfie de qualquer trava nova que conte leituras, consultas
 ou respostas como falta de avanço. Foi esse tipo de trava, empilhado, que

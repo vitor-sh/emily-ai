@@ -251,7 +251,12 @@ def _validar_url_publica(url: str) -> str:
     for endereco in enderecos:
         if not ipaddress.ip_address(endereco).is_global:
             raise ValueError("URL aponta para rede local ou reservada")
-    return canonica
+    # Devolve o endereço original (sem fragmento), não a forma canônica. A
+    # canônica tira a barra final, e um site que redireciona /pagina para
+    # /pagina/ fazia o leitor andar em círculo até desistir (10/12/2026).
+    original = urlsplit((url or "").strip())
+    return urlunsplit((original.scheme.lower(), original.netloc.lower(),
+                       original.path or "/", original.query, ""))
 
 
 def _env_bool(nome: str, padrao: bool) -> bool:
@@ -734,6 +739,51 @@ def _enriquecer_via_http(fontes: dict[str, dict], perfil: dict,
                     fonte["origens"].append("HTTP invisível")
 
 
+PAGINAS_KIRO = {"rápida": 2, "normal": 3, "profunda": 5}
+
+
+def _ler_paginas_kiro(fontes: dict[str, dict], perfil: dict, query: str = "") -> None:
+    """Lê as páginas mais relevantes que só o Kiro achou.
+
+    O Kiro devolve uma ou duas frases por site. Sem ler a página, essas fontes
+    perdem na seleção para os trechos longos da Brave e os sites a mais somem.
+    Lê sempre, mesmo com a cobertura já suficiente: a ideia é juntar os sites
+    a mais do Kiro com o conteúdo da leitura.
+    """
+    termos = _termos_da_consulta(query)
+    candidatos = [f for f in fontes.values()
+                  if f.get("origens") == ["Kiro"] and len(f.get("conteudo", "")) < 900
+                  and _relevancia_fonte(f, termos)]
+    candidatos.sort(key=lambda f: _relevancia_fonte(f, termos), reverse=True)
+    dominios, escolhidos = set(), []
+    for fonte in candidatos:
+        if _dominio(fonte["url"]) not in dominios:
+            escolhidos.append(fonte)
+            dominios.add(_dominio(fonte["url"]))
+        if len(escolhidos) >= PAGINAS_KIRO.get(perfil["nome"], 3):
+            break
+    if not escolhidos:
+        return
+    limite = 4200 if perfil["nome"] == "profunda" else 2800
+    with ThreadPoolExecutor(max_workers=len(escolhidos)) as pool:
+        futuros = {pool.submit(_extrair_conteudo_pagina, f["url"], limite): f for f in escolhidos}
+        lidas = 0
+        for futuro in as_completed(futuros):
+            fonte = futuros[futuro]
+            try:
+                conteudo = futuro.result()
+            except Exception:  # noqa: BLE001 - página que não abre só fica de fora
+                conteudo = None
+            if conteudo:
+                fonte["conteudo"] = _juntar_trechos([fonte.get("conteudo", ""), conteudo], limite=6000)
+                fonte["origens"].append("HTTP invisível")
+                # Lugar garantido na seleção: sem isso as fontes longas da
+                # Brave fechavam a cobertura antes e a página lida sumia.
+                fonte["prioritaria"] = True
+                lidas += 1
+    print(f"[PESQUISA] Kiro: li {lidas} de {len(escolhidos)} página(s) achadas só por ele.")
+
+
 def _complementar_headless(query: str, perfil: dict,
                             fontes: dict[str, dict]) -> None:
     if not _env_bool("EMILY_PESQUISA_HEADLESS", True):
@@ -904,6 +954,11 @@ def _tarefas_gratis(query: str, perfil: dict, foco: str) -> dict:
     import fontes_extras as fx
     nome = perfil["nome"]
     tarefas = {"wikipedia": lambda: fx.wikipedia(query, limite=1 if nome == "rápida" else 2)}
+    if _env_bool("EMILY_PESQUISA_KIRO", os.name == "nt"):
+        # Kiro: muitos links com trechos curtos. A Brave traz pouco site com
+        # muito conteúdo. Os links do Kiro ampliam a cobertura e as páginas
+        # mais relevantes são lidas depois por _ler_paginas_kiro.
+        tarefas["kiro"] = lambda: fx.kiro_busca(query, limite=10)
     if not BRAVE_API_KEY or foco in ("noticias", "tendencias") or nome == "profunda":
         tarefas["noticias"] = lambda: fx.noticias_google(query, limite=8, dias=7 if foco == "noticias" else 0)
     if foco == "tendencias":
@@ -1056,6 +1111,7 @@ def pesquisa_invisivel(query: str, profundidade: str = "normal",
                 if _cobertura_suficiente(fontes, perfil, query_limpa):
                     break
 
+    _ler_paginas_kiro(fontes, perfil, query_limpa)
     if not _cobertura_suficiente(fontes, perfil, query_limpa):
         _enriquecer_via_http(fontes, perfil, query_limpa)
     if not _cobertura_suficiente(fontes, perfil, query_limpa):
