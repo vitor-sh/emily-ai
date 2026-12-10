@@ -31,6 +31,7 @@ chamadas que o modelo pediu, executa, e devolve o que aconteceu.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -195,6 +196,8 @@ class Motor:
         self._assinaturas_por_id: dict[str, Tuple[str, str]] = {}
         self._resultados_anteriores: dict[Tuple[str, str], str] = {}
         self.ciclo_ferramentas: dict[str, dict] = {}
+        self._efeitos_anteriores: dict[str, str] = {}
+        self._efeitos_turno: dict[str, str] = {}
         self._trava_ciclo = threading.Lock()
 
     # ── Veredito do turno ─────────────────────────────────────────
@@ -342,10 +345,14 @@ class Motor:
                 ok=False, mudou=False, erro="repetida"),
         )
 
-    def atualizar_bloqueios_temporarios(self, execucoes: Sequence[Execucao]) -> Set[str]:
+    def atualizar_bloqueios_temporarios(self, execucoes: Sequence[Execucao], *, trabalho_local=False) -> Set[str]:
         """Uma duplicada cria bloqueio; tentar contorná-lo o consome uma vez."""
+        manter_disponiveis = {"executar_terminal", "ler_arquivo", "ler_arquivos",
+                              "buscar_no_projeto", "inspecionar_projeto", "revisar_mudancas",
+                              "contexto_recuperar", "contexto_ler_mensagem"} if trabalho_local else set()
         self.bloqueios_temporarios = {
             e.nome for e in execucoes if e.repetida and not e.bloqueio_temporario
+            and e.nome not in manter_disponiveis
         }
         return set(self.bloqueios_temporarios)
 
@@ -367,6 +374,37 @@ class Motor:
     def _na_mesa(self, nome: str) -> bool:
         return nome in {item.get("function", {}).get("name") for item in self.catalogo}
 
+    @staticmethod
+    def _assinatura_efeito(c) -> str:
+        dados = c.args()
+        return hashlib.sha256(json.dumps([c.nome, dados], sort_keys=True,
+                                         ensure_ascii=False).encode()).hexdigest()
+
+    def restaurar_efeitos(self, anteriores) -> None:
+        if isinstance(anteriores, dict):
+            self._efeitos_anteriores = {
+                chave: resumo[:300] for chave, resumo in list(anteriores.items())[-60:]
+                if isinstance(chave, str) and len(chave) == 64 and isinstance(resumo, str)
+            }
+
+    def efeitos_do_checkpoint(self) -> dict:
+        dados = {**self._efeitos_anteriores, **self._efeitos_turno}
+        return dict(list(dados.items())[-60:])
+
+    def _efeito_na_retomada(self, c) -> Optional[Execucao]:
+        if not self._efeitos_anteriores:
+            return None
+        anterior = self._efeitos_anteriores.get(self._assinatura_efeito(c))
+        if anterior is None:
+            return None
+        return Execucao(
+            c.nome, c.id, c.args(), repetida=True, bloqueio_temporario=True,
+            resultado=ferramentas.ResultadoFerramenta(
+                texto=("Esta mesma ação já foi registrada antes da pausa. "
+                       "Confira o efeito atual com uma consulta antes de decidir o próximo passo. "
+                       f"Registro anterior: {anterior}"),
+                ok=False, mudou=False, erro="efeito_ja_registrado"))
+
     def _registrar_ciclo(self, c, estagio: str, resultado=None) -> None:
         with self._trava_ciclo:
             item = self.ciclo_ferramentas.get(str(c.id), {
@@ -374,9 +412,24 @@ class Motor:
                 "argumentos": assinatura_argumentos(c.argumentos)[:400],
             })
             item["estagio"] = estagio
+            if c.nome == "executar_terminal" and "inventario" not in item:
+                from orcamento_agente import inventario_amplo
+                item["inventario"] = inventario_amplo(str(c.args().get("comando") or ""))
             if resultado is not None:
                 item["resultado"] = str(getattr(resultado, "texto", resultado))[:600]
                 item["ok"] = bool(getattr(resultado, "ok", False))
+                if (c.nome not in {"executar_terminal", "processo_ler", "atualizar_plano"}
+                        and not c.nome.startswith(("navegador_", "programacao_previa"))
+                        and (item["ok"] and getattr(resultado, "mudou", False)
+                             or estagio == "incerta" and c.nome in ferramentas.CATALOGO
+                             and not ferramentas.CATALOGO[c.nome].somente_leitura)):
+                    assinatura = self._assinatura_efeito(c)
+                    relato = item["resultado"][:300]
+                    if estagio == "incerta":
+                        relato = "Resultado incerto. " + relato
+                    item["assinatura_efeito"] = assinatura
+                    item["resumo_efeito"] = relato
+                    self._efeitos_turno[assinatura] = relato
             self.ciclo_ferramentas[str(c.id)] = item
             callback = self._contexto_execucao.get("on_tool_lifecycle")
             if callable(callback):
@@ -503,7 +556,34 @@ class Motor:
                         texto=f"'{c.nome}' está temporariamente bloqueada após uma repetição. "
                               "Escolha uma ação diferente que avance o objetivo.",
                         ok=False, mudou=False, erro="repetida"))
-            if resultado := self._barrar_repetida(c):
+            controle = self._contexto_execucao.get("controle_programacao")
+            ferramentas_da_decisao = self._contexto_execucao.get("ferramentas_da_decisao")
+            if ferramentas_da_decisao and c.nome not in ferramentas_da_decisao:
+                erro = "etapa_recuperacao"
+            else:
+                erro = controle.reservar(c.nome, c.args()) if controle is not None else ""
+            # Um turno iniciado com o modelo anterior ainda usa esta flag.
+            if (controle is None and self._contexto_execucao.get("consulta_focada")
+                    and c.nome == "executar_terminal"):
+                from orcamento_agente import inventario_amplo
+                if inventario_amplo(str(c.args().get("comando") or "")):
+                    erro = "inventario_repetido"
+            if erro:
+                explicacao = {
+                    "consulta_repetida": ("A mesma consulta já foi feita nesta etapa. Use o resultado "
+                                          "registrado ou leia uma fonte que responda uma dúvida diferente."),
+                    "consulta_em_espera": ("Já há um trabalho ativo confirmado. Aguarde o resultado "
+                                           "ou avance uma etapa independente."),
+                    "inventario_repetido": ("A recuperação pede uma fonte específica, uma alteração "
+                                            "autorizada ou uma verificação relevante."),
+                    "etapa_recuperacao": ("O ponto de execução já foi recuperado. Use uma ferramenta "
+                                         "da etapa atual, com a sessão ou trabalho indicados."),
+                }[erro]
+                return Execucao(
+                    c.nome, c.id, c.args(), repetida=True, bloqueio_temporario=True,
+                    resultado=ferramentas.ResultadoFerramenta(
+                        texto=explicacao, ok=False, mudou=False, erro=erro))
+            if resultado := self._efeito_na_retomada(c) or self._barrar_repetida(c):
                 return resultado
             if c.nome in _ESCALONADORES and (self.mesa is not None or self._abrir_dominio):
                 return self._escalonar(c)

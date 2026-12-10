@@ -39,7 +39,9 @@ até sua conclusão, cancelamento ou mudança pelo usuário. Uma pergunta sobre 
 parou não revoga o pedido anterior: explique brevemente e continue o trabalho pendente.
 Se ele pedir somente uma explicação ou mandar não continuar, respeite isso.
 Não encerre só porque corrigiu uma falha ou preparou uma cópia: termine os testes,
-a verificação e a aplicação/publicação autorizadas antes da resposta final.
+a verificação e a aplicação local antes da resposta final.
+Mudanças na própria Emily ficam salvas e aplicadas nesta instalação para o Vitor testar.
+Não publique no GitHub por conta própria: publique só quando ele pedir depois de testar.
 Escolha o tamanho da resposta pelo contexto. Uma tarefa parcial continua parcial.
 """.strip()
 
@@ -47,7 +49,7 @@ Escolha o tamanho da resposta pelo contexto. Uma tarefa parcial continua parcial
 
 CONCLUSAO_POLICY = """
 Prossiga até concluir o objetivo completo; preparar, ler código ou dizer o que falta não conclui.
-Não peça autorização de novo para implementar, testar, aplicar ou publicar passos já autorizados.
+Não peça autorização de novo para implementar, testar ou aplicar passos já autorizados.
 Decida detalhes rotineiros e reversíveis pelo contexto. Uma preferência opcional não é impedimento.
 Pergunte antes de escolhas com efeito significativo, mas avance nas partes independentes possíveis.
 Só aguarde o usuário quando a informação/decisão for indispensável para o próximo avanço seguro.
@@ -80,7 +82,9 @@ Exemplo de estrutura: {"desfecho":"concluido","evidencia_conclusao":"Resultado o
 Para continuar, diga em proxima_acao o que ainda falta fazer e copie em trecho_do_pedido
 a frase humana que exige essa ação. Preparação sozinha não é uma conclusão.
 aguardando_usuario exige dependencia_humana=true e motivo_parada explicando a decisão
-indispensável, seus efeitos e por que não há parte independente viável. Pedir reconfirmação
+indispensável, seus efeitos e por que não há parte independente viável. Inclua
+pergunta_ao_usuario com uma pergunta direta para o cartão e, só se houver escolhas reais,
+opcoes_pergunta com até quatro opções. Nunca peça senhas ou códigos. Pedir reconfirmação
 para ações autorizadas ou preferência rotineira não satisfaz esse critério: use continuar.
 bloqueado exige alternativas_esgotadas=true e motivo_parada com impedimento real observado,
 não só uma tentativa que falhou. Se ainda há recuperação viável, use continuar.
@@ -294,7 +298,9 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "A autorização anterior vale até concluir, cancelar ou mudar o objetivo. Perguntar por que "
              "o agente parou não cancela o trabalho; pedir só explicação suspende a retomada. "
              "Verifique o objetivo completo: preparação, correção de testes ou sucesso parcial não "
-             "substituem testes, verificação e aplicação/publicação já solicitadas. "
+             "substituem testes, verificação e aplicação local já solicitadas. Publicar no GitHub "
+             "só é exigido quando o usuário pediu publicar explicitamente; sem esse pedido, "
+             "deixar a mudança aplicada localmente para ele testar conclui a tarefa. "
              "A verificação deve ser proporcional ao risco: uma conferência focada do comportamento "
              "alterado basta em mudanças simples. Não exija suíte completa, testes redundantes ou "
              "nova inspeção visual se a evidência atual já cobre a mudança e não há risco pendente. "
@@ -348,6 +354,14 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
                     result[campo] = obj[campo]
         if obj.get("desfecho"):
             result.update(desfecho=obj["desfecho"], pendencias=obj.get("pendencias", []), motivo_parada=obj.get("motivo_parada", ""))
+        if obj.get("desfecho") == "aguardando_usuario":
+            pergunta = obj.get("pergunta_ao_usuario")
+            if isinstance(pergunta, str) and pergunta.strip():
+                result["pergunta_ao_usuario"] = pergunta.strip()[:600]
+                opcoes = obj.get("opcoes_pergunta")
+                if isinstance(opcoes, list):
+                    result["opcoes_pergunta"] = [o.strip()[:140] for o in opcoes
+                                                  if isinstance(o, str) and o.strip()][:4]
         if isinstance(obj.get("tarefa_encerrada"), bool):
             result["tarefa_encerrada"] = obj["tarefa_encerrada"]
         return result
@@ -482,7 +496,7 @@ def revisar_se_preciso(pedido, texto, mensagens, rota_nome, execucoes=(), penden
             and not rascunho_operacional_pendente(texto)):
         return {"continuar": False, "texto": texto, "desfecho": "conversa",
                 "tarefa_encerrada": False}
-    if not precisa_revisar(texto, execucoes, pendente):
+    if not tarefa_codigo and not precisa_revisar(texto, execucoes, pendente):
         return {
             "continuar": False, "texto": texto,
             "desfecho": "concluido" if execucoes else "conversa",

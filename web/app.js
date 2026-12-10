@@ -3352,6 +3352,15 @@ function progresso(fase, dados = {}) {
     painel.dataset.ultimaFase = 'ferramenta';
     if (dados.estado === 'erro') painel.dataset.falhas=String(Number(painel.dataset.falhas||0)+1);
     _atualizarResumoProgresso(painel); _rolarProgressoPara(passos,el);
+  } else if (fase === 'tarefa_pausada' && dados.motivo) {
+    const el = document.createElement('div');
+    el.className = 'passo fala passo-conexao';
+    el.innerHTML = '<div class="passo-txt"><small>Tarefa pausada</small><span class="passo-nota"></span></div>';
+    $('.passo-nota', el).textContent = dados.motivo;
+    passos.appendChild(el);
+    painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
+    _atualizarResumoProgresso(painel);
+    _rolarProgressoPara(passos, el);
   } else if (['reconectando', 'reconectado', 'erro_conexao', 'erro_modelo'].includes(fase)) {
     painel.dataset.ultimaFase = fase === 'reconectado' ? 'resultado' : fase;
     painel.dataset.servico = dados.servico || 'ia';
@@ -4093,7 +4102,7 @@ function mostrarTurnoPendente(cid, pendencia) {
     if (!fluxo || fluxo.querySelector('.continuar-turno-parado')) return;
     if (pendencia.trilha?.length) {
       const atividade = document.createElement('section');
-      desenharTrilhaSalva(atividade, pendencia.trilha);
+      desenharTrilhaSalva(atividade, pendencia.trilha, ESTADO.trechosAtividade ||= []);
       if (atividade.childElementCount) {
         fluxo.appendChild(atividade);
         (ESTADO.trechosAtividade ||= []).push(atividade);
@@ -4198,26 +4207,43 @@ function desenharHistorico(msgs) {
   }
 }
 
-function desenharTrilhaSalva(el, trilha) {
+function desenharTrilhaSalva(el, trilha, trechosAtivos) {
   if (!el || !Array.isArray(trilha) || !trilha.length || el.dataset.trilhaRenderizada) return;
+  el.dataset.trilhaRenderizada = '1';
+  const concluida = el.classList.contains('msg');
+  const historico = concluida ? document.createElement('details') : null;
+  if (historico) {
+    historico.className = 'historico-tarefa';
+    const titulo = document.createElement('summary');
+    titulo.textContent = 'Histórico da tarefa';
+    historico.appendChild(titulo);
+  }
   let trecho = [];
   for (const etapa of trilha) {
     if (etapa.tipo !== 'complemento') { trecho.push(etapa); continue; }
     if (!trecho.length || !Number.isInteger(etapa.indice)) continue;
+    if (historico) {
+      historico.appendChild(_painelTrilhaSalva(trecho));
+      trecho = [];
+      continue;
+    }
     const mensagem = $(`#fluxo-in .de-user[data-indice="${etapa.indice}"]`);
     if (!mensagem) continue;
     if (mensagem.previousElementSibling?.dataset.antesDe === String(etapa.indice)) { trecho = []; continue; }
     const atividade = document.createElement('section');
     atividade.dataset.antesDe = String(etapa.indice);
+    atividade.appendChild(_painelTrilhaSalva(trecho));
     mensagem.before(atividade);
-    desenharTrilhaSalva(atividade, trecho);
+    trechosAtivos?.push(atividade);
     trecho = [];
   }
-  el.dataset.trilhaRenderizada = '1';
-  if (!trecho.length) return;
+  if (trecho.length) (historico || el).appendChild(_painelTrilhaSalva(trecho));
+  if (historico?.childElementCount > 1) el.appendChild(historico);
+}
+
+function _painelTrilhaSalva(trecho) {
   const painel = document.createElement('section');
   painel.className = 'trilha-salva';
-  painel.setAttribute('aria-label', 'Histórico da tarefa');
   for (const etapa of trecho) {
     if (etapa.tipo === 'fala') {
       if (etapa.texto) painel.appendChild(_comentarioProgresso(etapa.texto));
@@ -4232,8 +4258,7 @@ function desenharTrilhaSalva(el, trilha) {
     _grupoProgresso(painel, nome).querySelector('.grupo-detalhes').appendChild(item);
   }
   _atualizarGruposProgresso(painel);
-  if (el.classList.contains('msg')) el.before(painel);
-  else el.appendChild(painel);
+  return painel;
 }
 
 async function novaConversa() {

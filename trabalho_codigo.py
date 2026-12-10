@@ -108,8 +108,24 @@ def registrar_edicao(ident: str, caminhos, ponto: Optional[str] = None, raiz: st
         if raiz:
             t.raizes_editadas.add(raiz)
         t.pontos_revisados.discard(raiz)
+        vincular_edicoes_a_sessoes(t)
     if ponto and raiz:
         t.pontos.setdefault(raiz, ponto)
+
+
+def vincular_edicoes_a_sessoes(t: Turno) -> dict:
+    """O editor local e o editor da cópia alimentam a mesma verificação."""
+    if not t.arquivos_editados:
+        return {}
+    from programacao_recuperacao import arquivos_em_sessoes
+
+    associados = arquivos_em_sessoes(t.arquivos_editados)
+    for sid in dict.fromkeys(associados.values()):
+        if sid not in t.sessoes_programacao:
+            t.sessoes_programacao = [*t.sessoes_programacao[-2:], sid]
+        t.sessao_programacao = sid
+        t.sessoes_com_edicao.setdefault(sid, False)
+    return associados
 
 
 def e_verificacao(comando: str) -> bool:
@@ -217,6 +233,7 @@ def restaurar_evidencia_local(ident: str, evidencia) -> None:
     t.revisao_local = 1
     # Arquivos externos podem ter mudado enquanto a Emily estava fechada.
     t.verificado_depois_da_edicao = t.diff_revisado = False
+    vincular_edicoes_a_sessoes(t)
 
 
 def sessoes_editadas(ident: str) -> dict[str, bool]:
@@ -267,6 +284,7 @@ def pendencias(ident: str) -> List[str]:
     t = _turnos.get(ident)
     if t is None:
         return []
+    em_sessao = vincular_edicoes_a_sessoes(t)
     faltas = []
     if t.sessoes_com_edicao:
         import programacao_recuperacao as recuperacao
@@ -282,13 +300,31 @@ def pendencias(ident: str) -> List[str]:
     if abertos:
         faltas.append("passos do plano ainda abertos: " + "; ".join(abertos[:4])
                       + " (conclua, ou atualize o plano dizendo por que mudou)")
-    if t.codigo_editado and not t.verificado_depois_da_edicao:
-        faltas.append("você editou código (" + ", ".join(Path(c).name for c in t.codigo_editado[:4])
+    codigo_local = [c for c in t.codigo_editado if c not in em_sessao]
+    raizes_fora_da_sessao = {r for r in t.raizes_editadas
+                            if any(Path(c).is_relative_to(Path(r)) for c in codigo_local)}
+    verificacao_local = ((raizes_fora_da_sessao <= t.raizes_verificadas)
+                         if raizes_fora_da_sessao else t.verificado_depois_da_edicao)
+    if codigo_local and not verificacao_local:
+        faltas.append("você editou código (" + ", ".join(Path(c).name for c in codigo_local[:4])
                       + ") e ainda não rodou nada que teste a mudança DEPOIS da última edição: rode "
                       "um teste, build ou programa em uma chamada própria de executar_terminal, "
                       "com a pasta explícita. Faça o diff e outras verificações em chamadas separadas")
-    if t.codigo_editado and t.pontos and not t.diff_revisado:
+    if codigo_local and t.pontos and (
+            not raizes_fora_da_sessao <= t.pontos_revisados
+            if raizes_fora_da_sessao else not t.diff_revisado):
         faltas.append("revise o diff do que mudou com revisar_mudancas antes de concluir")
+    return faltas
+
+
+def pendencias_da_entrega(ident: str, *, implementacao: bool) -> List[str]:
+    faltas = pendencias(ident)
+    t = _turnos.get(ident)
+    if implementacao and not (t and (t.arquivos_editados or t.sessoes_com_edicao)):
+        return faltas + [
+            "o usuário pediu implementação e nenhuma alteração foi confirmada. "
+            "Faça a menor mudança útil na cópia do projeto e verifique o resultado"
+        ]
     return faltas
 
 
@@ -381,9 +417,12 @@ Programar é trabalho de engenharia, como no Codex:
   comentários óbvios, seguindo o estilo do código em volta.
 - Mexer no código da própria Emily é permitido. Ao terminar, diga se precisa
   reiniciar a Emily para valer; não reinicie sozinha.
-- Conte com suas palavras o que mudou, o que confirmou e o que ainda importa
-  para o Vitor. Não recite lista de arquivos, etapas internas ou um rodapé fixo.
-  Se faltar algo, diga naturalmente o que falta e, se útil, quem pode fazer.
+- Um pedido de implementação fica em execução até entregar as alterações e
+  confirmar o resultado. Se uma consulta falhar, use outra ferramenta disponível.
+  Para localizar trechos sem depender de rg, use buscar_no_projeto. Se faltar
+  uma decisão indispensável, abra perguntar_usuario_tarefa e continue após a resposta.
+- Só apresente o resumo final após entregar o pedido inteiro. Se a execução
+  realmente ficar bloqueada, diga em poucas palavras o impedimento observado.
 </programacao>"""
 
 
@@ -396,8 +435,9 @@ prévia ou atualização da própria Emily (programacao_iniciar com propria_emil
 Na sessão, mantenha o mesmo ID, use programacao_ambiente, teste na revisão atual e espere
 programacao_status. Para teste local via terminal, execute o teste em uma chamada própria
 com o diretório do projeto no campo pasta. Encerre prévias antes de aplicar. Confira conflitos e preserve alterações
-concorrentes. Para a própria Emily, finalize com programacao_finalizar_emily e publique somente
-quando autorizado. Só anuncie a release após o workflow publicar. Se precisar reiniciar, use
+concorrentes. Para a própria Emily, finalize com programacao_finalizar_emily sem publicar: a mudança fica
+instalada aqui para o Vitor reiniciar e testar. Publique no GitHub (publicar=true) só quando
+ele pedir depois de testar. Só anuncie a release após o workflow publicar. Se precisar reiniciar, use
 o fluxo oficial e respeite a decisão do usuário. Em ajustes visuais, valide o comportamento
 na prévia ou janela autorizada. Dados de amostra não confirmam integrações reais."""
 
@@ -409,5 +449,54 @@ _PARECE_CODIGO = re.compile(
     re.IGNORECASE)
 
 
+_ORDEM_IMPLEMENTAR = re.compile(
+    r"(?:^|[,.!:;\n]\s*|\b(?:e|depois|agora|ent[aã]o)\s+)"
+    r"(?:implemente|implementa|refaça|refaz|refatore|refatora|reescreva|reescreve|refactor|implement)\b"
+    r"|\b(?:pode|quero que (?:você|tu)|vamos|prossiga (?:e|com))\s+"
+    r"(?:já\s+)?(?:implementar|implemente|implementa|refazer|refaz|refatorar|reescrever)\b"
+    r"|\b(?:faça|faz|aplique|aplica)\s+(?:agora\s+)?(?:a|as)\s+"
+    r"(?:mudança|mudanças|alteração|alterações|correção|correções|implementação)\b",
+    re.IGNORECASE,
+)
+_SO_ORIENTACAO = re.compile(
+    r"\b(?:s[oó]|somente|apenas)\s+(?:pesquise|analise|explique|planeje|me diga|me mostre)\b"
+    r"|\b(?:sem|n[aã]o)\s+(?:implementar|implemente|implementa|refazer|refaça|refaz|"
+    r"refatorar|refatore|refatora|reescrever|reescreva|reescreve|aplicar|aplique)\b",
+    re.IGNORECASE,
+)
+
+
+_APROVA_PROPOSTA = re.compile(
+    r"\b(?:faz|fa[cç]a) (?:isso|assim)(?: mesmo)?(?: agora| ent[aã]o)?\b"
+    r"|\b(?:pode|vamos) (?:ir )?m[aã]os (?:[àa] |na )obra\b"
+    r"|\b(?:pode|vamos) (?:seguir|prosseguir) (?:com (?:isso|esse plano)|pel[oa] (?:plano|op[cç][aã]o))\b",
+    re.IGNORECASE,
+)
+_MUDANCA_PROPOSTA = re.compile(
+    r"\b(?:refaz\w*|refat\w*|implement\w*|reescrev\w*|alterar|edita\w*|"
+    r"ajustar|corrigir|substituir|adicionar)\b", re.IGNORECASE,
+)
+_ADIA_MUDANCA = re.compile(
+    r"\b(?:por enquanto|neste momento)\b.{0,36}\b(?:s[oó]|apenas)\b"
+    r"|\b(?:sem|n[aã]o)\s+(?:mexer|mex[ae]|alterar|alter[ae]|editar|edit[ae]|executar|execute)\b"
+    r"|\b(?:quero|preciso) (?:s[oó]|apenas) (?:entender|ver|comparar)\b"
+    r"|\b(?:pode|vamos) (?:s[oó] )?(?:pesquisar|analisar|comparar|planejar)\b",
+    re.IGNORECASE,
+)
+
+
+def pede_implementacao(texto: str, *, proposta: str = "") -> bool:
+    """Uma aprovação humana pode fazer referência a uma proposta de código."""
+    texto = texto or ""
+    if _SO_ORIENTACAO.search(texto):
+        return False
+    if _ORDEM_IMPLEMENTAR.search(texto):
+        return True
+    if not proposta or _ADIA_MUDANCA.search(texto):
+        return False
+    return bool(_APROVA_PROPOSTA.search(texto) and _PARECE_CODIGO.search(proposta)
+                and _MUDANCA_PROPOSTA.search(proposta))
+
+
 def parece_tarefa_de_codigo(texto: str) -> bool:
-    return bool(_PARECE_CODIGO.search(texto or ""))
+    return bool(_PARECE_CODIGO.search(texto or "")) or pede_implementacao(texto)

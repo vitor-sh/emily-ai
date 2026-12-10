@@ -2123,6 +2123,18 @@ def _provedores_perfil_privado() -> Dict[str, ProvedorConfig]:
         local = _parsear_secoes_provedor(arquivo).get("openai")
         if local and local.tipo == "omniroute_codex":
             configs["openai"] = local
+        kiro = configs.get("omniroute")
+        if kiro:
+            from dotenv import dotenv_values
+            gateway_env = os.path.join(localappdata, "Emily", "KiroGateway", ".env")
+            gateway_key = dotenv_values(gateway_env).get("PROXY_API_KEY")
+            if gateway_key:
+                key_var = "EMILY_KIRO_GATEWAY_KEY"
+                os.environ[key_var] = gateway_key
+                configs["omniroute"] = replace(
+                    kiro, base_url="http://127.0.0.1:20135/v1",
+                    env_chave=key_var, env_chave_opcional=False,
+                )
     return configs
 
 
@@ -3193,9 +3205,14 @@ def niveis_raciocinio(modelo: str = "") -> list:
         return [dict(n) for n in NIVEIS_RACIOCINIO_GPT6 if n["id"] in aceitos]
     niveis = (NIVEIS_RACIOCINIO_GPT6 if (_modelo_codex_local(modelo) or _modelo_gpt6(modelo) or _modelo_claude_kiro(modelo))
               else NIVEIS_RACIOCINIO_INTERFACE)
-    return [dict(n) for n in niveis
-            if not (_modelo_gpt6_sem_none(modelo)
-                    and n["id"] == RACIOCINIO_DESLIGADO)]
+    omitidos = set()
+    if _modelo_gpt6_sem_none(modelo):
+        omitidos.add(RACIOCINIO_DESLIGADO)
+    config = PROVEDORES_CONFIG.get("omniroute")
+    if (config and config.base_url == "http://127.0.0.1:20135/v1"
+            and (modelo or "").lower() in {"kr/claude-sonnet-4.6", "kiro/claude-sonnet-4.6"}):
+        omitidos.add(RACIOCINIO_EXTRA_ALTO)
+    return [dict(n) for n in niveis if n["id"] not in omitidos]
 
 
 def definir_provedor_e_modelo(provedor: str, modelo: str) -> bool:

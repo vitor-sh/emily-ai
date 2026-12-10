@@ -30,7 +30,10 @@ def mensagens_economicas(mensagens, cache):
 LEITURAS_CONTEXTO = frozenset({"contexto_recuperar", "contexto_ler_mensagem"})
 
 
-def recibos_para_modelo(mensagens, arquivar, limite=1200, *, execucoes=()):
+# limite=8000 (09/12): era 1200 tokens. Uma leitura de ~150 linhas de código
+# já passava disso e chegava ao modelo cortada no meio, o que forçava novas
+# leituras do mesmo trecho. 8000 é o teto que o Fedora usava por resultado.
+def recibos_para_modelo(mensagens, arquivar, limite=8000, *, execucoes=()):
     """Arquiva a saída integral antes do primeiro envio e preserva pares e recibos."""
     from saida_ferramentas import limitar_resultado, tokens_aproximados
 
@@ -245,3 +248,76 @@ def registro_para_revisao(mensagens, execucoes=(), retomada=()):
     if evidencias:
         contexto.append({"role": "tool", "content": json.dumps(evidencias, ensure_ascii=False)})
     return falas + contexto
+
+
+def contexto_programacao(mensagens, ferramentas, modelo, saida, chave, arquivar, *,
+                         pedido, ativo, execucoes=(), limite=None, progresso=None):
+    """Recupera espaço com dados do executor, sem solicitar outro resumo ao modelo."""
+    from contexto_chat import ContextoCheio, _boundaries, estimate, meter
+    from saida_ferramentas import truncar_meio
+
+    atual = meter(mensagens, ferramentas, modelo, saida, chave)
+    alvo = min(atual["threshold"], atual["effective_limit"] - atual["reserved_output"])
+    if limite is not None:
+        alvo = min(alvo, limite)
+    if atual["used"] <= alvo:
+        return mensagens, atual
+
+    inicio = next((i for i, msg in enumerate(mensagens)
+                   if msg["role"] not in {"system", "developer"}), len(mensagens))
+    base, historico = mensagens[:inicio], mensagens[inicio:]
+    limites = set(_boundaries(historico))
+    indices_fixos = {i for i, msg in enumerate(historico)
+                     if msg is ativo or msg is pedido or msg.get("meta")}
+    recibos = _recibos_do_executor(execucoes)
+    reserva = 350 + estimate(recibos)
+    tamanho_base = estimate(base) + estimate(ferramentas)
+    escolhidos = set(indices_fixos)
+    usados = tamanho_base + reserva + estimate([historico[i] for i in sorted(escolhidos)])
+
+    # Seleciona os blocos mais recentes que cabem. Tool calls e resultados
+    # permanecem juntos e a última orientação humana conserva a sua posição.
+    cortes = sorted(limites | {0, len(historico)})
+    for a, b in reversed(list(zip(cortes, cortes[1:]))):
+        bloco = [i for i in range(a, b) if i not in indices_fixos]
+        if not bloco:
+            continue
+        custo = estimate([historico[i] for i in bloco])
+        if usados + custo <= alvo:
+            escolhidos.update(bloco)
+            usados += custo
+
+    omitidas = [m for i, m in enumerate(historico) if i not in escolhidos]
+    if not omitidas:
+        raise ContextoCheio("O pedido e as instruções atuais ocupam a janela disponível.")
+    mantidas = [m for i, m in enumerate(historico) if i in escolhidos]
+    if tamanho_base + reserva + estimate(mantidas) > alvo:
+        raise ContextoCheio("O pedido atual e seus anexos ocupam a janela disponível.")
+
+    try:
+        arquivo = arquivar(omitidas)
+    except (OSError, ValueError, UnicodeError) as erro:
+        if limite is None and atual["used"] + atual["reserved_output"] < atual["effective_limit"]:
+            return mensagens, {**atual, "compactacao_adiada": True}
+        raise ContextoCheio("O arquivo de contexto não pôde ser gravado.") from erro
+    # Leva também as falas mais recentes que saíram da janela. São referência
+    # de contexto, com acesso à íntegra e sem transformar falas antigas em ordens.
+    falas = [truncar_meio(m["content"], 240) for m in omitidas
+             if m.get("role") == "user" and isinstance(m.get("content"), str)][-3:]
+    estado = {
+        "role": "assistant",
+        "content": f"{_MARCADOR_TRILHA}. Arquivo original: {arquivo}.\n"
+                   "Use o pedido atual e os resultados confirmados. Consulte o arquivo "
+                   "somente para recuperar um detalhe necessário à próxima ação.\n"
+                   + json.dumps({"falas_arquivadas": falas, "recibos": recibos},
+                                ensure_ascii=False),
+    }
+    compacto = base + [estado] + mantidas
+    resultado = meter(compacto, ferramentas, modelo, saida, chave)
+    if resultado["used"] >= atual["used"] or resultado["used"] > alvo:
+        raise ContextoCheio("O contexto não coube após preservar a tarefa no arquivo local.")
+    resultado.update(compacted=True, before=atual["used"], archive=arquivo)
+    if progresso:
+        progresso("compactacao", {"estado": "concluido",
+                  "texto": "Contexto organizado. Continuando do último resultado.", **resultado})
+    return compacto, resultado

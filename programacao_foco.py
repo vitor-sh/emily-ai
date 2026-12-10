@@ -9,6 +9,7 @@ RELACOES = {
     'web/app.js': ('test_progress_ui.js', 'test_programacao_botao.js'),
     'web/estilo.css': ('test_progress_ui.js',),
     'interface_web.py': ('test_programacao_chat.py',),
+    'navegador_interno.py': ('test_navegador_interno_controle.py', 'test_navegador_interno_fluxo.py'),
     'programacao_sessao.py': ('test_programacao_sessao.py', 'test_programacao_foco.py'),
     'programacao_preview.py': ('test_programacao_foco.py', 'test_gateway_janela_previa_ociosa.py'),
     'agenda_casa.py': ('test_agenda_casa.py', 'test_programacao_simulacao.py'),

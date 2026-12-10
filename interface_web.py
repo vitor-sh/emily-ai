@@ -2490,8 +2490,12 @@ class Api:
         try:
             import modelo
             import sessao_longa
+            import conversas
             chat = f"web:{cid}"
             if not sessao_longa.estado(chat):
+                return None
+            if (conversas.turno_pendente(cid) or {}).get("parado"):
+                sessao_longa.pausar(chat, "A tarefa está pausada neste chat.")
                 return None
             continuacao = sessao_longa.proxima_rodada(
                 chat, cancelado=modelo.turno_cancelado.is_set())
@@ -5484,7 +5488,7 @@ class JanelaEmily:
 
     def _turno_ao_vivo_marcar_parada(self, cid: str) -> None:
         with self._turno_lock:
-            if self._turno_cid == cid:
+            if cid and self._turno_cid == cid:
                 self._turno_parado = True
 
     def _turno_ao_vivo_encerrar(self, cid: str) -> None:
@@ -5763,6 +5767,8 @@ class JanelaEmily:
                     dados = dict(dados, teste_focado_sessao=str(sid))
             except (ValueError, TypeError):
                 pass
+        if fase == "tarefa_pausada":
+            self._turno_ao_vivo_marcar_parada(self._cid_registro())
         if fase in {"ferramenta", "resultado", "reconectando", "erro_conexao"}:
             try:
                 import conversas
@@ -6139,6 +6145,10 @@ class JanelaEmily:
             trilha = self._trilha_do_turno(alvo) if papel == "emily" else []
             if trilha:
                 extra["trilha"] = trilha
+            if papel == "emily":
+                with self._turno_lock:
+                    if self._turno_cid == alvo and self._turno_parado:
+                        extra["manter_pendente"] = True
             indice = conversas.acrescentar(
                 alvo, papel, texto, fontes=fontes,
                 requisicao_id=requisicao_id, anexos=anexos, **extra)

@@ -433,7 +433,8 @@ def _fontes_validas(fontes) -> List[dict]:
 
 def acrescentar(cid: str, papel: str, texto: str, fontes=None,
                requisicao_id: str = "", anexos=None,
-               durante_tarefa: bool = False, trilha=None) -> Optional[int]:
+               durante_tarefa: bool = False, trilha=None,
+               manter_pendente: bool = False) -> Optional[int]:
     """Guarda uma mensagem. papel = 'user' ou 'emily'.
 
     durante_tarefa: fala do Vitor no meio de uma tarefa (mensagem nova ou
@@ -464,6 +465,10 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
             pass  # a tarefa em andamento continua sendo o turno pendente
         elif papel == "user":
             anterior = c.get("turno_pendente")
+            retoma = _pendencia_e_tarefa(anterior) and pedido_de_retomada(texto)
+            if retoma:
+                anterior = _origem_da_retomada(c, anterior)
+                mensagem["retoma_tarefa"] = True
             if _pendencia_e_tarefa(anterior):
                 c["turno_para_retomada"] = anterior
             else:
@@ -474,15 +479,28 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
                 "pedido": texto[:500], "passo": "Preparando a resposta",
                 "situacao": "em andamento", "conferir_acao": False,
                 "quando": time.time(), "etapas": [], "tarefa": False,
+                "indice_pedido": len(c["mensagens"]) - 1,
             }
-            if texto == PEDIDO_RETOMAR_TURNO and _pendencia_e_tarefa(anterior):
-                c["turno_pendente"]["indice_retomada"] = len(c["mensagens"]) - 1
+            if retoma:
+                pendente = c["turno_pendente"]
+                pendente["indice_retomada"] = len(c["mensagens"]) - 1
+                if type(anterior.get("indice_pedido")) is int:
+                    origem = anterior["indice_pedido"]
+                    pendente["indice_pedido"] = origem
+                    mensagens = c["mensagens"]
+                    if 0 <= origem < len(mensagens):
+                        pendente["pedido"] = str(mensagens[origem].get("texto") or texto)[:500]
+                else:
+                    pendente.pop("indice_pedido", None)
         elif papel == "emily":
             atividade = _trilha_com_retomada(c, trilha)
             if atividade:
                 mensagem["trilha"] = atividade
-            c.pop("turno_pendente", None)
-            c.pop("turno_para_retomada", None)
+            if manter_pendente and isinstance(c.get("turno_pendente"), dict):
+                c["turno_pendente"].update(parado=True, tarefa=True, trilha=atividade)
+            else:
+                c.pop("turno_pendente", None)
+                c.pop("turno_para_retomada", None)
             c.pop("_galhos_antes_regen", None)
         # Preserve o original inteiro; o contexto de inferência é compactado separadamente.
         c["mexida"] = max(time.time(), float(c.get("mexida", 0)) + 0.001)
@@ -531,6 +549,61 @@ def turno_pendente_visivel(cid: str) -> Optional[dict]:
 PEDIDO_RETOMAR_TURNO = "Continue a tarefa anterior. Confira o estado atual antes de repetir qualquer ação."
 
 
+def pedido_de_retomada(texto: str) -> bool:
+    """Reconhece uma ordem humana para continuar a tarefa já aberta."""
+    if texto == PEDIDO_RETOMAR_TURNO:
+        return True
+    t = "".join(c for c in unicodedata.normalize("NFKD", (texto or "").casefold())
+                if not unicodedata.combining(c)).strip()
+    if not t or len(t) > 1200 or t.endswith("?"):
+        return False
+    if re.match(r"^(?:nao|pare|cancele|esqueca)\b", t):
+        return False
+    prefixo = r"^(?:(?:emily+|emili|por favor)[\s,]+)*(?:pode\s+)?"
+    if not re.match(prefixo + r"(?:continu(?:a+r?|e+)|retom[ae](?:r)?|prossig[ao]|volta|volte)\b", t):
+        return False
+    if re.search(r"\b(?:outra tarefa|novo assunto|mudar de assunto|nao (?:continue|continua|retome|retoma|mexa|mexer))\b", t):
+        return False
+    # Retomadas curtas e referências inequívocas também funcionam quando a
+    # mensagem explica por que parou ou acrescenta uma instrução à tarefa.
+    return bool(re.fullmatch(prefixo + r"(?:continua+|continue+|retoma|retome|prossiga)"
+                             r"(?:[\s,]+(?:agora|ai|emily+|amiga|por favor|de novo|outra vez|novamente|isso|a tarefa|essa tarefa))*[.!…]*", t)
+                or re.search(r"\b(?:de onde parou|pra onde (?:tinha )?parado|onde (?:voce |tu )?(?:tinha )?parou"
+                             r"|(?:a |essa |mesma )?tarefa anterior|mesma tarefa|de onde (?:tinha )?parado"
+                             r"|volta (?:pra|para) onde|ponto (?:salvo|em que parou))\b", t))
+
+
+def _origem_da_retomada(c, pendente):
+    """Reata uma retomada já salva como pedido independente por uma versão anterior."""
+    mensagens = c.get("mensagens", [])
+    atual = pendente.get("indice_pedido")
+    anterior = c.get("turno_para_retomada") or {}
+    origem = anterior.get("indice_pedido")
+    if (type(atual) is int and type(origem) is int and 0 <= origem < atual < len(mensagens)
+            and pedido_de_retomada(str(mensagens[atual].get("texto") or ""))
+            and mensagens[origem].get("papel") == "user"):
+        # As versões anteriores podiam deslocar o pedido a cada tentativa.
+        # As falas durante a tarefa continuam sendo recuperadas como complementos.
+        for indice in range(origem, -1, -1):
+            mensagem = mensagens[indice]
+            if mensagem.get("papel") != "user" or mensagem.get("durante_tarefa"):
+                continue
+            if not pedido_de_retomada(str(mensagem.get("texto") or "")):
+                return dict(pendente, indice_pedido=indice)
+    return pendente
+
+
+def retomada_em_curso(cid: str, texto: str) -> bool:
+    with _lock:
+        c = _achar(cid) or {}
+        p = c.get("turno_pendente") or {}
+        i = p.get("indice_retomada")
+        mensagens = c.get("mensagens", [])
+        return bool(type(i) is int and 0 <= i < len(mensagens)
+                    and (mensagens[i].get("retoma_tarefa") or texto == PEDIDO_RETOMAR_TURNO)
+                    and str(mensagens[i].get("texto") or "").strip() == texto.strip())
+
+
 def _trilha_com_retomada(conversa, trilha):
     """Mantém os passos anteriores à retomada separados pela mensagem que a iniciou."""
     atual = conversa.get("turno_pendente") or {}
@@ -546,16 +619,43 @@ def pedidos_da_retomada(cid: str) -> str:
     """Recupera as falas do usuário do turno parado, inclusive os complementos."""
     with _lock:
         c = _achar(cid) or {}
-        if not _pendencia_e_tarefa(c.get("turno_para_retomada")):
+        anterior = c.get("turno_para_retomada")
+        if not _pendencia_e_tarefa(anterior):
             return ""
+        mensagens = c.get("mensagens", [])
+        origem = anterior.get("indice_pedido")
+        if type(origem) is int and 0 <= origem < len(mensagens):
+            pedido = [
+                m.get("texto", "") for i, m in enumerate(mensagens[origem:], origem)
+                if m.get("papel") == "user" and (i == origem or m.get("durante_tarefa"))
+                and m.get("texto") and m["texto"] != PEDIDO_RETOMAR_TURNO
+            ]
+            if pedido:
+                return "\n".join(pedido)
         pedidos = []
-        for mensagem in reversed(c.get("mensagens", [])):
+        for mensagem in reversed(mensagens):
             if mensagem.get("papel") != "user":
                 break
             texto = mensagem.get("texto", "")
             if texto and texto != PEDIDO_RETOMAR_TURNO:
                 pedidos.append(texto)
         return "\n".join(reversed(pedidos))
+
+
+def proposta_da_retomada(cid: str) -> str:
+    """Recupera a proposta imediatamente anterior à aprovação original."""
+    with _lock:
+        c = _achar(cid) or {}
+        anterior = c.get("turno_para_retomada") or c.get("turno_pendente")
+        if not _pendencia_e_tarefa(anterior):
+            return ""
+        mensagens = c.get("mensagens", [])
+        origem = anterior.get("indice_pedido")
+        if type(origem) is int and 0 < origem < len(mensagens):
+            proposta = mensagens[origem - 1]
+            if proposta.get("papel") in {"emily", "assistant"}:
+                return str(proposta.get("texto") or "")
+        return ""
 
 
 def atividade_da_retomada(cid: str) -> list:

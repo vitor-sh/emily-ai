@@ -271,13 +271,13 @@ def compatibilidade_nucleo(folder: Path, data: dict, preservar_jobs=()):
         return metadados.salvar_json(caminho, dados)
 
     def worker(nome):
-        original = worker_original(nome)
         if nome == "programacao_worker.py":
-            # A fonte contém a mesma rotina segura; nunca usamos uma cópia
-            # parcial antiga do worker para novos processos.
-            original = script_da_fonte(nome, lambda _: original)
-            return _executor_compat(folder, original)
-        return original
+            # O resolver global já pode devolver um adaptador universal.
+            # Resolva o script original para iniciar apenas um adaptador,
+            # com as dependências do worker encontradas ao lado do script.
+            resolver = getattr(worker_original, "__wrapped__", worker_original)
+            return _executor_compat(folder, script_da_fonte(nome, resolver))
+        return worker_original(nome)
 
     def job_start(pasta, dados, comando, finalidade, **kwargs):
         # Resolve o inicializador antes de job_start, inclusive para o script
@@ -387,7 +387,12 @@ def status(folder: Path, data: dict, jid: str):
                                      mensagem="Confira a saída e o comportamento antes de anunciar sucesso.")
                     break
             time.sleep(.1)
-        return resultado
+        # A decisão da conversa precisa distinguir um teste aprovado de um
+    # comando comum encerrado. Esses dados vêm do mesmo recibo do worker.
+    recibo = _ler_job(folder, jid) or {}
+    resultado.update({campo: recibo[campo] for campo in ("finalidade", "comando", "revisao")
+                      if campo in recibo})
+    return resultado
 
 
 def aguardar_status(folder: Path, data: dict, args: dict, interromper_espera=None) -> dict:
@@ -526,6 +531,51 @@ def carregar_seguro(sid):
 def existe_localmente(sid: str) -> bool:
     return (isinstance(sid, str) and bool(re.fullmatch(r"[a-f0-9]{32}", sid))
             and (p.STORE / sid / "session.json").is_file())
+
+
+def arquivos_em_sessoes(caminhos):
+    """Vincula edições confirmadas por caminho à cópia de programação real."""
+    store = p.STORE
+    if not caminhos or not store.is_dir():
+        return {}
+    raiz = store.resolve()
+    sessoes = {}
+    for caminho in caminhos:
+        if not isinstance(caminho, str):
+            continue
+        try:
+            partes = Path(caminho).resolve().relative_to(raiz).parts
+            if len(partes) < 3 or partes[1] != "workspace":
+                continue
+            sid = partes[0]
+            if not existe_localmente(sid):
+                continue
+            relativo = Path(*partes[2:]).as_posix()
+            p.safe(raiz / sid / "workspace", relativo)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        sessoes[caminho] = sid
+    return sessoes
+
+
+def ponto_de_retomada(sid):
+    """Snapshot local da revisão e dos trabalhos, sem executar ações na cópia."""
+    folder, data = carregar_seguro(sid)
+    if not (folder / "workspace").is_dir():
+        return None
+    alterados = p.changed(folder, data)
+    revisao = p.digest(json.dumps({"base": data["base"], "changes": alterados},
+                                  sort_keys=True).encode())
+    testes = [j for j in jobs(folder, data)
+              if j.get("finalidade") == "teste" and j.get("revisao") == revisao]
+    ativo = next((j["id"] for j in reversed(testes) if j.get("estado") in RODANDO), "")
+    ultimo = testes[-1] if testes else {}
+    aprovado = any(j.get("estado") == "concluido" and j.get("codigo_saida") == 0 for j in testes)
+    falha = (ultimo.get("diagnostico") or ultimo.get("erro") or ultimo.get("estado")
+             if ultimo.get("estado") in {"falhou", "interrompido", "cancelado"} else "")
+    return {"revisao": revisao, "alterados": tuple(alterados)[:12], "trabalho": ativo,
+            "validado": aprovado, "falha": str(falha or "")[:240],
+            "aplicado": bool(data.get("aplicacao"))}
 
 
 def tem_teste_aprovado(sid: str) -> bool:

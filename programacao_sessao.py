@@ -24,6 +24,7 @@ import re
 import shutil
 import time
 import uuid
+from functools import wraps
 from pathlib import Path
 
 import programacao as p
@@ -38,6 +39,7 @@ p.save = recuperacao.salvar_json
 _script_original = p.script
 
 
+@wraps(_script_original)
 def _script_seguro(nome):
     original = recuperacao.script_da_fonte(nome, _script_original)
     if nome != 'programacao_worker.py':
@@ -259,7 +261,7 @@ def _resposta_iniciar(folder: Path, data: dict, extra: dict) -> dict:
     except ValueError:
         proprio = False
     return dict(ok=True, sessao=data['id'], projeto=data['projeto'], projeto_emily=proprio,
-                publicacao_automatica=proprio and os.getenv('EMILY_PROGRAMACAO_PREVIA') != '1',
+                publicacao_automatica=False,
                 pasta=str(folder / 'workspace'), arquivos=len(data['base']), reaproveitada=True,
                 ciclos_anteriores=len(data.get('ciclos', [])), **extra)
 
@@ -333,6 +335,26 @@ def _iniciar(args: dict) -> dict:
     return p.execute('iniciar', args)
 
 
+def _edicao_com_quebras_da_copia(folder, args):
+    """A leitura envia LF, mas a troca literal do núcleo usa os bytes da cópia."""
+    buscar, substituir = args.get("buscar"), args.get("substituir", "")
+    if not isinstance(buscar, str) or not isinstance(substituir, str):
+        return args
+    if "\n" not in buscar and "\n" not in substituir:
+        return args
+    try:
+        arquivo = p.safe(folder / "workspace", args.get("arquivo"))
+        bruto = arquivo.read_bytes()
+    except (OSError, TypeError, ValueError):
+        return args  # O núcleo mantém a validação e o diagnóstico habituais.
+    sem_crlf = bruto.replace(b"\r\n", b"")
+    if b"\r" in sem_crlf or b"\n" in sem_crlf and b"\r\n" in bruto:
+        return args  # Em arquivos mistos, preserve a âncora literal do usuário.
+    quebra = "\r\n" if b"\r\n" in bruto else "\n"
+    return dict(args, buscar=buscar.replace("\r\n", "\n").replace("\n", quebra),
+                substituir=substituir.replace("\r\n", "\n").replace("\n", quebra))
+
+
 def execute(operation, args=None, progress=None, interromper_espera=None):
     args = dict(args or {})
     with p.LOCK:
@@ -404,6 +426,8 @@ def execute(operation, args=None, progress=None, interromper_espera=None):
                 result = recuperacao.aguardar_status(folder, data, args, interromper_espera)
                 if args.get('trabalho'):
                     result = _recibo_foco(folder, data, result)
+            elif operation == 'editar':
+                result = p.execute(operation, _edicao_com_quebras_da_copia(folder, args), progress=progress)
             elif operation == 'testar_mudanca':
                 result = _testar_mudanca(folder, data, args)
             elif operation == 'replay':
@@ -414,6 +438,11 @@ def execute(operation, args=None, progress=None, interromper_espera=None):
             elif operation == 'finalizar_emily':
                 from programacao_emily import finalizar
                 result = finalizar(folder, data, args, recuperacao.aplicar)
+                # Deixa a mudança instalada nesta Emily para o Vitor testar.
+                # Publicar no GitHub continua opcional (publicar=true).
+                from instalacao_local import apos_finalizar
+                result = apos_finalizar(folder, data, result,
+                                        lambda: p.save(folder / 'session.json', data))
             elif operation == 'aplicar':
                 result = recuperacao.aplicar(folder, data)
             elif operation in {'executar', 'android', 'previa', 'publicar', 'desfazer', 'cancelar'}:
@@ -462,12 +491,12 @@ def _definicoes():
     sid = {'type': 'string', 'description': 'ID da sessão de programação.'}
     result.extend([
         ('finalizar_emily', 'Somente para correções ou melhorias funcionais na própria Emily: '
-         'reaproveita o teste aprovado da revisão atual, aplica a sessão e oferece reinício quando '
-         'o código puder ser ativado na instalação local. Use publicar=true quando a mudança '
-         'relevante da Emily estiver pronta para distribuição e o pedido autorizar publicar. '
-         'Envia só os arquivos da sessão ao port-windows. Commit enviado ainda não é release. '
+         'reaproveita o teste aprovado da revisão atual, aplica a sessão, instala a mudança nesta '
+         'Emily (com backup) e oferece reinício para o Vitor testar. Por padrão não publica. '
+         'Use publicar=true só quando o Vitor pedir para publicar depois de testar; envia os '
+         'arquivos da sessão ao port-windows. Commit enviado ainda não é release. '
          'Para experimentos, dados, outros projetos ou tarefas normais, use o fluxo comum.',
-         {'sessao': sid, 'publicar': {'type': 'boolean', 'description': 'Enviar a revisão testada ao GitHub.'}}, ['sessao']),
+         {'sessao': sid, 'publicar': {'type': 'boolean', 'description': 'Enviar ao GitHub. Só quando o Vitor pedir depois de testar.'}}, ['sessao']),
         ('testar_mudanca', 'Testar esta mudança: seleciona testes Python e JavaScript relacionados; registra na revisão e mostra a primeira falha no status do trabalho. Não roda a suíte inteira. Se a relação não for clara, informe arquivos.',
          {'sessao': sid, 'arquivos': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Caminhos relativos de testes existentes, para substituir a seleção automática.'},
           'reexecutar': {'type': 'boolean', 'description': 'Força novo teste na mesma revisão se necessário.'}}, ['sessao']),

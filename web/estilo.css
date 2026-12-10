@@ -1080,7 +1080,8 @@ body.anexo-arrastando::after { opacity: 1; visibility: visible; }
 }
 .msg-autor .av img { width: 100%; height: 100%; object-fit: cover; }
 
-.msg-corpo { font-size: 14.5px; line-height: 1.68; color: var(--txt); }
+.msg-corpo, .grupo-linha .progresso-rot { font-size: 16px; line-height: 1.68; }
+.msg-corpo { color: var(--txt); }
 /* O balão do Vitor: fundo levemente elevado, cantos arredondados e o de
    baixo-direita mais fechado, como o do Claude. A da Emily não tem balão —
    é texto corrido na largura de leitura. */
@@ -1106,10 +1107,6 @@ body.anexo-arrastando::after { opacity: 1; visibility: visible; }
 /* ── Respostas estruturadas ─────────────────────────────────────
    Conversa curta continua sendo só texto. Esta camada só ganha presença
    quando o markdown realmente trouxe títulos, tabela, citação ou código. */
-.msg.de-emily .msg-corpo.md-estruturado {
-  font-size: 15px;
-  line-height: 1.72;
-}
 .msg-corpo h1, .msg-corpo h2, .msg-corpo h3,
 .msg-corpo h4, .msg-corpo h5, .msg-corpo h6 {
   color: var(--t-f3f0eb, #f3f0eb);
@@ -3804,15 +3801,21 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 .progresso.aberto .progresso-corpo { border:0; margin:0; padding:0; }
 .progresso.aberto .progresso-passos { max-height:none; overflow:visible; padding:0; }
 .trilha-salva { width:min(620px, 100%); color:var(--txt-2); }
+.historico-tarefa { margin-top:10px; color:var(--txt-2); }
+.historico-tarefa > summary {
+  width:fit-content; cursor:pointer; padding:4px 0; font-size:14px;
+}
+.historico-tarefa > summary:hover { color:var(--txt); }
+.historico-tarefa > summary:focus-visible { outline:1px solid var(--acento); outline-offset:3px; }
 .grupo-ferramentas { margin:2px 0; }
 .grupo-linha {
-  display:flex; align-items:center; gap:7px; min-height:28px; max-width:100%;
+  display:flex; align-items:center; gap:8px; min-height:32px; max-width:100%;
   text-align:left; padding:2px 4px 2px 0; color:var(--txt-2);
 }
-.grupo-linha .progresso-icone-simbolo { width:18px; height:17px; flex-basis:18px; }
-.grupo-linha .progresso-icone-simbolo .ico { width:14px; height:14px; }
+.grupo-linha .progresso-icone-simbolo { width:20px; height:19px; flex-basis:20px; }
+.grupo-linha .progresso-icone-simbolo .ico { width:16px; height:16px; }
 .progresso .grupo-linha .progresso-rot, .trilha-salva .grupo-linha .progresso-rot {
-  font-size:13px; font-weight:500; animation:none; background:none; color:inherit;
+  font-weight:500; animation:none; background:none; color:inherit;
 }
 .grupo-linha .grupo-seta { color:var(--txt-3); font-size:11px; }
 .grupo-linha[aria-expanded="true"] .grupo-seta { transform:rotate(180deg); }
@@ -3829,7 +3832,6 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 .grupo-detalhes .passo-ativo { display:none; }
 .passo-salvo { padding:2px 0; font-size:12px; }
 .comentario-progresso { margin:16px 0; }
-.comentario-progresso .msg-corpo { font-size:14.5px; line-height:1.68; }
 .av-progresso svg { width:14px; height:14px; }
 .task-result-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 @media(prefers-reduced-motion:reduce) { .grupo-ferramentas.trabalhando > .grupo-linha .progresso-rot { animation:none; background:none; color:var(--txt-2); } }

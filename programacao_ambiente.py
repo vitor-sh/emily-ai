@@ -242,7 +242,7 @@ def preparar_node(job, job_path, env, out):
 
 
 SCRIPTS_AUXILIARES = ('programacao_worker.py', 'programacao_preview.py',
-                      'programacao_deploy.py', 'programacao_ambiente.py')
+                      'programacao_deploy.py', 'programacao_metadados.py', 'programacao_ambiente.py')
 
 
 def saude(py, browser, pasta_scripts=None):

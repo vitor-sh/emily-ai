@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import threading
 from pathlib import Path
 import contexto_chat
@@ -34,7 +35,7 @@ def acoes(messages, limite=60):
             args = fn.get('arguments', '')
             if not isinstance(args, str):
                 args = json.dumps(args, ensure_ascii=False, default=str)
-            item = {'ferramenta': fn.get('name', ''), 'argumentos': args[:400]}
+            item = {'id': call.get('id'), 'ferramenta': fn.get('name', ''), 'argumentos': args[:400]}
             if call.get('id') in resultados:
                 item['resultado'] = resultados[call['id']][:300]
             else:
@@ -48,8 +49,12 @@ def _resumo_acoes(lista):
         return ''
     linhas = []
     for i, a in enumerate(lista, 1):
-        fim = (' => SEM RESULTADO (estava rodando quando caiu; confira o efeito antes de repetir)'
-               if a.get('sem_resultado') else ' => ' + a.get('resultado', '').replace('\n', ' ')[:160])
+        if a.get('estagio') == 'descartada':
+            fim = ' => DESCARTADA antes da execução.'
+        elif a.get('sem_resultado'):
+            fim = ' => SEM RESULTADO (confira se houve efeito antes de repetir).'
+        else:
+            fim = ' => ' + a.get('resultado', '').replace('\n', ' ')[:160]
         linhas.append(f"{i}. {a.get('ferramenta')}({a.get('argumentos', '')[:200]}){fim}")
     return ('\nAções já executadas neste trabalho, em ordem (não repita as que deram certo; '
             'continue a partir da última):\n' + '\n'.join(linhas))
@@ -84,7 +89,63 @@ def _save(key, history, messages, meta=None):
         contexto_chat.gravar_json_atomico(_path(key), data)
 
 
-def restore(key, history):
+def registrar_ciclo(key, history, item):
+    """Atualiza a ação em curso sem regravar o arquivo grande de contexto."""
+    if not key or item["estagio"] == "solicitada":
+        return
+    with _lock:
+        path = _path(key)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        if data["anchor"] != _hash(history):
+            return
+        acao = next((a for a in data.get("acoes", ()) if a.get("id") == item["id"]), None)
+        if acao is None:
+            return  # A gravação anterior deste lote não chegou ao disco.
+        estagio = item["estagio"]
+        acao["estagio"] = estagio
+        if estagio in {"concluida", "descartada"}:
+            acao.pop("sem_resultado", None)
+            acao["resultado"] = item.get("resultado", "")
+        ciclos = data.setdefault("meta", {}).get("ciclo_ferramentas", [])
+        # Uma chamada pode passar por vários estágios, inclusive em lotes paralelos.
+        ciclos = [anterior for anterior in ciclos if anterior.get("id") != item["id"]]
+        data["meta"]["ciclo_ferramentas"] = (ciclos + [item])[-60:]
+        if assinatura := item.get("assinatura_efeito"):
+            efeitos = data["meta"].setdefault("efeitos_confirmados_ou_incertos", {})
+            efeitos[assinatura] = item["resumo_efeito"]
+            data["meta"]["efeitos_confirmados_ou_incertos"] = dict(list(efeitos.items())[-60:])
+        contexto_chat.gravar_json_atomico(path, data)
+
+
+def _ancora_com_resposta_ausente(data, history):
+    """Confere um checkpoint salvo quando um rascunho só apareceu na tela."""
+    ident = data["archive"]
+    if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{64}", ident):
+        return False
+    try:
+        mensagens = json.loads((contexto_chat.ROOT / (ident + ".json")).read_text(encoding="utf-8"))["messages"]
+    except (OSError, ValueError, KeyError):
+        return False
+    ancora = [m for m in mensagens if m.get("role") in {"user", "assistant"}
+              and not m.get("tool_calls")][:data["count"]]
+    if len(ancora) != data["count"] or _hash(ancora) != data["anchor"]:
+        return False
+
+    # Uma resposta ausente pode ter ficado só no contexto do modelo. Uma
+    # mensagem humana ausente ou uma resposta substituída indica outro ramo.
+    indice = 0
+    for mensagem in ancora:
+        if indice < len(history) and mensagem == history[indice]:
+            indice += 1
+        elif mensagem["role"] != "assistant":
+            return False
+    return indice > 0 and any(m["role"] == "user" for m in ancora)
+
+
+def restore(key, history, *, tolerar_resposta_ausente=False):
     if not key:
         return None
     with _lock:
@@ -92,7 +153,8 @@ def restore(key, history):
             data = json.loads(_path(key).read_text(encoding='utf-8'))
             count = data['count']
             if count > len(history) or _hash(history[:count]) != data['anchor']:
-                return None  # edição/regeneração não retoma o ramo abandonado
+                if not tolerar_resposta_ausente or not _ancora_com_resposta_ausente(data, history):
+                    return None  # edição/regeneração não retoma o ramo abandonado
             lista = (data.get('acoes') or [])[-12:]
             referencia = {'archive': data['archive']}
             return {'role': 'system', 'meta': dict(data.get('meta') or {},
@@ -120,14 +182,65 @@ def meta_do_registro(registro):
         return {}
 
 
+def recuperar_sessao_anterior(meta):
+    """Migra a retomada antiga que perdeu a sessão no último checkpoint."""
+    if meta.get("sessoes_programacao"):
+        return meta
+    arquivo = meta.get("arquivo_do_checkpoint")
+    if not isinstance(arquivo, str) or not re.fullmatch(r"[0-9a-f]{64}", arquivo):
+        return meta
+    plano = {p.get("passo") for p in meta.get("plano") or []
+             if isinstance(p, dict) and isinstance(p.get("passo"), str)}
+    if not plano:
+        return meta
+    vistos = set()
+    ciclo = meta.get("ciclo_ferramentas") or []
+    # A última versão podia perder o ID em mais de uma retomada consecutiva.
+    # Siga apenas os checkpoints internos que pertencem ao mesmo plano.
+    for _ in range(6):
+        if not isinstance(arquivo, str) or not re.fullmatch(r"[0-9a-f]{64}", arquivo) or arquivo in vistos:
+            break
+        vistos.add(arquivo)
+        try:
+            caminho = contexto_chat.ROOT / (arquivo + ".json")
+            if caminho.stat().st_size > 8 * 1024 * 1024:
+                break
+            mensagens = json.loads(caminho.read_bytes())["messages"]
+            if not isinstance(mensagens, list) or _hash(mensagens) != arquivo:
+                break
+        except (OSError, ValueError, KeyError, TypeError):
+            break
+        arquivo = None
+        for mensagem in reversed(mensagens):
+            if (not isinstance(mensagem, dict) or mensagem.get("role") != "system"
+                    or not str(mensagem.get("content") or "").startswith(MARKER)):
+                continue
+            anterior = meta_do_registro(mensagem)
+            passos = {p.get("passo") for p in anterior.get("plano") or []
+                      if isinstance(p, dict) and isinstance(p.get("passo"), str)}
+            if not passos & plano:
+                continue
+            sessoes = [s for s in anterior.get("sessoes_programacao") or []
+                       if isinstance(s, str) and re.fullmatch(r"[a-f0-9]{32}", s)]
+            ciclo = ((anterior.get("ciclo_ferramentas") or []) + ciclo)[-120:]
+            if sessoes:
+                return dict(meta, sessoes_programacao=sessoes[-3:],
+                            alvos_programacao=anterior.get("alvos_programacao") or [],
+                            ciclo_ferramentas=ciclo)
+            arquivo = anterior.get("arquivo_do_checkpoint")
+            if arquivo:
+                break
+    return meta
+
+
 def _orientacao(meta):
     """Diz ao modelo como continuar do ponto exato, sem recriar nada."""
     partes = []
     sessoes = [s for s in meta.get('sessoes_programacao') or [] if isinstance(s, str) and s]
     if sessoes:
         partes.append('Sessão de programação em uso: ' + sessoes[-1] + '. Para continuar, REUTILIZE esta sessão '
-                      '(status e diario dela mostram o que já foi feito e testado); NÃO chame programacao_iniciar de novo '
-                      'para o mesmo objetivo. O estado mostrado na listagem pode estar defasado: confira com status.')
+                      'e siga a etapa indicada no ponto de execução. NÃO chame programacao_iniciar para repetir '
+                      'a mesma etapa. Consulte status se faltar um dado atual ou houver um trabalho para acompanhar.')
     plano = [p for p in meta.get('plano') or [] if isinstance(p, dict)]
     if plano:
         partes.append('Plano no momento da parada: ' + '; '.join(
