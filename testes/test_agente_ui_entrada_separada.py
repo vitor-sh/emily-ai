@@ -344,3 +344,91 @@ def test_dica_do_botao_do_agente_visual_vale_um_turno_so():
     modelo.marcar_pedido_agente_visual("c9")
     assert "executar_na_tela" in modelo._consumir_dica_agente_visual("c9")
     assert modelo._consumir_dica_agente_visual("c9") == ""
+
+
+# ── trava do navegador pessoal x agente visual pedido pelo Vitor ────
+
+OBJETIVO_SITE = "Abra o navegador e acesse https://gamebanana.com para procurar um mod"
+
+
+def test_trava_de_programacao_ainda_bloqueia_agente_visual_no_navegador_sem_pedido():
+    contexto = {"so_navegador_interno": True}
+    bloqueio = ferramentas.bloqueio_navegador_pessoal("executar_na_tela", {"objetivo": OBJETIVO_SITE}, contexto)
+    assert bloqueio is not None and bloqueio.erro == "navegador_pessoal_na_programacao"
+
+
+def test_agente_visual_pedido_pelo_vitor_passa_pela_trava():
+    contexto = {"so_navegador_interno": True, "agente_visual_pedido": True}
+    assert ferramentas.bloqueio_navegador_pessoal("executar_na_tela", {"objetivo": OBJETIVO_SITE}, contexto) is None
+    # A liberação vale só para o agente visual, não para abrir abas do navegador pessoal.
+    assert ferramentas.bloqueio_navegador_pessoal(
+        "abrir_site_em_nova_aba", {"url": "https://gamebanana.com"}, contexto) is not None
+
+
+@pytest.mark.parametrize("texto", [
+    "É um teste do seu agente visual",
+    "usa o agente visual pra entrar no site",
+    "faz isso pelo mouse",
+    "quero que use o controle visual",
+])
+def test_pedido_explicito_do_agente_visual_e_reconhecido(texto):
+    import modelo
+    assert modelo.pede_agente_visual(texto)
+
+
+@pytest.mark.parametrize("texto", [
+    "abre o site do gamebanana",
+    "o mouse tá travando, o que pode ser?",
+    "me mostra as notificações do github",
+])
+def test_pedido_comum_nao_e_pedido_do_agente_visual(texto):
+    import modelo
+    assert not modelo.pede_agente_visual(texto)
+
+
+def _contexto_do_turno(monkeypatch, texto, dica=False):
+    """Roda o começo de conversar_com_ferramentas e devolve o contexto do Motor."""
+    import laco_ferramentas
+    import modelo
+    capturado = {}
+
+    class Parar(Exception):
+        pass
+
+    original = laco_ferramentas.Motor.__init__
+
+    def init(self, *a, **kw):
+        original(self, *a, **kw)
+        capturado.update(self._contexto_execucao)
+        raise Parar
+
+    monkeypatch.setattr(laco_ferramentas.Motor, "__init__", init)
+    monkeypatch.setattr(modelo, "web_turno_cid_do_laco", lambda: "c-teste")
+    if dica:
+        modelo.marcar_pedido_agente_visual("c-teste")
+    with pytest.raises(Parar):
+        modelo.conversar_com_ferramentas(texto, canal="web")
+    modelo._consumir_dica_agente_visual("c-teste")
+    return capturado
+
+
+def test_palavra_teste_nao_liga_mais_a_trava_do_navegador(monkeypatch):
+    contexto = _contexto_do_turno(monkeypatch, "Oii! Faz um teste: abre o gamebanana e procura um mod")
+    assert contexto["so_navegador_interno"] is False
+    assert contexto["agente_visual_pedido"] is False
+
+
+def test_turno_pedindo_o_agente_visual_marca_o_pedido(monkeypatch):
+    contexto = _contexto_do_turno(monkeypatch, "É um teste do seu agente visual: entra no gamebanana")
+    assert contexto["agente_visual_pedido"] is True
+
+
+def test_turno_vindo_do_painel_marca_o_pedido(monkeypatch):
+    contexto = _contexto_do_turno(monkeypatch, "procura um mod de multiplayer no gamebanana", dica=True)
+    assert contexto["agente_visual_pedido"] is True
+
+
+def test_pedido_de_implementacao_continua_com_a_trava(monkeypatch):
+    contexto = _contexto_do_turno(monkeypatch, "implementa a função de login no modelo.py")
+    assert contexto["so_navegador_interno"] is True
+    assert contexto["agente_visual_pedido"] is False

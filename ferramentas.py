@@ -596,6 +596,9 @@ def _abre_navegador_pessoal(nome, argumentos):
 def bloqueio_navegador_pessoal(nome, argumentos, contexto):
     if not contexto.get("so_navegador_interno") or not _abre_navegador_pessoal(nome, argumentos):
         return None
+    if nome == "executar_na_tela" and contexto.get("agente_visual_pedido"):
+        # O Vitor pediu o agente visual com todas as letras (ou pelo painel dele).
+        return None
     return ResultadoFerramenta(
         texto=("Nesta tarefa, use navegador_interno_abrir, navegador_interno_ler ou "
                "navegador_interno_interagir. Se precisar de login, permissão ou escolha de conta, "
@@ -660,7 +663,8 @@ def _executar_estruturado(nome: str, argumentos: dict,
             texto="Responda no chat; este turno não é uma tarefa interativa.",
             ok=False, mudou=False, erro="pergunta_interativa_nao_autorizada")
     tem_politica_de_turno = bool(contexto)
-    pedido_explicito = bool(contexto.get("pedido_explicito"))
+    pedido_explicito = bool(contexto.get("pedido_explicito")) or (
+        nome == "executar_na_tela" and bool(contexto.get("agente_visual_pedido")))
     dono_confirmado = bool(contexto.get("dono_confirmado"))
     autonomia_ligada = bool(contexto.get("autonomia_experimental"))
 

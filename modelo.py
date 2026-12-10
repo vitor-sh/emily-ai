@@ -4478,6 +4478,18 @@ def marcar_pedido_agente_visual(cid: str) -> None:
             _dica_agente_visual[cid] = DICA_AGENTE_VISUAL
 
 
+# "usa o agente visual", "faz pelo mouse": o Vitor escolheu o meio. Isso vale
+# mais que a preferência pelo navegador interno durante a programação.
+_PEDE_AGENTE_VISUAL = re.compile(
+    r"\bagente\s+visual\b|\bcontrole\s+visual\b|\bexecutar_na_tela\b|"
+    r"\b(?:usa|use|usando|usar|pelo|com\s+o)\s+(?:o\s+)?(?:meu\s+)?mouse\b",
+    re.IGNORECASE)
+
+
+def pede_agente_visual(texto: str) -> bool:
+    return bool(_PEDE_AGENTE_VISUAL.search(texto or ""))
+
+
 def _consumir_dica_agente_visual(cid: str) -> str:
     if not cid:
         return ""
@@ -4551,6 +4563,14 @@ _NAVEGACAO_TRABALHO_LOCAL = (
     "exato que ele precisa fazer. Aguarde a resposta e confira a página antes de seguir. "
     "O navegador pessoal, suas abas e sessões ficam fora da tarefa, inclusive via terminal, "
     "extensão ou controle visual. Nunca peça senha ou código no chat.")
+
+_NAVEGACAO_TRABALHO_LOCAL_COM_AGENTE_VISUAL = (
+    "Durante a programação, visite páginas no navegador interno da Emily "
+    "(navegador_interno_abrir, navegador_interno_ler, navegador_interno_interagir). "
+    "O Vitor pediu o agente visual nesta tarefa: para a parte que ele pediu na tela, "
+    "use executar_na_tela, mesmo que ela passe pelo navegador dele. Fora disso, o "
+    "navegador pessoal e suas sessões ficam fora da tarefa. Nunca peça senha ou "
+    "código no chat.")
 
 
 def web_turno_vincular(cid: str) -> None:
@@ -5491,6 +5511,12 @@ def conversar_com_ferramentas(
         pedido_codigo += "\n" + pedido_cru
     turno_codigo = (canal == "emily_code" or memory_pool == "code" or implementacao_pedida
                     or trabalho_codigo.parece_tarefa_de_codigo(pedido_codigo))
+    # Palavras como "teste", "erro" ou "github" bastam para turno_codigo, mas não
+    # provam programação. A trava do navegador pessoal só liga sozinha com
+    # sinal forte; nos outros casos liga quando o trabalho local começa de fato.
+    programacao_confirmada = canal == "emily_code" or memory_pool == "code" or implementacao_pedida
+    dica_visual = _consumir_dica_agente_visual(cid_pedido) if canal == "web" else ""
+    agente_visual_pedido = bool(dica_visual) or pede_agente_visual(pedido_cru)
     mesa = mesa_ferramentas.mesa_geral(
         abertas=_ferramentas_na_mesa(), rotulo="MODELO",
         para_codigo=turno_codigo,
@@ -5524,7 +5550,10 @@ def conversar_com_ferramentas(
             # O pedido literal do Vitor: "pesquisa a fundo" nele leva a
             # pesquisa direto pro modo a fundo (ferramentas._pesquisar).
             "pedido_usuario": pedido_cru,
-            "so_navegador_interno": turno_codigo,
+            "so_navegador_interno": programacao_confirmada,
+            # Pedido explícito do agente visual (texto ou painel): ele roda
+            # mesmo quando a trava do navegador pessoal estiver ligada.
+            "agente_visual_pedido": agente_visual_pedido,
             # O botão de parar também mata o comando que estiver rodando.
             "cancelar_terminal_evento": turno_cancelado,
             "on_progresso": on_progresso,
@@ -5551,10 +5580,8 @@ def conversar_com_ferramentas(
     import contexto_chat
     instrucao_extra += "\n\n" + contexto_chat.POLICY
     instrucao_extra += "\n\n" + REGRA_COMENTARIO_PROGRESSO
-    if canal == "web":
-        dica_visual = _consumir_dica_agente_visual(web_turno_cid_do_laco())
-        if dica_visual:
-            instrucao_extra += "\n\n" + dica_visual
+    if dica_visual:
+        instrucao_extra += "\n\n" + dica_visual
     if canal == "voz":
         instrucao_extra += "\n\n" + EMILY_CONTROLE_VOZ_FISH_AUDIO
 
@@ -6073,7 +6100,10 @@ def conversar_com_ferramentas(
                                             str(m.get("content", "")).startswith("O rascunho foi retido:"))]
                 mensagens_modelo.append(revisao_local)
             if motor._contexto_execucao["so_navegador_interno"]:
-                mensagens_modelo = mensagens_modelo + [{"role": "system", "content": _NAVEGACAO_TRABALHO_LOCAL}]
+                mensagens_modelo = mensagens_modelo + [{"role": "system", "content": (
+                    _NAVEGACAO_TRABALHO_LOCAL_COM_AGENTE_VISUAL
+                    if motor._contexto_execucao.get("agente_visual_pedido")
+                    else _NAVEGACAO_TRABALHO_LOCAL)}]
             if passo_aberto:
                 mensagens_modelo = mensagens_modelo + [{"role": "system", "content": (
                     "Etapa ativa do plano registrado: " + passo_aberto + ". "
