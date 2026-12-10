@@ -307,13 +307,13 @@ class Motor:
         # A mesma leitura em uma página NOVA é uma ação diferente. Antes,
         # navegador_interno_ler({}) era barrado para o resto do turno após a
         # primeira visita, mesmo depois de abrir outro site.
-        if c.nome in {"navegador_interno_ler", "navegador_interno_ver"}:
-            argumentos = f"{self._revisao_navegador}:{argumentos}"
-        elif (c.nome == "navegador_interno_interagir"
-              and c.args().get("acao") in {"aguardar", "rolar"}):
-            # Esperar ou rolar novamente depois que a página mudou é uma nova
-            # observação/posição, não um duplo clique perigoso.
-            argumentos = f"{self._revisao_navegador}:{argumentos}"
+        if c.nome in {"navegador_interno_ler", "navegador_interno_ver"} or (
+                c.nome == "navegador_interno_interagir"
+                and c.args().get("acao") in {"mapa", "abas", "aguardar", "rolar"}):
+            # Observar de novo vale quando a página é outra. A revisão sozinha
+            # falhava: abrir a mesma URL, voltar ou um clique "sem mudança"
+            # não a avançavam, e o mapa de outra página era recusado.
+            argumentos = f"{self._revisao_navegador}:{self._pagina_navegador()}:{argumentos}"
         assinatura = (c.nome, argumentos)
         if assinatura not in self.ja_executadas:
             self.ja_executadas.add(assinatura)
@@ -485,6 +485,15 @@ class Motor:
         return Execucao(nome=c.nome, id_chamada=c.id, argumentos=argumentos,
                         resultado=resultado)
 
+    @staticmethod
+    def _pagina_navegador() -> str:
+        """URL da página aberta no navegador interno, sem iniciar o Chromium."""
+        try:
+            import navegador_interno
+            return navegador_interno.url_atual()
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _registrar_resultado(self, c, execucao: Execucao) -> None:
         """Liga uma chamada ao seu resultado e avança a revisão após mutação real."""
         assinatura = self._assinaturas_por_id.get(str(c.id))
@@ -495,8 +504,14 @@ class Motor:
             self._resultados_anteriores[assinatura] = str(execucao.resultado.texto or "")
         if execucao.resultado.ok and execucao.resultado.mudou:
             self._revisao_mutacoes += 1
-            if c.nome in {"navegador_interno_abrir", "navegador_interno_interagir"}:
-                self._revisao_navegador += 1
+        if (c.nome in {"navegador_interno_abrir", "navegador_interno_interagir"}
+                and execucao.resultado.ok
+                and (execucao.resultado.mudou
+                     or c.args().get("acao") in {"clicar", "clicar_ref", "clicar_texto", "preencher",
+                                                 "preencher_ref", "tecla", "voltar", "avancar",
+                                                 "recarregar", "trocar_aba", "nova_aba", "fechar_aba"})):
+            # Qualquer ação que pode ter mexido na página libera uma nova olhada.
+            self._revisao_navegador += 1
 
     def executar(
         self,

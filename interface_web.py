@@ -3343,7 +3343,8 @@ class Api:
                 return navegador_interno.comando(acao, origem="usuario")
             return navegador_interno.comando(acao, dados.get("indice", -1), origem="usuario")
         if acao == "dimensionar":
-            return navegador_interno.comando(acao, dados.get("largura", 1280), dados.get("altura", 800), origem="usuario")
+            return navegador_interno.comando(acao, dados.get("largura", 1280), dados.get("altura", 800),
+                                             dados.get("escala", 1), origem="usuario")
         if acao == "info":
             resultado = navegador_interno.comando("info", origem="usuario")
             resultado["rota_quadro"] = navegador_interno.ROTA_QUADRO
@@ -3352,6 +3353,15 @@ class Api:
             return navegador_interno.comando(acao, dados.get("x", 0), dados.get("y", 0), origem="usuario")
         if acao == "cancelar_upload":
             return navegador_interno.comando("cancelar_upload", origem="usuario")
+        if acao == "abrir_externo":
+            # Botão do painel: abre a página atual no navegador do PC. Só a URL
+            # que o próprio navegador interno informou, e só http/https.
+            from urllib.parse import urlparse
+            import webbrowser
+            url = navegador_interno.url_atual()
+            if urlparse(url).scheme not in {"http", "https"}:
+                return {"ok": False, "erro": "Não há página para abrir fora."}
+            return {"ok": bool(webbrowser.open(url))}
         if acao == "escolher_arquivos":
             # Janela nativa do PC: a página nunca vê caminhos além dos escolhidos.
             try:

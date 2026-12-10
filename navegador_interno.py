@@ -36,32 +36,132 @@ SOMENTE_LEITURA = {"estado", "ler", "abas", "info", "snapshot"}
 
 # Mapa de elementos interativos com referências numeradas (estilo browser-use /
 # Playwright MCP): a IA age por "ref" em vez de coordenada ou texto.
-JS_SNAPSHOT = r"""() => {
+JS_SNAPSHOT = r"""(limite) => {
+  // Como no ChatGPT (dom_cua): as refs ficam num WeakMap, sem atributo no
+  // DOM, então a página não vê nem apaga. A mesma ref vale para o mesmo
+  // elemento enquanto o documento não for trocado.
+  const w = window;
+  if (!w.__emilyRefs || w.__emilyRefs.doc !== document) {
+    w.__emilyRefs = {doc: document, porEl: new WeakMap(), porRef: new Map(), n: 0, geracao: (w.__emilyRefs?.geracao || 0) + 1};
+  }
+  const R = w.__emilyRefs;
+  R.porRef.clear();
   const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,' +
     '[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],' +
-    '[role=option],[role=combobox],[role=switch],[contenteditable=""],[contenteditable=true],' +
-    '[onclick],[tabindex]:not([tabindex="-1"])';
-  document.querySelectorAll('[data-emily-ref]').forEach(e => e.removeAttribute('data-emily-ref'));
-  const out = []; let n = 0;
-  for (const e of document.querySelectorAll(sel)) {
-    const r = e.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2 || e.disabled) continue;
-    const st = getComputedStyle(e);
-    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
-    if (r.bottom < -innerHeight || r.top > innerHeight * 4) continue;
-    n++; e.setAttribute('data-emily-ref', String(n));
-    const nome = (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder ||
-      e.title || e.getAttribute('alt') || e.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const item = {ref: n, tag: e.tagName.toLowerCase(), nome};
-    const tipo = e.getAttribute('role') || (e.tagName === 'INPUT' ? e.type : '');
-    if (tipo) item.tipo = tipo;
-    if (e.href) item.href = String(e.href).slice(0, 140);
-    if (e.checked) item.marcado = true;
-    if (r.top < 0 || r.bottom > innerHeight) item.fora_da_tela = true;
-    out.push(item);
-    if (n >= 300) break;
+    '[role=option],[role=combobox],[role=switch],[role=searchbox],[role=textbox],' +
+    '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const sensivel = /pass|senha|otp|2fa|cvc|cvv|card|cart[aã]o|token|one-time/i;
+  const vw = (w.visualViewport && w.visualViewport.width) || innerWidth;
+  const vh = (w.visualViewport && w.visualViewport.height) || innerHeight;
+  const out = [];
+  const raizes = [[document, 0, 0]];
+  const visitar = (raiz, dx, dy) => {
+    for (const e of raiz.querySelectorAll('*')) {
+      if (e.shadowRoot) raizes.push([e.shadowRoot, dx, dy]);
+      if (e.tagName === 'IFRAME') {
+        try { const d = e.contentDocument; if (d) { const r = e.getBoundingClientRect(); raizes.push([d, dx + r.left, dy + r.top]); } } catch (_) {}
+      }
+    }
+    for (const e of raiz.querySelectorAll(sel)) {
+      if (out.length >= limite) return;
+      if (e.disabled || e.getAttribute('aria-hidden') === 'true' || e.hidden) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      const st = getComputedStyle(e);
+      if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) < 0.02) continue;
+      const top = r.top + dy, bottom = r.bottom + dy;
+      if (bottom < -vh || top > vh * 3) continue;
+      let ref = R.porEl.get(e);
+      if (!ref) { ref = ++R.n; R.porEl.set(e, ref); }
+      R.porRef.set(ref, e);
+      const ehCampo = e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT';
+      const tipoCampo = (e.getAttribute('type') || '') + ' ' + (e.name || '') + ' ' + (e.id || '') + ' ' + (e.autocomplete || '');
+      const segredo = ehCampo && (e.type === 'password' || sensivel.test(tipoCampo));
+      const rotulo = (e.getAttribute('aria-label') || (ehCampo ? '' : e.innerText) || e.placeholder ||
+        e.title || e.getAttribute('alt') || (e.labels && e.labels[0] && e.labels[0].innerText) || e.name || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 80);
+      const item = {ref, tag: e.tagName.toLowerCase(), nome: rotulo};
+      const tipo = e.getAttribute('role') || (e.tagName === 'INPUT' ? e.type : '');
+      if (tipo) item.tipo = tipo;
+      if (ehCampo && e.tagName !== 'SELECT' && e.value) item.valor = segredo ? '<oculto>' : String(e.value).slice(0, 60);
+      if (e.href) item.href = String(e.href).slice(0, 140);
+      if (e.checked) item.marcado = true;
+      if (st.pointerEvents === 'none') item.sem_clique = true;
+      if (top < 0 || bottom > vh || r.left + dx > vw || r.right + dx < 0) item.fora_da_tela = true;
+      if (raiz !== document) item.dentro = raiz instanceof ShadowRoot ? 'shadow' : 'iframe';
+      out.push(item);
+    }
+  };
+  for (let i = 0; i < raizes.length && out.length < limite; i++) visitar(...raizes[i]);
+  return {geracao: R.geracao, url: location.href, elementos: out};
+}"""
+
+# Resolve uma ref do mapa para o elemento, sem atributo no DOM.
+JS_REF = r"""(ref) => {
+  const R = window.__emilyRefs;
+  if (!R || R.doc !== document) return 'pagina_trocou';
+  const e = R.porRef.get(ref);
+  if (!e) return 'sumiu';
+  if (!e.isConnected) return 'removido';
+  return e;
+}"""
+
+# Teste de acertabilidade (o "hittable / covered" do ChatGPT): o centro do
+# elemento é ele mesmo, ou algo por cima dele? Devolve quem cobre.
+JS_ACERTA = r"""(e) => {
+  e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  const doc = e.ownerDocument;
+  // Elemento dentro de iframe: rola o iframe também e soma o deslocamento dele.
+  let ox = 0, oy = 0, janela = doc.defaultView;
+  while (janela && janela.frameElement) {
+    janela.frameElement.scrollIntoView({block: 'nearest', behavior: 'instant'});
+    const fr = janela.frameElement.getBoundingClientRect();
+    ox += fr.left; oy += fr.top; janela = janela.parent;
   }
-  return out;
+  const r = e.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return {estado: 'sem_posicao'};
+  const lx = r.left + r.width / 2, ly = r.top + r.height / 2;
+  const x = lx + ox, y = ly + oy;
+  let topo = doc.elementFromPoint(lx, ly);
+  while (topo && topo.shadowRoot) { const d = topo.shadowRoot.elementFromPoint(x, y); if (!d || d === topo) break; topo = d; }
+  if (!topo) return {estado: 'fora', x, y};
+  if (topo === e || e.contains(topo) || topo.contains(e) && topo.tagName === 'LABEL') return {estado: 'livre', x, y};
+  const desc = el => {
+    let t = el.tagName.toLowerCase();
+    if (el.id) t += '#' + el.id;
+    const c = (typeof el.className === 'string' ? el.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+    if (c.length) t += '.' + c.join('.');
+    const txt = (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return txt ? t + ' "' + txt + '"' : t;
+  };
+  // Sobe até o bloco que cobre (o banner inteiro, não um span dentro dele).
+  let bloco = topo;
+  for (let i = 0; i < 6 && bloco.parentElement && bloco.parentElement !== doc.body; i++) {
+    const p = bloco.parentElement, pr = p.getBoundingClientRect();
+    if (pr.width * pr.height > innerWidth * innerHeight * 0.9) break;
+    bloco = p;
+  }
+  return {estado: 'coberto', x, y, por: desc(bloco)};
+}"""
+
+# Campo escondido atrás de um ícone (busca da Wikipédia em telas estreitas):
+# acha o botão que abre a busca ou o campo visível equivalente.
+JS_REVELAR_CAMPO = r"""(e) => {
+  const visivel = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  if (visivel(e)) return 'visivel';
+  const form = e.closest('form');
+  const busca = e.type === 'search' || /search|busca|pesquis|q$/i.test((e.name || '') + ' ' + (e.id || ''));
+  const candidatos = [];
+  if (form) candidatos.push(...form.querySelectorAll('button,[role=button],a,label'));
+  if (busca) candidatos.push(...document.querySelectorAll(
+    '[aria-label*="earch" i],[aria-label*="esquis" i],[aria-label*="usca" i],[title*="earch" i],[title*="esquis" i],a[href*="Special:Search"],a[href*="Especial:Pesquisar"],.search-toggle,#searchIcon'));
+  for (const c of candidatos) {
+    if (c === e || !visivel(c)) continue;
+    c.click();
+    return 'abriu';
+  }
+  return 'escondido';
 }"""
 
 # Quadros do painel: o Chromium manda um JPEG por mudança na tela
@@ -163,7 +263,7 @@ def _localizar_texto_visivel(pagina, texto: str):
     """
     partes = [p.strip() for p in re.split(r"[\r\n]+", texto or "") if p.strip()]
     tentativas = list(dict.fromkeys([texto.strip(), *reversed(partes)]))
-    fim = time.monotonic() + 8
+    fim = time.monotonic() + 3
     while True:
         for termo in tentativas:
             for exato in (True, False):
@@ -176,6 +276,103 @@ def _localizar_texto_visivel(pagina, texto: str):
             break
         pagina.wait_for_timeout(250)
     raise ValueError(f"Não achei texto visível para clicar: {texto[:100]}")
+
+
+class ErroNavegador(ValueError):
+    """Erro com mensagem pronta para o modelo (como os do ChatGPT: 'ref 12 está velha')."""
+
+
+def _elemento_da_ref(pagina, ref: int):
+    alvo = pagina.evaluate_handle(JS_REF, int(ref))
+    estado = alvo.json_value() if alvo.as_element() is None else None
+    if estado == "pagina_trocou":
+        raise ErroNavegador(f"A ref {ref} é da página anterior; a página mudou. Faça o mapa de novo.")
+    if estado in {"sumiu", "removido"}:
+        raise ErroNavegador(f"A ref {ref} não existe mais nesta página (foi removida ou o mapa é antigo). "
+                            "Faça o mapa de novo e use uma ref nova.")
+    if alvo.as_element() is None:
+        raise ErroNavegador(f"A ref {ref} não aponta para um elemento. Faça o mapa de novo.")
+    return alvo.as_element()
+
+
+def _preparar_clique(pagina, alvo) -> dict:
+    """Rola até o elemento, espera ele parar e confere se nada está por cima."""
+    acerto = {}
+    for tentativa in range(3):
+        acerto = alvo.evaluate(JS_ACERTA)
+        if acerto.get("estado") == "livre":
+            break
+        pagina.wait_for_timeout(120 if tentativa == 0 else 250)
+    estado = acerto.get("estado")
+    if estado == "coberto":
+        raise ErroNavegador(
+            f"O elemento está coberto por {acerto.get('por') or 'outro elemento'} (pop-up, banner de cookies "
+            "ou menu). Feche ou aceite isso primeiro (faça o mapa e clique no botão do aviso) e tente de novo.")
+    if estado == "sem_posicao":
+        raise ErroNavegador("O elemento não tem tamanho na tela (está escondido ou recolhido). "
+                            "Abra o menu ou a seção que o contém, ou use outro elemento do mapa.")
+    try:
+        acerto["nome"] = alvo.evaluate(
+            "e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title || '').replace(/\\s+/g,' ').trim()")
+    except Exception:
+        acerto["nome"] = ""
+    return acerto
+
+
+def _clicar_acertado(pagina, alvo, acerto: dict) -> None:
+    """Evento real de mouse no centro conferido; o elemento já está livre."""
+    if acerto.get("x") is not None:
+        pagina.mouse.click(float(acerto["x"]), float(acerto["y"]))
+    else:
+        alvo.click(timeout=4000)
+
+
+def _campo_do_seletor(pagina, seletor: str):
+    locator = pagina.locator(seletor)
+    total = locator.count()
+    if not total:
+        raise ErroNavegador(f"Nenhum campo bate com o seletor {seletor!r}. Use o mapa e preencher_ref.")
+    for i in range(min(total, 8)):
+        if locator.nth(i).is_visible():
+            return locator.nth(i).element_handle()
+    return locator.first.element_handle()
+
+
+def _preencher(pagina, campo, valor: str) -> None:
+    """Preenche como o setValue do ChatGPT; se o campo estiver escondido, tenta abrir."""
+    estado = campo.evaluate(JS_REVELAR_CAMPO)
+    if estado == "abriu":
+        pagina.wait_for_timeout(250)
+        estado = campo.evaluate(JS_REVELAR_CAMPO)
+    if estado != "visivel":
+        raise ErroNavegador(
+            "O campo existe mas está escondido nesta largura (por trás de um ícone ou menu). "
+            "Clique no ícone de busca/menu que o abre, faça o mapa e use preencher_ref. "
+            "Se for uma busca, abrir a URL de busca do site também funciona.")
+    campo.fill(valor, timeout=4000)
+
+
+def _esperar_estabilidade(pagina, teto_ms: int = 750) -> None:
+    """Espera a página ficar quieta depois de uma ação (no ChatGPT: 100 ms sem mudança, teto 750 ms)."""
+    try:
+        pagina.evaluate("""(teto) => new Promise(ok => {
+          let ultimo = performance.now();
+          const obs = new MutationObserver(() => { ultimo = performance.now(); });
+          obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+          const inicio = performance.now();
+          const ver = () => {
+            const agora = performance.now();
+            if (agora - ultimo >= 100 || agora - inicio >= teto) { obs.disconnect(); ok(true); }
+            else setTimeout(ver, 25);
+          };
+          setTimeout(ver, 60);
+        })""", teto_ms)
+    except Exception:
+        # Navegou no meio: o contexto antigo some. Espera o novo documento.
+        try:
+            pagina.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
 
 
 def _alvo_do_ponto(pagina, x: float, y: float) -> dict:
@@ -429,7 +626,12 @@ def _trabalhar() -> None:
                     except Exception:
                         pass
                     if transmissao["sessao"] is sessao:
-                        _publicar_quadro(jpeg=base64.b64decode(evento.get("data") or ""))
+                        if escala_viewport > 1.01:
+                            # Não dá para capturar aqui dentro do despachante do
+                            # Playwright; o laço captura na próxima volta.
+                            transmissao["sujo"] = True
+                        else:
+                            _publicar_quadro(jpeg=base64.b64decode(evento.get("data") or ""))
                 return receber
 
             def sincronizar_transmissao():
@@ -450,6 +652,44 @@ def _trabalhar() -> None:
                 except Exception as exc:
                     print(f"[NAVEGADOR] Transmissão de quadros falhou: {exc}")
 
+            def aplicar_tamanho(pg):
+                """Tamanho do painel em CSS e escala de pixels, como o setZoomFactor do ChatGPT.
+
+                A página tem o tamanho do painel dividido pelo zoom; a escala
+                (densidade da tela x zoom) deixa a imagem nítida no painel.
+                set_viewport_size do Playwright desfaz a emulação, então ela é
+                reaplicada depois dele, por uma sessão CDP da própria aba.
+                """
+                pg.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                if escala_viewport <= 1.01:
+                    return
+                try:
+                    sessao = metricas.get(pg)
+                    if sessao is None:
+                        sessao = metricas[pg] = contexto.new_cdp_session(pg)
+                    sessao.send("Emulation.setDeviceMetricsOverride", {
+                        "width": largura_viewport, "height": altura_viewport,
+                        "deviceScaleFactor": escala_viewport, "mobile": False})
+                except Exception as exc:
+                    print(f"[NAVEGADOR] não consegui aplicar a escala do painel: {exc}")
+
+            def capturar_quadro_nitido():
+                """Com escala > 1 o screencast vem em pixels CSS (borrado); captura em pixels reais."""
+                # A emulação vale para a sessão CDP que a aplicou; a captura
+                # precisa sair dela, senão volta em pixels CSS.
+                sessao = metricas.get(transmissao["pagina"]) if transmissao["pagina"] is not None else None
+                if not transmissao.get("sujo") or sessao is None:
+                    return
+                if time.monotonic() - transmissao.get("ultima", 0.0) < 0.033:
+                    return
+                transmissao["sujo"] = False
+                transmissao["ultima"] = time.monotonic()
+                try:
+                    dados = sessao.send("Page.captureScreenshot", {"format": "jpeg", "quality": 82})
+                    _publicar_quadro(jpeg=base64.b64decode(dados.get("data") or ""))
+                except Exception:
+                    pass
+
             def lista_downloads():
                 return [dict(d) for d in list(downloads.values())[-5:]]
 
@@ -459,6 +699,9 @@ def _trabalhar() -> None:
             pagina = contexto.pages[0] if contexto.pages else contexto.new_page()
             pagina.set_default_timeout(8000)
             largura_viewport, altura_viewport = LARGURA, ALTURA
+            escala_viewport = 1.0
+            metricas: dict = {}
+            ultimo_agente = 0.0
             cursor_emily = None
             sequencia_clique = 0
             abas_conhecidas = len(contexto.pages)
@@ -483,9 +726,12 @@ def _trabalhar() -> None:
                         abertas = [p for p in contexto.pages if not p.is_closed()]
                         if abertas and (pagina not in abertas or len(abertas) > abas_conhecidas):
                             pagina = abertas[-1]
-                            pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                            aplicar_tamanho(pagina)
+                        elif escala_viewport > 1.01 and pagina not in metricas:
+                            aplicar_tamanho(pagina)
                         abas_conhecidas = len(abertas)
                         sincronizar_transmissao()
+                        capturar_quadro_nitido()
                         if transmitindo or baixando:
                             pagina.wait_for_timeout(10)
                     except Exception:
@@ -502,14 +748,14 @@ def _trabalhar() -> None:
                         break
                     if operacao == "nova_aba":
                         pagina = contexto.new_page()
-                        pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                        aplicar_tamanho(pagina)
                     elif operacao == "trocar_aba":
                         indice = int(parametros[0])
                         abertas = [p for p in contexto.pages if not p.is_closed()]
                         if not 0 <= indice < len(abertas):
                             raise ValueError("Aba não encontrada.")
                         pagina = abertas[indice]
-                        pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                        aplicar_tamanho(pagina)
                     elif operacao == "fechar_aba":
                         indice = int(parametros[0])
                         abertas = [p for p in contexto.pages if not p.is_closed()]
@@ -519,11 +765,16 @@ def _trabalhar() -> None:
                         fechada.close()
                         abertas = [p for p in contexto.pages if not p.is_closed()]
                         pagina = abertas[min(indice, len(abertas) - 1)] if abertas else contexto.new_page()
-                        pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                        aplicar_tamanho(pagina)
                     elif operacao == "dimensionar":
-                        largura_viewport = max(320, min(1600, int(parametros[0])))
-                        altura_viewport = max(250, min(1200, int(parametros[1])))
-                        pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                        largura_viewport = max(320, min(2560, int(parametros[0])))
+                        altura_viewport = max(250, min(1600, int(parametros[1])))
+                        escala_viewport = max(1.0, min(4.0, float(parametros[2]) if len(parametros) > 2 else 1.0))
+                        for antiga in [pg for pg in metricas if pg.is_closed()]:
+                            metricas.pop(antiga, None)
+                        for aberta in [pg for pg in contexto.pages if not pg.is_closed()]:
+                            aplicar_tamanho(aberta)
+                        transmissao["sujo"] = True
                     elif operacao == "abrir":
                         pagina.goto(_url_http(parametros[0]), wait_until="domcontentloaded", timeout=20000)
                     elif operacao == "voltar":
@@ -599,52 +850,45 @@ def _trabalhar() -> None:
                         pagina.keyboard.insert_text(parametros[0])
                     elif operacao == "clicar_texto":
                         alvo = _localizar_texto_visivel(pagina, str(parametros[0]))
-                        alvo.scroll_into_view_if_needed(timeout=8000)
                         url_antes = pagina.url
                         corpo_antes = pagina.evaluate("() => (document.body?.innerText || '').slice(0,14000)")
                         assinatura_antes = alvo.evaluate(
                             "e => (e.closest('a,button,[role=button],.cursor-pointer') || e).outerHTML.slice(0,1200)")
-                        caixa = alvo.bounding_box()
-                        if caixa and origem == "agente":
-                            x = caixa["x"] + caixa["width"] / 2
-                            y = caixa["y"] + caixa["height"] / 2
-                            pagina.mouse.move(x, y)
-                            cursor_emily = {"x": x, "y": y}
+                        acerto = _preparar_clique(pagina, alvo)
+                        if origem == "agente":
+                            cursor_emily = {"x": acerto["x"], "y": acerto["y"]}
                             sequencia_clique += 1
                         nova_aba = alvo.evaluate("e => e.closest('a')?.target === '_blank'")
                         if nova_aba:
                             with pagina.expect_popup(timeout=8000) as popup:
-                                alvo.click(timeout=8000)
+                                _clicar_acertado(pagina, alvo, acerto)
                             pagina = popup.value
                         else:
-                            alvo.click(timeout=8000)
+                            _clicar_acertado(pagina, alvo, acerto)
                     elif operacao == "preencher":
                         seletor, valor = parametros
-                        pagina.locator(seletor).first.fill(valor, timeout=8000)
+                        _preencher(pagina, _campo_do_seletor(pagina, seletor), str(valor))
                     elif operacao == "snapshot":
-                        mapa_elementos = pagina.evaluate(JS_SNAPSHOT)
+                        mapa_elementos = pagina.evaluate(JS_SNAPSHOT, 200)
                     elif operacao == "clicar_ref":
-                        alvo = pagina.locator(f'[data-emily-ref="{int(parametros[0])}"]').first
-                        alvo.scroll_into_view_if_needed(timeout=8000)
+                        alvo = _elemento_da_ref(pagina, int(parametros[0]))
                         url_antes = pagina.url
-                        caixa = alvo.bounding_box()
-                        if caixa and origem == "agente":
-                            x = caixa["x"] + caixa["width"] / 2
-                            y = caixa["y"] + caixa["height"] / 2
-                            pagina.mouse.move(x, y)
-                            cursor_emily = {"x": x, "y": y}
+                        corpo_antes = pagina.evaluate("() => (document.body?.innerText || '').slice(0,14000)")
+                        acerto = _preparar_clique(pagina, alvo)
+                        if origem == "agente":
+                            cursor_emily = {"x": acerto["x"], "y": acerto["y"]}
                             sequencia_clique += 1
                         nova_aba = alvo.evaluate("e => e.closest('a')?.target === '_blank'")
                         if nova_aba:
                             with pagina.expect_popup(timeout=8000) as popup:
-                                alvo.click(timeout=8000)
+                                _clicar_acertado(pagina, alvo, acerto)
                             pagina = popup.value
                         else:
-                            alvo.click(timeout=8000)
+                            _clicar_acertado(pagina, alvo, acerto)
                     elif operacao == "preencher_ref":
                         ref, valor = parametros
-                        campo = pagina.locator(f'[data-emily-ref="{int(ref)}"]').first
-                        campo.fill(str(valor), timeout=8000)
+                        campo = _elemento_da_ref(pagina, int(ref))
+                        _preencher(pagina, campo, str(valor))
                     elif operacao == "enviar_arquivos":
                         caminhos = [str(c) for c in parametros[0]]
                         seletor = str(parametros[1]) if len(parametros) > 1 and parametros[1] else ""
@@ -665,12 +909,14 @@ def _trabalhar() -> None:
                     else:
                         raise ValueError("Ação desconhecida no navegador interno.")
                     processar_downloads()
-                    if operacao in {"clicar", "soltar", "clicar_texto"} and origem != "usuario":
+                    if origem == "agente" and operacao not in SOMENTE_LEITURA:
+                        ultimo_agente = time.monotonic()
+                    if operacao in {"clicar", "soltar", "clicar_texto", "clicar_ref"} and origem != "usuario":
                         # Sites com SPA, redirects e target=_blank trocam a
                         # página um pouco depois do evento de clique.
                         # Para o Vitor a transmissão já mostra a mudança; esperar
                         # aqui só atrasaria o próximo clique ou tecla.
-                        pagina.wait_for_timeout(350)
+                        _esperar_estabilidade(pagina)
                         processar_downloads()
                     # Um link target=_blank abre uma página no mesmo contexto.
                     abertas = [p for p in contexto.pages if not p.is_closed()]
@@ -679,10 +925,12 @@ def _trabalhar() -> None:
                     elif (len(abertas) > quantidade_antes
                           and operacao not in {"nova_aba", "trocar_aba", "fechar_aba"}):
                         pagina = abertas[-1]
-                    if pagina.viewport_size != {"width": largura_viewport, "height": altura_viewport}:
-                        pagina.set_viewport_size({"width": largura_viewport, "height": altura_viewport})
+                    if (pagina.viewport_size != {"width": largura_viewport, "height": altura_viewport}
+                            or (escala_viewport > 1.01 and pagina not in metricas)):
+                        aplicar_tamanho(pagina)
                     abas_conhecidas = len([p for p in contexto.pages if not p.is_closed()])
                     sincronizar_transmissao()
+                    capturar_quadro_nitido()
                     resultado = {"ok": True, "url": pagina.url, "titulo": pagina.title(),
                                  "ultimo_download": ultimo_download,
                                  "largura": largura_viewport, "altura": altura_viewport}
@@ -722,10 +970,16 @@ def _trabalhar() -> None:
                     if operacao == "snapshot":
                         resultado["url"] = pagina.url
                         resultado["titulo"] = pagina.title()
-                        resultado["elementos"] = mapa_elementos
+                        resultado["elementos"] = mapa_elementos.get("elementos", [])
+                        resultado["geracao"] = mapa_elementos.get("geracao")
                     elif operacao == "clicar_ref":
                         resultado["ref"] = int(parametros[0])
-                        resultado["mudou"] = bool(nova_aba or url_antes != pagina.url)
+                        resultado["alvo"] = acerto.get("nome", "")[:120]
+                        try:
+                            corpo_depois = pagina.evaluate("() => (document.body?.innerText || '').slice(0,14000)")
+                        except Exception:
+                            corpo_depois = ""
+                        resultado["mudou"] = bool(nova_aba or url_antes != pagina.url or corpo_antes != corpo_depois)
                     if operacao in {"estado", "abas", "info"}:
                         resultado["abas"] = [
                             resumo_aba(i, aba) for i, aba in enumerate(
@@ -733,13 +987,21 @@ def _trabalhar() -> None:
                         ]
                     if operacao in {"estado", "info"}:
                         if operacao == "estado":
-                            imagem = pagina.screenshot(type="jpeg", quality=80, timeout=10000)
+                            # Em pixels CSS: as coordenadas que a Emily lê batem com as do clique.
+                            imagem = pagina.screenshot(type="jpeg", quality=80, timeout=10000, scale="css")
                             resultado["imagem"] = base64.b64encode(imagem).decode("ascii")
                         resultado["largura"] = largura_viewport
                         resultado["altura"] = altura_viewport
                         resultado["cursor_emily"] = cursor_emily
                         resultado["sequencia_clique"] = sequencia_clique
                         resultado["downloads"] = lista_downloads()
+                        resultado["escala"] = escala_viewport
+                        resultado["agente_ha"] = (round(time.monotonic() - ultimo_agente, 1)
+                                                  if ultimo_agente else None)
+                        try:
+                            resultado["carregando"] = pagina.evaluate("document.readyState") != "complete"
+                        except Exception:
+                            resultado["carregando"] = True
                         resultado["token_fluxo"] = TOKEN_FLUXO
                         with _condicao:
                             resultado["usuario_ativo"] = _usuario_ativo
@@ -786,6 +1048,14 @@ def _trabalhar() -> None:
                 pass
 
 
+_url_conhecida = ""
+
+
+def url_atual() -> str:
+    """Última URL que o navegador interno informou (sem acordar o Chromium)."""
+    return _url_conhecida
+
+
 def comando(operacao: str, *parametros, timeout: float = 30,
             origem: str = "agente") -> dict:
     global _thread, _revisao_usuario
@@ -810,11 +1080,15 @@ def comando(operacao: str, *parametros, timeout: float = 30,
         if _thread is None or not _thread.is_alive():
             _thread = threading.Thread(target=_trabalhar, name="emily-browser", daemon=True)
             _thread.start()
+    global _url_conhecida
     try:
-        return futuro.result(timeout=timeout)
+        resultado = futuro.result(timeout=timeout)
     except TimeoutError:
         futuro.cancel()
         return {"ok": False, "erro": "O navegador demorou demais para responder."}
+    if isinstance(resultado, dict) and resultado.get("url"):
+        _url_conhecida = str(resultado["url"])
+    return resultado
 
 
 def ler() -> dict:

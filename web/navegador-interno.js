@@ -1,8 +1,16 @@
-/* Chromium isolado da Emily visto no painel lateral do chat. */
+/* Chromium isolado da Emily visto no painel lateral do chat.
+   Referência: painel do navegador do ChatGPT Desktop (zoom por passos com
+   aviso flutuante, esconder sem fechar, barra única com endereço no meio). */
 let _niMontado = false;
 let _niSuprimirAuto = false;
 let _niLargura = 0;
 let _niLiberarControle = null;
+let _niAoMostrar = null;
+
+// Os mesmos passos de zoom do Chrome e do ChatGPT.
+const NI_ZOOM_PASSOS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+const NI_CHAT_MIN = 380;     // o chat nunca fica mais estreito que isso
+const NI_PAINEL_MIN = 360;
 
 function restaurarAberturaAutomaticaNavegador() { _niSuprimirAuto = false; }
 
@@ -10,13 +18,28 @@ function _niLimitarLargura(valor) {
   const corpo = document.getElementById('corpo');
   const lateral = document.getElementById('lateral');
   const disponivel = corpo.clientWidth - (lateral?.getBoundingClientRect().width || 0);
-  return Math.max(300, Math.min(Math.round(valor), Math.max(300, disponivel - 340)));
+  return Math.max(NI_PAINEL_MIN, Math.min(Math.round(valor), Math.max(NI_PAINEL_MIN, disponivel - NI_CHAT_MIN)));
 }
 
 function _niAplicarLargura(valor, salvar = false) {
   _niLargura = _niLimitarLargura(valor);
   document.documentElement.style.setProperty('--navegador-w', _niLargura + 'px');
   if (salvar) try { localStorage.setItem('emily-navegador-largura', String(_niLargura)); } catch (_) {}
+}
+
+function _niLarguraPadrao() {
+  // Metade da área útil, como o painel lateral do ChatGPT abre.
+  const corpo = document.getElementById('corpo');
+  const lateral = document.getElementById('lateral');
+  const disponivel = (corpo?.clientWidth || window.innerWidth) - (lateral?.getBoundingClientRect().width || 0);
+  return disponivel * .5;
+}
+
+function _niBotao(aberto) {
+  const botao = document.getElementById('btn-navegador-interno');
+  botao.setAttribute('aria-expanded', String(aberto));
+  botao.title = aberto ? 'Esconder navegador (a página continua aberta)' : 'Mostrar navegador ao lado do chat';
+  botao.setAttribute('aria-label', botao.title);
 }
 
 function abrirPainelNavegador(automatico = false) {
@@ -30,32 +53,34 @@ function abrirPainelNavegador(automatico = false) {
   if (!_niLargura) {
     let salva = 0;
     try { salva = Number(localStorage.getItem('emily-navegador-largura')) || 0; } catch (_) {}
-    _niAplicarLargura(salva || window.innerWidth * .43);
+    _niAplicarLargura(salva || _niLarguraPadrao());
   } else _niAplicarLargura(_niLargura);
   painel.hidden = false;
   divisor.hidden = false;
   document.body.classList.add('navegador-aberto');
-  const botao = document.getElementById('btn-navegador-interno');
-  botao.setAttribute('aria-expanded', 'true');
-  botao.title = 'Recolher navegador';
+  document.body.classList.remove('navegador-escondido');
+  _niBotao(true);
   if (!_niMontado) { montarNavegadorInterno(painel); _niMontado = true; }
+  else if (_niAoMostrar) _niAoMostrar();
 }
 
-function fecharPainelNavegador(manual = true) {
+// Esconder não fecha nada: abas, login e o trabalho da Emily continuam.
+function esconderPainelNavegador(manual = true) {
   if (manual) _niSuprimirAuto = true;
   if (_niLiberarControle) _niLiberarControle();
   document.getElementById('navegador-painel').hidden = true;
   document.getElementById('navegador-divisor').hidden = true;
   document.body.classList.remove('navegador-aberto');
-  const botao = document.getElementById('btn-navegador-interno');
-  botao.setAttribute('aria-expanded', 'false');
-  botao.title = 'Mostrar navegador ao lado do chat';
+  document.body.classList.toggle('navegador-escondido', _niMontado);
+  _niBotao(false);
 }
+// Nome antigo, usado pela troca de tela no app.js.
+function fecharPainelNavegador(manual = true) { esconderPainelNavegador(manual); }
 
 function ligarPainelNavegador() {
   const botao = document.getElementById('btn-navegador-interno');
   botao.onclick = () => {
-    if (document.body.classList.contains('navegador-aberto')) fecharPainelNavegador();
+    if (document.body.classList.contains('navegador-aberto')) esconderPainelNavegador();
     else { _niSuprimirAuto = false; abrirPainelNavegador(); }
   };
   const divisor = document.getElementById('navegador-divisor');
@@ -76,35 +101,63 @@ function ligarPainelNavegador() {
   };
   divisor.onpointerup = terminar;
   divisor.onpointercancel = terminar;
+  // Duplo clique no divisor volta para a metade da tela.
+  divisor.ondblclick = () => _niAplicarLargura(_niLarguraPadrao(), true);
   window.addEventListener('resize', () => {
     if (_niLargura && document.body.classList.contains('navegador-aberto')) _niAplicarLargura(_niLargura);
   });
 }
 
 function montarNavegadorInterno(palco) {
+  const ico = {
+    voltar: '<path d="M15 6l-6 6 6 6"/>', avancar: '<path d="M9 6l6 6-6 6"/>',
+    recarregar: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
+    parar: '<path d="M6 6l12 12M18 6L6 18"/>',
+    cadeado: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    aviso: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',
+    busca: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+    menos: '<path d="M6 12h12"/>', mais: '<path d="M12 6v12M6 12h12"/>',
+    externo: '<path d="M14 5h5v5"/><path d="M19 5l-8 8"/><path d="M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/>',
+    esconder: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/><path d="M9 10l-2 2 2 2"/>',
+    globo: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.5 2.5 13.5 0 16M12 4c-2.5 2.5-2.5 13.5 0 16"/>',
+  };
+  const svg = nome => `<svg viewBox="0 0 24 24" aria-hidden="true">${ico[nome]}</svg>`;
   palco.innerHTML = `
     <section class="ni" aria-label="Navegador da Emily">
       <header class="ni-topo">
-        <span class="ni-marca" aria-label="Navegador da Emily">E</span>
         <div class="ni-abas" id="ni-abas" aria-label="Abas do navegador da Emily"></div>
-        <button class="ni-fechar" id="ni-fechar" type="button" title="Recolher navegador" aria-label="Recolher navegador">×</button>
       </header>
-      <div class="ni-barra">
-        <button type="button" id="ni-voltar" title="Voltar" aria-label="Voltar">←</button>
-        <button type="button" id="ni-avancar" title="Avançar" aria-label="Avançar">→</button>
-        <button type="button" id="ni-recarregar" title="Recarregar" aria-label="Recarregar">↻</button>
-        <form id="ni-form" autocomplete="off"><span class="ni-url-icone" aria-hidden="true">⌕</span>
+      <div class="ni-barra" role="toolbar" aria-label="Navegação">
+        <div class="ni-grupo">
+          <button class="ni-botao" type="button" id="ni-voltar" title="Voltar" aria-label="Voltar">${svg('voltar')}</button>
+          <button class="ni-botao" type="button" id="ni-avancar" title="Avançar" aria-label="Avançar">${svg('avancar')}</button>
+          <button class="ni-botao" type="button" id="ni-recarregar" title="Recarregar" aria-label="Recarregar">${svg('recarregar')}</button>
+        </div>
+        <form class="ni-endereco" id="ni-form" autocomplete="off">
+          <span class="ni-seguranca" id="ni-seguranca" aria-hidden="true">${svg('busca')}</span>
           <input id="ni-url" aria-label="Endereço ou busca" placeholder="Pesquisar ou inserir endereço" spellcheck="false">
+          <button class="ni-zoom-selo" type="button" id="ni-zoom-selo" title="Zoom da página" hidden>100%</button>
         </form>
-        <button type="button" id="ni-ir" title="Ir para o endereço" aria-label="Ir para o endereço">↵</button>
+        <div class="ni-grupo">
+          <button class="ni-botao" type="button" id="ni-externo" title="Abrir no navegador do PC" aria-label="Abrir no navegador do PC">${svg('externo')}</button>
+          <button class="ni-botao" type="button" id="ni-fechar" title="Esconder navegador (a página continua aberta)" aria-label="Esconder navegador">${svg('esconder')}</button>
+        </div>
+        <div class="ni-progresso" aria-hidden="true"></div>
       </div>
-      <div class="ni-informacao"><span id="ni-titulo">Página em branco</span><span class="ni-estado" id="ni-estado">Iniciando…</span></div>
       <div class="ni-palco"><div class="ni-viewport" id="ni-viewport" tabindex="0" aria-label="Página do navegador interno. Clique e digite para interagir.">
         <img id="ni-imagem" alt="Página atual do navegador da Emily" draggable="false">
         <div class="ni-carregando" id="ni-carregando">Preparando navegador…</div>
-        <div class="ni-vazio" id="ni-vazio" hidden><span class="ni-vazio-marca">E</span><strong>Um espaço só nosso para explorar</strong><p>Pesquise, abra um endereço ou peça para eu investigar um site por aqui.</p><form class="ni-vazio-busca" id="ni-vazio-busca" autocomplete="off"><span aria-hidden="true">⌕</span><input id="ni-vazio-url" aria-label="Pesquisar ou inserir endereço" placeholder="Pesquisar ou inserir endereço" spellcheck="false"></form></div>
-      </div></div>
-      <footer class="ni-rodape"><span>O cursor com brilho é da Emily. Clique na página para assumir o controle; clique fora para ela continuar.</span><span class="ni-downloads" id="ni-downloads" hidden></span></footer>
+        <div class="ni-vazio" id="ni-vazio" hidden><span class="ni-vazio-marca">E</span><strong>Um espaço só nosso para explorar</strong><p>Pesquise, abra um endereço ou peça para eu investigar um site por aqui.</p><form class="ni-vazio-busca" id="ni-vazio-busca" autocomplete="off">${svg('busca')}<input id="ni-vazio-url" aria-label="Pesquisar ou inserir endereço" placeholder="Pesquisar ou inserir endereço" spellcheck="false"></form></div>
+      </div>
+      <div class="ni-zoom oculto" id="ni-zoom" role="group" aria-label="Zoom">
+        <button class="ni-botao" type="button" id="ni-zoom-menos" title="Diminuir zoom (Ctrl -)" aria-label="Diminuir zoom">${svg('menos')}</button>
+        <span class="ni-zoom-valor" id="ni-zoom-valor" aria-live="polite">100%</span>
+        <button class="ni-botao" type="button" id="ni-zoom-mais" title="Aumentar zoom (Ctrl +)" aria-label="Aumentar zoom">${svg('mais')}</button>
+        <button class="ni-zoom-redefinir" type="button" id="ni-zoom-redefinir">Redefinir</button>
+      </div>
+      <div class="ni-faixa oculta" id="ni-faixa" aria-live="polite"><span class="ni-faixa-ponto"></span><span class="ni-faixa-texto" id="ni-faixa-texto"></span></div>
+      <div class="ni-erro" id="ni-erro" role="alert" hidden></div>
+      <div class="ni-downloads" id="ni-downloads" hidden></div>
     </section>`;
   const $ni = sel => palco.querySelector(sel);
   const viewport = $ni('#ni-viewport');
@@ -126,7 +179,12 @@ function montarNavegadorInterno(palco) {
     campo.value = '';
     $ni('#ni-form').requestSubmit();
   };
-  $ni('#ni-fechar').onclick = () => fecharPainelNavegador();
+  $ni('#ni-fechar').onclick = () => esconderPainelNavegador();
+  $ni('#ni-externo').onclick = () => {
+    const atual = ultimaUrl && ultimaUrl !== 'about:blank' ? ultimaUrl : '';
+    if (atual) api('navegador_interno_acao', 'abrir_externo', {}).catch(() => {});
+  };
+  const secao = $ni('.ni');
   let ativo = true, consultando = false, movendo = false, ultimoMove = 0, botaoPressionado = null;
   let controleUsuario = false, ultimoCliqueEmily;
   let filaEntrada = Promise.resolve();
@@ -135,6 +193,10 @@ function montarNavegadorInterno(palco) {
   let ultimaUrl = '', tocouUrl = false;
   let tokenFluxo = '', rotaQuadro = '', seqQuadro = 0, urlQuadro = '', fluxoRodando = false;
   let uploadTratado = 0, escolhendoArquivo = false;
+  let carregandoAgora = false;
+  let zoom = 100;
+  try { zoom = Number(localStorage.getItem('emily-navegador-zoom')) || 100; } catch (_) {}
+  if (!NI_ZOOM_PASSOS.includes(zoom)) zoom = 100;
   const existe = () => ativo && viewport.isConnected;
   const visivel = () => existe() && !palco.hidden;
   const enviarEntrada = (nome, dados = {}) => {
@@ -156,10 +218,24 @@ function montarNavegadorInterno(palco) {
   palco.addEventListener('focusout', () => setTimeout(liberarSeSaiu, 0));
   palco.addEventListener('pointerdown', () => controlar(true));
   palco.addEventListener('pointerleave', liberarSeSaiu);
+  let timerErro = 0;
   const status = (mensagem, erro = false) => {
     if (!existe()) return;
-    $ni('#ni-estado').textContent = mensagem;
-    $ni('#ni-estado').classList.toggle('erro', erro);
+    const caixa = $ni('#ni-erro');
+    if (erro && mensagem) {
+      caixa.textContent = mensagem; caixa.hidden = false;
+      clearTimeout(timerErro);
+      timerErro = setTimeout(() => { caixa.hidden = true; }, 6000);
+    } else if (!erro) {
+      secao.classList.toggle('carregando', mensagem === 'Navegando…');
+    }
+  };
+  // Quem está mexendo na página (no ChatGPT, isAgentControllingBrowser muda a UI).
+  const faixa = (texto, usuario = false) => {
+    const f = $ni('#ni-faixa');
+    f.classList.toggle('oculta', !texto);
+    f.classList.toggle('usuario', usuario);
+    if (texto) $ni('#ni-faixa-texto').textContent = texto;
   };
   // Quadros chegam por long-poll no HTTP local, só quando a página muda.
   const fluxo = async () => {
@@ -224,20 +300,20 @@ function montarNavegadorInterno(palco) {
     const barra = $ni('#ni-abas');
     if (!barra) return;
     const lista = abas || [];
-    const assinatura = JSON.stringify(lista.map(aba => [aba.indice, !!aba.ativa, aba.titulo, aba.url]));
+    const assinatura = JSON.stringify([carregandoAgora, lista.map(aba => [aba.indice, !!aba.ativa, aba.titulo, aba.url])]);
     // As consultas de estado não precisam recriar os botões se nada mudou.
     if (estadoRenderAbas.get(barra) === assinatura) return;
     estadoRenderAbas.set(barra, assinatura);
     barra.replaceChildren();
     for (const aba of lista) {
       const item = document.createElement('div');
-      item.className = 'ni-aba' + (aba.ativa ? ' ativa' : '');
+      item.className = 'ni-aba' + (aba.ativa ? ' ativa' : '') + (aba.ativa && carregandoAgora ? ' carregando' : '');
       const abrir = document.createElement('button');
       abrir.type = 'button'; abrir.className = 'ni-aba-abrir';
       const icone = document.createElement('span');
       icone.className = 'ni-aba-icone';
       icone.setAttribute('aria-hidden', 'true');
-      icone.textContent = aba.url && aba.url !== 'about:blank' ? '◉' : '○';
+      icone.innerHTML = svg('globo');
       const titulo = document.createElement('span');
       titulo.className = 'ni-aba-titulo';
       titulo.textContent = aba.titulo || 'Nova aba';
@@ -246,14 +322,15 @@ function montarNavegadorInterno(palco) {
       abrir.onclick = () => acao('trocar_aba', {indice: aba.indice});
       const fechar = document.createElement('button');
       fechar.type = 'button'; fechar.className = 'ni-aba-fechar';
-      fechar.textContent = '×'; fechar.title = 'Fechar aba';
+      fechar.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      fechar.title = 'Fechar aba';
       fechar.setAttribute('aria-label', 'Fechar ' + (aba.titulo || 'aba'));
       fechar.onclick = () => acao('fechar_aba', {indice: aba.indice});
       item.append(abrir, fechar); barra.appendChild(item);
     }
     const nova = document.createElement('button');
     nova.type = 'button'; nova.className = 'ni-aba-nova';
-    nova.textContent = '+'; nova.title = 'Nova aba'; nova.setAttribute('aria-label', 'Nova aba');
+    nova.innerHTML = svg('mais'); nova.title = 'Nova aba'; nova.setAttribute('aria-label', 'Nova aba');
     nova.onclick = () => acao('nova_aba');
     barra.appendChild(nova);
   };
@@ -289,13 +366,24 @@ function montarNavegadorInterno(palco) {
         imagem.src = 'data:image/jpeg;base64,' + r.imagem;
         $ni('#ni-carregando').hidden = true;
       }
-      $ni('#ni-titulo').textContent = r.titulo || 'Página em branco';
+      carregandoAgora = !!r.carregando;
+      secao.classList.toggle('carregando', carregandoAgora);
       renderAbas(r.abas);
       renderDownloads(r.downloads);
       verUpload(r);
-      $ni('#ni-vazio').hidden = r.url !== 'about:blank';
-      if (!tocouUrl && ultimaUrl !== r.url) { url.value = r.url === 'about:blank' ? '' : r.url; ultimaUrl = r.url; }
-      if (!escolhendoArquivo) status(r.usuario_ativo ? 'Emily pausada enquanto você usa a página' : 'Pronto');
+      const vazia = r.url === 'about:blank';
+      $ni('#ni-vazio').hidden = !vazia;
+      secao.classList.toggle('pagina-vazia', vazia);
+      if (!tocouUrl && ultimaUrl !== r.url) { url.value = vazia ? '' : r.url; ultimaUrl = r.url; }
+      const segura = /^https:/.test(r.url || '') || /^http:\/\/(127\.0\.0\.1|localhost)/.test(r.url || '');
+      const icone = $ni('#ni-seguranca');
+      icone.innerHTML = svg(vazia ? 'busca' : segura ? 'cadeado' : 'aviso');
+      icone.classList.toggle('inseguro', !vazia && !segura);
+      icone.title = vazia ? '' : segura ? 'Conexão segura' : 'Conexão não segura';
+      $ni('#ni-voltar').disabled = vazia && !(r.abas || []).length;
+      if (r.usuario_ativo) faixa('Você está usando a página. A Emily espera você terminar.', true);
+      else if (r.agente_ha != null && r.agente_ha < 4) faixa('Emily está usando esta página');
+      else faixa('');
     } catch (e) { status(e.message, true); }
     finally { consultando = false; }
   };
@@ -311,7 +399,6 @@ function montarNavegadorInterno(palco) {
   };
   const ir = () => { tocouUrl = false; acao('abrir', {url: url.value}); };
   $ni('#ni-form').onsubmit = e => { e.preventDefault(); ir(); };
-  $ni('#ni-ir').onclick = ir;
   url.oninput = () => { tocouUrl = true; };
   for (const nome of ['voltar', 'avancar', 'recarregar']) $ni('#ni-' + nome).onclick = () => acao(nome);
   const ponto = evento => {
@@ -410,30 +497,87 @@ function montarNavegadorInterno(palco) {
     const texto = e.clipboardData?.getData('text/plain');
     if (texto) enviarEntrada('texto', {valor: texto}).catch(err => status(err.message, true));
   };
-  // O viewport remoto acompanha a proporção do painel (sem faixas vazias) e
-  // a largura real dele, com piso de 960px pra não cair em layout de
-  // celular; abaixo disso a imagem só escala. O pedido só sai quando o
-  // painel para de mudar, então a Emily não perde coordenadas no meio de um
-  // arraste, e cada leitura de estado devolve o tamanho vigente.
+  // A página tem o tamanho exato do painel dividido pelo zoom, sem faixas
+  // vazias nem layout de celular forçado. A escala (densidade da tela x zoom)
+  // vai para o Chromium, então o texto fica nítido com qualquer zoom: é o
+  // setZoomFactor do painel do ChatGPT. O pedido só sai quando o painel para
+  // de mudar, para a Emily não perder coordenadas no meio de um arraste.
   let timerTamanho = 0, ultimoTamanho = '';
-  const ajustarTamanho = () => {
+  const ajustarTamanho = (imediato = false) => {
     clearTimeout(timerTamanho);
     timerTamanho = setTimeout(() => {
       if (!visivel()) return;
       const caixa = viewport.getBoundingClientRect();
       if (caixa.width < 50 || caixa.height < 50) return;
-      const largura = Math.max(960, Math.min(1600, Math.round(caixa.width)));
-      const altura = Math.max(250, Math.min(1200, Math.round(largura * caixa.height / caixa.width)));
-      const chave = largura + 'x' + altura;
+      const fator = zoom / 100;
+      const largura = Math.max(320, Math.min(2560, Math.round(caixa.width / fator)));
+      const altura = Math.max(250, Math.min(1600, Math.round(caixa.height / fator)));
+      const escala = Math.max(1, Math.min(4, Math.round((window.devicePixelRatio || 1) * fator * 100) / 100));
+      const chave = largura + 'x' + altura + '@' + escala;
       if (chave === ultimoTamanho) return;
       ultimoTamanho = chave;
-      enviarEntrada('dimensionar', {largura, altura})
+      enviarEntrada('dimensionar', {largura, altura, escala})
         .then(r => { if (r?.ok) { larguraRemota = largura; alturaRemota = altura; atualizar(); } })
         .catch(() => { ultimoTamanho = ''; });
-    }, 350);
+    }, imediato ? 0 : 250);
   };
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(ajustarTamanho).observe(viewport);
-  ajustarTamanho();
+  // Zoom por passos, com o aviso "- 100% + Redefinir" que some sozinho em 2 s.
+  let timerZoom = 0;
+  const mostrarZoom = () => {
+    const caixa = $ni('#ni-zoom');
+    $ni('#ni-zoom-valor').textContent = zoom + '%';
+    const selo = $ni('#ni-zoom-selo');
+    selo.textContent = zoom + '%'; selo.hidden = zoom === 100;
+    caixa.classList.remove('oculto');
+    clearTimeout(timerZoom);
+    timerZoom = setTimeout(() => { if (!caixa.matches(':hover')) caixa.classList.add('oculto'); }, 2000);
+  };
+  $ni('#ni-zoom').addEventListener('mouseleave', () => {
+    clearTimeout(timerZoom);
+    timerZoom = setTimeout(() => $ni('#ni-zoom').classList.add('oculto'), 800);
+  });
+  const definirZoom = (valor, avisar = true) => {
+    zoom = valor;
+    try { localStorage.setItem('emily-navegador-zoom', String(zoom)); } catch (_) {}
+    if (avisar) mostrarZoom();
+    else { const selo = $ni('#ni-zoom-selo'); selo.textContent = zoom + '%'; selo.hidden = zoom === 100; }
+    ajustarTamanho(true);
+  };
+  const passoZoom = delta => {
+    const i = NI_ZOOM_PASSOS.indexOf(zoom);
+    const j = Math.max(0, Math.min(NI_ZOOM_PASSOS.length - 1, (i < 0 ? NI_ZOOM_PASSOS.indexOf(100) : i) + delta));
+    definirZoom(NI_ZOOM_PASSOS[j]);
+  };
+  $ni('#ni-zoom-menos').onclick = () => passoZoom(-1);
+  $ni('#ni-zoom-mais').onclick = () => passoZoom(1);
+  $ni('#ni-zoom-redefinir').onclick = () => definirZoom(100);
+  $ni('#ni-zoom-selo').onclick = e => { e.preventDefault(); mostrarZoom(); };
+  // Ctrl + roda e Ctrl +/-/0 dentro do painel mudam o zoom da página.
+  palco.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    passoZoom(e.deltaY < 0 ? 1 : -1);
+  }, {passive: false, capture: true});
+  palco.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const tecla = e.key;
+    if (tecla === '+' || tecla === '=') passoZoom(1);
+    else if (tecla === '-') passoZoom(-1);
+    else if (tecla === '0') definirZoom(100);
+    else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+  // Mudou de monitor (outra densidade de tela): refaz a escala.
+  const vigiarDensidade = () => {
+    if (!window.matchMedia) return;
+    const consulta = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    const mudou = () => { consulta.removeEventListener?.('change', mudou); ajustarTamanho(true); vigiarDensidade(); };
+    consulta.addEventListener?.('change', mudou);
+  };
+  vigiarDensidade();
+  _niAoMostrar = () => { ultimoTamanho = ''; ajustarTamanho(true); atualizar(); };
+  definirZoom(zoom, false);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => ajustarTamanho()).observe(viewport);
   atualizar();
   const timer = setInterval(() => { if (!existe()) { ativo = false; clearInterval(timer); } else if (visivel()) atualizar(); }, 600);
 }

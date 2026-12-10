@@ -6873,13 +6873,19 @@ def _navegador_interno_interagir(acao: str, alvo: str = "", valor: str = "",
                 partes.append(json.dumps(item["nome"], ensure_ascii=False))
             if item.get("href"):
                 partes.append(f"-> {item['href']}")
+            if item.get("valor"):
+                partes.append(f"valor={json.dumps(item['valor'], ensure_ascii=False)}")
             if item.get("marcado"):
                 partes.append("[marcado]")
             if item.get("fora_da_tela"):
                 partes.append("[fora da tela]")
+            if item.get("dentro"):
+                partes.append(f"[{item['dentro']}]")
             linhas.append(" ".join(partes))
         if len(linhas) == 1:
             linhas.append("Nenhum elemento interativo visível.")
+        if len(resultado.get("elementos", [])) >= 200:
+            linhas.append("(Mapa cortado em 200 elementos; role a página e faça o mapa de novo para ver o resto.)")
         return consulta("\n".join(linhas))
     if acao in {"clicar_ref", "preencher_ref"}:
         try:
@@ -6928,16 +6934,23 @@ def _navegador_interno_interagir(acao: str, alvo: str = "", valor: str = "",
     return _navegador_interno_resultado(resultado)
 
 
-def _navegador_interno_ver(pergunta: str = ""):
+def _navegador_interno_ver(pergunta: str = "", contexto_tarefa: str = ""):
     import navegador_interno
     captura = navegador_interno.comando("estado")
     if not captura.get("ok"):
         return recusa("Não consegui ver o navegador interno: " + str(captura.get("erro")))
     import modelo
-    resposta = modelo.analisar_tela_com_pergunta(
-        captura["imagem"], (pergunta or "Descreva a página e os controles relevantes.")
-        + f" A captura mede {captura['largura']}x{captura['altura']} pixels."
-    )
+    # Inspeção técnica, como o screenshot do ChatGPT: quem decide e fala com
+    # o Vitor é a Emily. Antes a análise usava a personalidade e a conversa
+    # inteira, julgava se a página era "a certa" e prometia ações por conta.
+    contexto = (f"Esta é uma captura do navegador interno da Emily, página '{captura.get('titulo') or ''}' "
+                f"({captura.get('url') or ''}), {captura['largura']}x{captura['altura']} pixels. "
+                "Descreva o que está na página. Não julgue se ela é a página certa para a tarefa "
+                "e não proponha próximos passos: isso é decidido por quem pediu a análise.")
+    if contexto_tarefa:
+        contexto += f"\nContexto informado pela Emily: {contexto_tarefa[:600]}"
+    resposta = modelo.analisar_imagem_arquivo(
+        [captura["imagem"]], pergunta or "Descreva a página e os controles relevantes.", contexto)
     return consulta(resposta) if resposta else recusa("Não consegui analisar a imagem da página.")
 
 
@@ -6962,7 +6975,10 @@ registrar(Ferramenta(
     descricao=("Interage com a página do navegador interno. Caminho mais rápido: "
                "use mapa para listar os elementos clicáveis com refs numeradas "
                "([12] button \"Entrar\"), depois clicar_ref ou preencher_ref com "
-               "alvo = número da ref. Refaça o mapa após a página mudar. "
+               "alvo = número da ref. Refaça o mapa após a página mudar; uma ref "
+               "velha é recusada com aviso, nunca clica no lugar errado. Se o clique "
+               "disser que o alvo está coberto (banner de cookies, pop-up), feche o "
+               "aviso primeiro e tente de novo. "
                "Alternativas: clicar_texto ou preencher por seletor CSS; "
                "clique por x/y só após VER a página. "
                "Use abas para listar as abas e o índice para trocar_aba ou "
@@ -6984,8 +7000,14 @@ registrar(Ferramenta(
 ))
 registrar(Ferramenta(
     nome="navegador_interno_ver", grupo="geral", aviso="analizando_pagina",
-    descricao="Captura e analisa visualmente a página do navegador interno da Emily.",
-    propriedades={"pergunta": {"type": "string"}}, somente_leitura=True,
+    descricao=("Captura e analisa visualmente a página do navegador interno da Emily. "
+               "A análise só descreve a imagem; use para conferir layout, imagens ou "
+               "estado visual que o mapa e a leitura não mostram."),
+    propriedades={"pergunta": {"type": "string", "description": "O que observar na captura"},
+                  "contexto_tarefa": {"type": "string", "description": (
+                      "Opcional: em uma frase, o que você está fazendo, para a análise "
+                      "entender o que procurar (ex.: 'conferindo se a busca da Wikipédia abriu')")}},
+    somente_leitura=True,
     executar=_navegador_interno_ver,
 ))
 
