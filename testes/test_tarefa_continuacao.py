@@ -24,7 +24,7 @@ def agent(monkeypatch, tmp_path):
     m.historico.clear()
     requests=[]
     real_review = p.revisar_apos_ferramentas
-    def run(sequence, reviews, pedido='Corrija, teste e aplique a mudança.', structured=False,
+    def run(sequence, reviews, pedido='Rode os testes do projeto e confirme o resultado.', structured=False,
             canal='web', medir=False):
         if medir:
             monkeypatch.setattr(f, 'esquemas_com_dominios', esquemas_originais)
@@ -146,13 +146,15 @@ def test_pendencia_deterministica_impede_sucesso_prematuro_e_perda_do_checkpoint
         return executar(indice=indice)
     monkeypatch.setattr(tool,'executar',executar_e_liberar)
     monkeypatch.setattr(tc,'pendencias',lambda _ident: [] if liberado['valor'] else ['verificação ainda pendente'])
+    # Até 3 cobranças: o rascunho otimista é retido e a Emily volta a agir.
+    # Com a pendência aberta, o executor retém sem consultar a revisão.
     result=run(
-        [0]+['Tudo concluído.']*4+[1,'Tudo concluído.'],
-        [{'continuar':True}]*4+[{'continuar':False,'tarefa_encerrada':True}],
+        [0]+['Tudo concluído.']*2+[1,'Tudo concluído.'],
+        [{'continuar':False,'tarefa_encerrada':True}],
     )
     assert result=='Tudo concluído.'
     assert 'Ainda não verificado' not in result
-    assert len(requests)==7
+    assert len(requests)==5
     assert t.restore(':conversa-teste',m.historico) is None
 
 
@@ -417,13 +419,15 @@ def test_revisao_falha_em_rascunho_parcial_e_tarefa_avanca(agent):
     assert len(requests) == 4
 
 
-def test_teto_cobre_ciclo_com_resultados_sempre_diferentes(agent, monkeypatch):
+def test_resultados_sempre_diferentes_nao_param_a_tarefa(agent):
+    # Critério do Fedora (09/12): não há teto de voltas. Cada resultado novo é
+    # avanço, e só repetição ou inatividade param a tarefa.
     run, modelo, tarefa, requests = agent
-    monkeypatch.setattr(modelo, "LIMITE_VOLTAS_CODIGO", 5)
-    resposta = run(range(100), [])
-    assert "limite de segurança" in resposta
-    assert len(requests) == 5
-    assert tarefa.restore(":conversa-teste", modelo.historico) is not None
+    assert not hasattr(modelo, "LIMITE_VOLTAS_CODIGO")
+    assert run(list(range(320)) + ["Testado e aplicado."],
+               [{"continuar": False, "tarefa_encerrada": True}]) == "Testado e aplicado."
+    assert len(requests) == 321
+    assert tarefa.restore(":conversa-teste", modelo.historico) is None
 
 
 def test_refatoracao_longa_recebe_correcoes_sem_disparar_escrita_antiga(agent, monkeypatch):
@@ -444,18 +448,25 @@ def test_refatoracao_longa_recebe_correcoes_sem_disparar_escrita_antiga(agent, m
         return 998
 
     try:
+        # Refatorar é pedido de implementação e o roteiro não edita arquivo: a
+        # resposta é cobrada 3 vezes e sai na quarta, como no Fedora.
         passos = [*range(26), trocar_rumo, *range(26, 63), corrigir_teste,
-                  *range(63, 85), "Refatoração e testes concluídos."]
-        resposta = run(passos, [{"continuar": False, "tarefa_encerrada": True}],
+                  *range(63, 85), *["Refatoração e testes concluídos."] * 4]
+        # A revisão é consultada a cada resposta, e o portão a sobrepõe nas 3 primeiras.
+        resposta = run(passos, [{"continuar": False, "tarefa_encerrada": True}] * 4,
                        pedido="Refatore o código e rode os testes.")
         assert resposta == "Refatoração e testes concluídos."
         assert executadas == list(range(85))
         assert any("Preserve a API antiga" in str(p.get("content")) for p in requests[27])
         assert any("teste de compatibilidade" in str(p.get("content")) for p in requests[-1])
+        # 85 etapas + 2 recados + 3 respostas retidas + a que sai.
+        assert len(requests) == 91
         assert [i for i, chamada in enumerate(requests)
                 if any(p.get("content") == m._AVISO_MENSAGEM_DURANTE_TAREFA for p in chamada)] == [27, 65]
         assert not m.web_turno_pendente(cid)
-        assert t.restore(":" + cid, m.historico) is None
+        # Nenhum arquivo foi editado: a resposta sai, mas a tarefa de
+        # implementação continua pendente para o "continua" retomar.
+        assert t.restore(":" + cid, m.historico)
     finally:
         m.web_turno_liberar(cid)
 
@@ -465,7 +476,9 @@ def test_trabalho_local_referenciado_conclui_muitas_etapas_sem_cache(agent, monk
     run, m, _, chamadas = agent
     import ferramentas
 
-    monkeypatch.setenv("EMILY_ORCAMENTO_TURNO_TOKENS", "400000")
+    # 600 mil: desde 09/12 cada resultado chega inteiro até 8.000 tokens (antes 1.200),
+    # então as 36 etapas ocupam mais contexto do que os 400 mil antigos.
+    monkeypatch.setenv("EMILY_ORCAMENTO_TURNO_TOKENS", "600000")
     saida = "Estado verificado. " + "Resultado da verificação local. " * 35
     monkeypatch.setattr(ferramentas.CATALOGO["inspecionar_projeto"], "executar",
                         lambda caminho: ferramentas.consulta(f"{caminho}: {saida}"))
@@ -519,39 +532,32 @@ def test_continua_checkpoint_do_orcamento_sem_repetir_a_etapa_salva(agent, monke
     assert pendencias.restore(chave, m.historico) is None
 
 
-@pytest.mark.parametrize("retoma_execucao", [True, False])
-def test_replanejamento_circular_intervem_mesmo_com_resultados_de_consulta_novos(agent, retoma_execucao):
+def test_replanejar_com_consultas_novas_nao_pausa_a_tarefa(agent):
+    # Critério do Fedora (09/12): voltar ao plano entre consultas com resultado
+    # novo é trabalho. Antes, cinco voltas assim disparavam a intervenção.
     run, m, pendencias, chamadas = agent
     plano = [{"passo": "Ajustar a rotina", "estado": "em_andamento"}]
     etapas = [("atualizar_plano", {"plano": plano})]
     for indice in range(5):
         etapas.extend([indice, ("atualizar_plano", {"plano": plano, "explicacao": f"Consulta {indice}"})])
-
-    def apos_intervencao():
-        assert any("Intervenção automática de estagnação" in x.get("content", "") for x in chamadas[-1])
-        assert any("Etapa ativa" in x.get("content", "") and "Ajustar a rotina" in x["content"]
-                   for x in chamadas[-1])
-        return 91
-
-    if retoma_execucao:
-        etapas += [apos_intervencao, ("atualizar_plano", {"plano": [dict(plano[0], estado="concluido")]}),
-                   "Ajustei e conferi a rotina."]
-        resultado = run(etapas, [{"continuar": False, "tarefa_encerrada": True}], pedido="Corrija a rotina.")
-        assert resultado == "Ajustei e conferi a rotina."
-        assert pendencias.restore(":conversa-teste", m.historico) is None
-    else:
-        resultado = run(etapas + [apos_intervencao, 92], [], pedido="Corrija a rotina.")
-        assert "A tarefa voltou ao plano ou aos registros" in resultado
-        assert pendencias.restore(":conversa-teste", m.historico)
+    etapas += [91, ("atualizar_plano", {"plano": [dict(plano[0], estado="concluido")]}),
+               "Ajustei e conferi a rotina."]
+    resultado = run(etapas, [{"continuar": False, "tarefa_encerrada": True}],
+                    pedido="Rode os testes da rotina e confirme o resultado.")
+    assert resultado == "Ajustei e conferi a rotina."
+    assert not any("Intervenção automática de estagnação" in str(x.get("content", ""))
+                   for chamada in chamadas for x in chamada)
+    assert pendencias.restore(":conversa-teste", m.historico) is None
 
 
-def test_releitura_das_proprias_saidas_intervem_sem_plano(agent, monkeypatch):
+def test_releitura_das_proprias_saidas_nao_pausa_a_tarefa(agent, monkeypatch):
+    # Reler saídas arquivadas do próprio turno é investigação, não estagnação.
     import re
     import ferramentas
 
     run, m, pendencias, chamadas = agent
     ferramenta = ferramentas.CATALOGO['teste_etapa_continuacao']
-    monkeypatch.setattr(ferramenta, 'executar', lambda indice: f'Relatório {indice}\n' + 'Dados do projeto. ' * 500)
+    monkeypatch.setattr(ferramenta, 'executar', lambda indice: f'Relatório {indice}\n' + 'Dados do projeto. ' * 2500)
     arquivos = []
 
     def reler():
@@ -560,13 +566,11 @@ def test_releitura_das_proprias_saidas_intervem_sem_plano(agent, monkeypatch):
         arquivos.append(arquivo)
         return 'contexto_recuperar', {"arquivo": arquivo, "consulta": "Relatório"}
 
-    def insistir():
-        assert any("Intervenção automática de estagnação" in msg.get('content', '') for msg in chamadas[-1])
-        return 'contexto_recuperar', {"arquivo": arquivos[-1], "consulta": f"Outra busca {len(chamadas)}"}
-
     etapas = [passo for indice in range(5) for passo in (indice, reler)]
-    resultado = run(etapas + [insistir, insistir], [], pedido="Corrige a rotina da agenda local.")
+    resultado = run(etapas + ["Conferi os cinco relatórios."],
+                    [{"continuar": False, "tarefa_encerrada": True}],
+                    pedido="Rode os testes da agenda local e confirme o resultado.")
     assert len(set(arquivos)) == 5
-    assert any("Esta trilha contém resultados já observados" in mensagem.get('content', '') for mensagem in chamadas[-1])
-    assert "A tarefa voltou ao plano ou aos registros" in resultado
-    assert pendencias.restore(":conversa-teste", m.historico)
+    assert resultado == "Conferi os cinco relatórios."
+    assert not any("Intervenção automática de estagnação" in str(x.get("content", ""))
+                   for chamada in chamadas for x in chamada)

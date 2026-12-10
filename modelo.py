@@ -6182,13 +6182,15 @@ def conversar_com_ferramentas(
                         bool(texto_do_turno.strip()) and "?" not in texto_do_turno
                         and not politica_agente.rascunho_operacional_pendente(texto_do_turno)
                     )
-                    if (faltas_codigo and resposta_direta_de_codigo and not implementacao_pedida
+                    if (faltas_codigo and resposta_direta_de_codigo
                             and forcadas >= RETENCOES_MAXIMAS_RESPOSTA):
                         # Lógica do Fedora: a cobrança volta no máximo 3 vezes. Depois
                         # disso a resposta sai, e a própria Emily diz o que faltou.
                         # Sem esse teto, uma pendência que ela já cobriu por outro
                         # caminho (teste rodado num comando combinado) virava um
                         # ciclo de rascunhos retidos até o controle pausar a tarefa.
+                        # Vale também para pedido de implementação (10/12): "nenhuma
+                        # alteração confirmada" retinha a resposta final para sempre.
                         print("[MODELO] pendência de código após 3 cobranças: entregando a resposta")
                         revisao = {"continuar": False, "desfecho": "concluido",
                                    "tarefa_encerrada": False, "texto": texto_do_turno}
@@ -6241,7 +6243,8 @@ def conversar_com_ferramentas(
                         and politica_agente.rascunho_operacional_pendente(texto_do_turno)
                     )
                     if (pendencia_objetiva or conversa_incompleta
-                            or implementacao_pedida and desfecho == "conversa"):
+                            or (implementacao_pedida and desfecho == "conversa"
+                                and forcadas < RETENCOES_MAXIMAS_RESPOSTA)):
                         # A evidência objetiva vence um rascunho otimista ou uma
                         # revisão que tente concluir sem cobrir o que falta.
                         revisao = dict(revisao, continuar=True, desfecho="continuar",

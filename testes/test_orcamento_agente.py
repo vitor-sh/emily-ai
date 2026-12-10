@@ -83,7 +83,9 @@ def test_reescrever_plano_reler_arquivo_e_repetir_busca_nao_simulam_progresso():
         assert not orcamento.interromper()
 
 
-def test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno():
+def test_releitura_do_proprio_turno_nao_pausa_a_tarefa():
+    # Critério do Fedora (09/12): voltar aos registros do turno é investigação,
+    # não estagnação. Antes, cinco releituras pausavam a tarefa no meio.
     from types import SimpleNamespace as NS
 
     orcamento = OrcamentoAgente()
@@ -93,17 +95,26 @@ def test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno():
     for i in range(10):
         recuperacao.argumentos = {"arquivo": f"arquivo-anterior-{i}", "consulta": "alarme", "inicio": 0}
         orcamento.observar_plano([recuperacao], plano, arquivos, ja_tinha_plano=True)
-    assert not orcamento.interromper()
-
     for arquivo in arquivos:
         recuperacao.argumentos = {"arquivo": arquivo, "consulta": "alarme", "inicio": 3}
         orcamento.observar_plano([recuperacao], [], arquivos, ja_tinha_plano=False)
         orcamento.registrar([arquivo])
-    assert orcamento.interromper()
+    assert not orcamento.interromper()
+    # O contador continua no checkpoint, para diagnóstico.
+    assert orcamento.checkpoint()["apoio_sem_marco"] > 0
 
     patch = NS(nome="aplicar_patch", argumentos={}, repetida=False, resultado=NS(ok=True, mudou=True))
     orcamento.observar_plano([patch], plano, arquivos, ja_tinha_plano=True)
-    assert not orcamento.interromper()
+    assert not orcamento.interromper() and orcamento.checkpoint()["apoio_sem_marco"] == 0
+
+
+def test_mesmo_resultado_repetido_ainda_para_a_tarefa():
+    # O que o Fedora para: o MESMO resultado, sem nada novo, várias vezes.
+    orcamento = OrcamentoAgente()
+    assert orcamento.registrar(["leitura-1"])
+    for _ in range(orcamento.repeticoes):
+        orcamento.registrar(["leitura-1"])
+    assert orcamento.interromper()
 
 
 def test_buscas_de_terminal_com_os_mesmos_trechos_em_outra_ordem_nao_contam():

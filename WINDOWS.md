@@ -92,6 +92,9 @@ foram revertidas para o critério do Fedora:
    escrevia "chegou vazia" e o controle pausava a tarefa. Hoje,
    `RETENCOES_MAXIMAS_RESPOSTA = 3`: depois de 3 cobranças, a resposta sai e a
    Emily diz o que faltou. Teste: `testes/test_retencao_resposta_windows.py`.
+   Desde 10/12 isso vale também para pedido de implementação. Antes, "nenhuma
+   alteração confirmada" retinha a resposta até o controle pausar a tarefa. A
+   tarefa continua pendente, para o "continua" retomar.
 
 ### Pesquisa e gateway do Kiro (10/12/2026)
 
@@ -138,18 +141,24 @@ o provedor de verdade, e liga o HOME isolado do `testes/conftest.py`, para os
 testes nunca gravarem nos dados reais. Sem argumentos, ele roda os testes do
 laço do agente.
 
-Falhas conhecidas em 10/12/2026, com o conjunto padrão em 101 aprovados e 6
-falhas:
+Falhas conhecidas em 10/12/2026, com o conjunto padrão em 103 aprovados e 5
+falhas: `test_retomada_acoes.py::test_checagem_de_rumo_nao_finge_ser_o_vitor` e 4
+testes de `test_retomada_tarefa.py`. Elas também falham no `port-windows` de
+antes da unificação e não fazem parte do portão do CI.
 
-- `test_retomada_acoes.py::test_checagem_de_rumo_nao_finge_ser_o_vitor` e 4
-  testes de `test_retomada_tarefa.py`: também falham no `port-windows` de antes
-  da unificação.
-- `test_orcamento_agente.py::test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno`:
-  cobra a trava de releitura revertida em 09/12.
-- `test_tarefa_continuacao.py`, fora do conjunto padrão, com 17 falhas: os
-  roteiros desses testes acabam antes de o laço atual terminar, porque o laço
-  agora retém uma resposta a mais. É o comportamento da Emily em uso desde
-  09/12.
+O CI só gera o instalador se o portão de testes do job `instalador` passar
+(`.github/workflows/windows.yml`, `pytest -x`). Antes de publicar, rode o mesmo
+portão com o Python do build, que tem todas as dependências (sem o `discord`,
+16 testes de voz falham só por import):
+
+```powershell
+.venv-build\Scripts\python testar_windows.py -x -q <arquivos do portão>
+```
+
+Em 10/12 ele deu 275 aprovados. Os testes que cobravam as travas revertidas em
+09/12 foram reescritos para o critério do Fedora: leitura e replanejamento com
+resultado novo não pausam, não há teto de voltas, e a resposta sai depois de 3
+cobranças também em pedido de implementação.
 
 Um teste que passa a falhar fora dessa lista é uma regressão.
 

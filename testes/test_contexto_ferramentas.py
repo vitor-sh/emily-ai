@@ -223,42 +223,40 @@ def test_cache_usa_chave_estavel_em_rota_compativel_e_nao_vaza_cid(monkeypatch):
 
 
 def test_saida_extensa_vai_resumida_desde_o_primeiro_envio_com_original_recuperavel(tmp_path, monkeypatch):
+    # Desde 09/12 o teto por resultado é 8.000 tokens (o do Fedora). Uma saída
+    # acima disso vai resumida no primeiro envio, com o original arquivado.
     import contexto_chat
     from contexto_ferramentas import recibos_para_modelo
-    from saida_ferramentas import normalizar_pares
+    from saida_ferramentas import normalizar_pares, tokens_aproximados
 
     monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
     texto = json.dumps({"trabalho": "t", "estado": "falhou", "codigo": 1,
-                        "saida": "primeira linha " + "log linha extensa " * 2000 + "último erro"},
+                        "saida": "primeira linha " + "log linha extensa " * 8000 + "último erro"},
                        ensure_ascii=False)
+    assert tokens_aproximados(texto) > 8000
     par = _troca(1, texto)
     curto, = recibos_para_modelo(par[1:], contexto_chat.arquivar_verificado)
     payload = json.loads(curto["content"])
     assert normalizar_pares([par[0], curto]) == [par[0], curto]
     assert payload["estado"] == "falhou" and payload["codigo"] == 1
     assert "primeira linha" in payload["saida"] and "último erro" in payload["saida"]
-    assert len(curto["content"]) < len(texto) / 4
+    assert len(curto["content"]) < len(texto) / 3
     arquivo = payload["contexto_saida"].split()[2].rstrip(".")
     assert contexto_chat.recover(arquivo)["trechos"][0]["mensagem"] == str(json.dumps(par[1], ensure_ascii=False))[:12000]
 
 
-
-def test_voltas_com_logs_extensos_nao_acumulam_recibos_no_prompt(tmp_path, monkeypatch):
+def test_leitura_media_chega_inteira_ao_modelo(tmp_path, monkeypatch):
+    # O teto antigo (1.200 tokens) cortava leituras de ~150 linhas no meio e a
+    # Emily relia o mesmo trecho sem fim. Abaixo de 8.000 tokens nada é cortado.
     import contexto_chat
-    from contexto_ferramentas import compactar_trilha, recibos_para_modelo
-    from saida_ferramentas import normalizar_pares
+    from contexto_ferramentas import recibos_para_modelo
 
     monkeypatch.setattr(contexto_chat, "ROOT", tmp_path)
-    trilha = [{"role": "user", "content": "Valide sem alterar a API"}]
-    for numero in range(26):
-        log = f"Código de saída: 0\nTeste {numero}\n" + "log completo de compilação e teste!\n" * 1400
-        chamada, resultado = _troca(numero, log)
-        trilha.extend([chamada, *recibos_para_modelo([resultado], contexto_chat.arquivar_verificado)])
-        trilha = compactar_trilha(trilha, contexto_chat.arquivar_verificado)
-        assert contexto_chat.estimate(trilha) < 6000
-        assert normalizar_pares(trilha) == trilha
-    assert len(list(tmp_path.glob("*.json"))) >= 26
-
+    log = "Código de saída: 0\n" + "log completo de compilação e teste!\n" * 400
+    _, resultado = _troca(1, log)
+    recibo, = recibos_para_modelo([resultado], contexto_chat.arquivar_verificado)
+    assert recibo["content"] == log
+    assert not list(tmp_path.glob("*.json"))
 
 
 def test_orcamento_desconta_so_cache_confirmado_e_preserva_teto_bruto():

@@ -41,6 +41,12 @@ def test_pendente_sem_meta_continua_compativel(tmp_path, monkeypatch):
     assert msg and "Sessão de programação em uso" not in msg["content"]
 
 
+# IDs reais têm 32 hexadecimais. retomada_programacao.sessoes_confirmadas só
+# aceita esse formato, para um texto qualquer não virar sessão a retomar.
+S1 = "a" * 32
+S9 = "9" * 32
+
+
 def test_meta_retomada_acha_sessao_por_argumento_e_por_resultado():
     import modelo
     import trabalho_codigo as tc
@@ -49,12 +55,12 @@ def test_meta_retomada_acha_sessao_por_argumento_e_por_resultado():
     motor = SimpleNamespace(
         _contexto_execucao={"turno_id": "t-meta"},
         execucoes=[
-            _exec("programacao_iniciar", {"objetivo": "x"}, json.dumps({"ok": True, "sessao": "s1"})),
-            _exec("programacao_ler", {"sessao": "s1", "arquivo": "a.py"}),
+            _exec("programacao_iniciar", {"objetivo": "x"}, json.dumps({"ok": True, "sessao": S1})),
+            _exec("programacao_ler", {"sessao": S1, "arquivo": "a.py"}),
             _exec("ler_arquivo", {"caminho": "/x"}),
         ])
     meta = modelo._meta_retomada(motor, interrompido=True)
-    assert meta["sessoes_programacao"] == ["s1"]
+    assert meta["sessoes_programacao"] == [S1]
     assert meta["plano"] == [{"passo": "A", "estado": "em_andamento"}]
     assert meta["interrompido"] is True
 
@@ -66,7 +72,7 @@ def test_cancelamento_salva_ponto_em_vez_de_apagar(tmp_path, monkeypatch):
     monkeypatch.setattr(tp.contexto_chat, "archive", lambda msgs: "arq")
     hist = [{"role": "user", "content": "refatora"}]
     motor = SimpleNamespace(_contexto_execucao={"turno_id": "t-cancel"},
-                            execucoes=[_exec("programacao_status", {"sessao": "s9"})])
+                            execucoes=[_exec("programacao_status", {"sessao": S9})])
     antes = list(modelo.historico)
     try:
         texto = modelo._encerrar_por_cancelamento(motor, "k3", hist + [], hist)
@@ -74,7 +80,7 @@ def test_cancelamento_salva_ponto_em_vez_de_apagar(tmp_path, monkeypatch):
         modelo.historico[:] = antes
     assert texto == ""
     msg = tp.restore("k3", hist)
-    assert msg and "s9" in msg["content"]
+    assert msg and S9 in msg["content"]
 
 
 def test_pendencia_do_plano_continua_disponivel_para_o_modelo():
