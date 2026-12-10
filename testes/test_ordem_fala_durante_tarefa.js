@@ -202,13 +202,18 @@ async function testarEnvio() {
   ];
   w.desenharTrilhaSalva(resposta, trilha);
   w.desenharTrilhaSalva(resposta, trilha);
-  assert.deepEqual(ordem(), ['user:corrija o CLI', '', 'user:preserva os acentos', 'trilha-salva', 'msg de-emily']);
-  const antesDoComplemento = fluxo.children[1];
+  // Tarefa concluída: a trilha fica num "Histórico da tarefa" recolhido dentro
+  // da resposta, um trecho por mensagem do Vitor, na ordem em que aconteceram.
+  assert.deepEqual(ordem(), ['user:corrija o CLI', 'user:preserva os acentos', 'msg de-emily']);
+  const historico = w.$('.historico-tarefa', resposta);
+  assert.equal(historico.tagName, 'DETAILS');
+  assert.equal(historico.open, false);
+  const [antesDoComplemento, depois] = w.$$('.historico-tarefa > .trilha-salva', resposta);
   assert.equal(w.$$('.grupo-ferramentas', antesDoComplemento).length, 4);
   assert.equal(w.$$('.passo-salvo', antesDoComplemento).length, 5);
   assert.match(antesDoComplemento.textContent, /Achei a função/);
-  assert.match(resposta.previousElementSibling.textContent, /Acrescentei um teste/);
-  assert.doesNotMatch(resposta.textContent, /Acrescentei um teste/);
+  assert.match(depois.textContent, /Acrescentei um teste/);
+  assert.doesNotMatch(antesDoComplemento.textContent, /Acrescentei um teste/);
   dom.window.close();
   console.log('ok: texto, anexos e indicador durante tarefa');
 }

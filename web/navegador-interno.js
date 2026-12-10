@@ -220,11 +220,17 @@ function montarNavegadorInterno(palco) {
     } catch (e) { status(e.message, true); }
     finally { escolhendoArquivo = false; }
   };
+  const estadoRenderAbas = new WeakMap();
   const renderAbas = abas => {
     const barra = $ni('#ni-abas');
     if (!barra) return;
+    const lista = abas || [];
+    const assinatura = JSON.stringify(lista.map(aba => [aba.indice, !!aba.ativa, aba.titulo, aba.url]));
+    // As consultas de estado não precisam recriar os botões se nada mudou.
+    if (estadoRenderAbas.get(barra) === assinatura) return;
+    estadoRenderAbas.set(barra, assinatura);
     barra.replaceChildren();
-    for (const aba of abas || []) {
+    for (const aba of lista) {
       const item = document.createElement('div');
       item.className = 'ni-aba' + (aba.ativa ? ' ativa' : '');
       const abrir = document.createElement('button');
