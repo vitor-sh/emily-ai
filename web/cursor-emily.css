@@ -1,0 +1,15 @@
+/* Cursor animado da Emily (ver cursor-emily.js). */
+.cursor-emily-camada {position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:3}
+.cursor-emily {position:absolute;left:0;top:0;width:26px;height:26px;opacity:0;transform-origin:3px 2.5px;will-change:transform,opacity}
+.cursor-emily svg {display:block;overflow:visible;filter:
+  drop-shadow(0 0 3px color-mix(in srgb, var(--cursor-emily-cor) 75%, transparent))
+  drop-shadow(0 0 9px color-mix(in srgb, var(--cursor-emily-cor) 35%, transparent))}
+.cursor-emily path {fill:#141414;stroke:#fff;stroke-width:2.4;stroke-linejoin:round;paint-order:stroke}
+.cursor-emily-pulso {position:absolute;left:3px;top:2.5px;width:0;height:0}
+.cursor-emily-pulso::before {content:"";position:absolute;left:-11px;top:-11px;width:22px;height:22px;border-radius:50%;
+  border:2px solid var(--cursor-emily-cor);box-shadow:0 0 6px color-mix(in srgb, var(--cursor-emily-cor) 50%, transparent);opacity:0;transform:scale(.3)}
+.cursor-emily-pulso.ativo::before {animation:cursor-emily-pulso 460ms cubic-bezier(.2,.7,.3,1) forwards}
+@keyframes cursor-emily-pulso {0%{opacity:.95;transform:scale(.3)}100%{opacity:0;transform:scale(1.9)}}
+@media (prefers-reduced-motion: reduce) {
+  .cursor-emily-pulso.ativo::before {animation-duration:1ms}
+}

@@ -2070,6 +2070,10 @@ ELEMENTOS MARCADOS NA PRINT (lidos da acessibilidade do sistema ou do texto da t
 Cada elemento tem uma caixa fina e uma etiqueta com o NÚMERO no canto superior
 esquerdo. A posição deles é exata. Para clicar, digitar ou rolar sobre um
 elemento desta lista, PREFIRA "elemento": N (o número) em vez de célula.
+Entre colchetes vêm os estados (focado, marcado, selecionado, expandido,
+recolhido) e valor="..." é o conteúdo atual do campo: use-os para saber se a
+ação anterior funcionou. Os números valem SÓ para esta print; se o sistema
+disser que o elemento mudou ou não existe mais, escolha de novo na lista nova.
 {elementos_texto}
 Se o que você quer não está na lista, descreva-o em "alvo" (ex.: "ícone de
 engrenagem no canto superior direito") e o localizador acha a posição; use
@@ -2179,6 +2183,19 @@ Ações possíveis:
 - "digitar_unicode": celula (opcional), texto
 - "pressionar": texto (enter, tab, esc, backspace), vezes (opcional, número de vezes pra repetir)
 - "apagar_tudo": descricao (seleciona tudo e apaga - útil pra limpar campo de texto de uma vez)
+- "definir_valor": elemento (número de um campo marcado), texto (o conteúdo COMPLETO), descricao.
+  Troca o conteúdo do campo de uma vez, sem clicar nem digitar letra por letra. Se o
+  sistema disser que o campo não aceita, clique nele e use "digitar".
+- "sequencia": passos (lista de 2 a 6 ações), descricao. Executa os passos em ordem, de
+  uma vez, e só depois tira a próxima print. Use quando TODOS os alvos já estão visíveis
+  nesta print e você sabe o resultado de cada passo sem precisar olhar: preencher vários
+  campos de um formulário, marcar várias caixas, clicar num campo e digitar, digitar e
+  apertar enter. Cada passo é um objeto de ação comum. Nos passos, cliques e
+  definir_valor usam SÓ "elemento" (número marcado). Não pode ter abrir_app,
+  ativar_janela, trocar_janela, ferramenta, vigiar, usar_monitor, concluido nem ação
+  destrutiva. Se um passo abrir menu, diálogo ou outra página, TERMINE a sequência nele:
+  os números seguintes valeriam para a tela antiga. Se algo falhar, o sistema para ali e
+  diz quais passos foram feitos.
 - "atalho": texto (ctrl+v, alt+f4, ctrl+a)
 - "rolar": direcao (cima/baixo), elemento OU celula no CENTRO da área de conteúdo (obrigatório um dos dois). O sistema já define a quantidade correta automaticamente, não precisa informar "quantidade".
 - "mover_mouse": elemento OU alvo OU celula, descricao
@@ -2290,6 +2307,8 @@ não existir ou já tiver falhado (aí vale a regra 21). Preferências:
   na tela, continue dali.
 - Uma ação que resolve várias coisas vale mais que várias ações pequenas (ex.: arrastar
   não é necessário quando copiar e colar funciona).
+- AGRUPE com "sequencia" os passos previsíveis sobre a mesma tela (vários campos, várias
+  caixas, clicar e digitar, digitar e enter): uma print por grupo em vez de uma por passo.
 Depois de colar, confira na captura que o conteúdo apareceu no destino (regra 18) antes de
 enviar.
 
@@ -2297,6 +2316,7 @@ Exemplo:
 Com elementos marcados (preferido, posição exata):
 {{"acao": "clicar", "elemento": 7, "descricao": "Clicar no botão Confirmar", "reflexao": "a janela abriu como esperado", "anterior_funcionou": true, "pensamento": "confirmar o diálogo"}}
 {{"acao": "clicar_tarefa", "elemento": 3, "descricao": "Clicar no ícone do Konsole no painel", "pensamento": "o app já está fixado no painel"}}
+{{"acao": "sequencia", "descricao": "Preencher nome e e-mail e enviar", "passos": [{{"acao": "definir_valor", "elemento": 4, "texto": "Vitor"}}, {{"acao": "definir_valor", "elemento": 5, "texto": "vitor@exemplo.com"}}, {{"acao": "clicar", "elemento": 9, "descricao": "Enviar"}}], "reflexao": "o formulário está aberto", "anterior_funcionou": true, "pensamento": "os três alvos estão visíveis e nenhum muda a tela antes do último"}}
 Sem marca para o alvo:
 {{"acao": "clicar", "alvo": "ícone de engrenagem no canto superior direito", "descricao": "Abrir configurações"}}
 {{"acao": "clicar", "celula": "E4", "offset_x": 50, "offset_y": 50, "descricao": "Clicar no botão Confirmar"}}

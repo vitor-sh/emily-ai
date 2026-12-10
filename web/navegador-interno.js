@@ -101,16 +101,15 @@ function montarNavegadorInterno(palco) {
       <div class="ni-informacao"><span id="ni-titulo">Página em branco</span><span class="ni-estado" id="ni-estado">Iniciando…</span></div>
       <div class="ni-palco"><div class="ni-viewport" id="ni-viewport" tabindex="0" aria-label="Página do navegador interno. Clique e digite para interagir.">
         <img id="ni-imagem" alt="Página atual do navegador da Emily" draggable="false">
-        <span class="ni-cursor" id="ni-cursor" aria-hidden="true" hidden><svg viewBox="0 0 24 24"><path d="M2 2v18l5-4 4 6 3-2-4-6 7-1z"/></svg><i>E</i></span>
         <div class="ni-carregando" id="ni-carregando">Preparando navegador…</div>
         <div class="ni-vazio" id="ni-vazio" hidden><span class="ni-vazio-marca">E</span><strong>Um espaço só nosso para explorar</strong><p>Pesquise, abra um endereço ou peça para eu investigar um site por aqui.</p><form class="ni-vazio-busca" id="ni-vazio-busca" autocomplete="off"><span aria-hidden="true">⌕</span><input id="ni-vazio-url" aria-label="Pesquisar ou inserir endereço" placeholder="Pesquisar ou inserir endereço" spellcheck="false"></form></div>
       </div></div>
-      <footer class="ni-rodape"><span>O cursor E é da Emily. Clique na página para assumir o controle; clique fora para ela continuar.</span><span class="ni-downloads" id="ni-downloads" hidden></span></footer>
+      <footer class="ni-rodape"><span>O cursor com brilho é da Emily. Clique na página para assumir o controle; clique fora para ela continuar.</span><span class="ni-downloads" id="ni-downloads" hidden></span></footer>
     </section>`;
   const $ni = sel => palco.querySelector(sel);
   const viewport = $ni('#ni-viewport');
   const imagem = $ni('#ni-imagem');
-  const cursor = $ni('#ni-cursor');
+  const cursor = window.CursorEmily ? window.CursorEmily.criar(viewport, {cor: 'var(--acento)'}) : null;
   const url = $ni('#ni-url');
   // Busca da página de nova aba: não deixa os eventos irem para a página remota
   // e reaproveita o envio da barra de endereço.
@@ -129,7 +128,7 @@ function montarNavegadorInterno(palco) {
   };
   $ni('#ni-fechar').onclick = () => fecharPainelNavegador();
   let ativo = true, consultando = false, movendo = false, ultimoMove = 0, botaoPressionado = null;
-  let controleUsuario = false, ultimoCliqueEmily = 0;
+  let controleUsuario = false, ultimoCliqueEmily;
   let filaEntrada = Promise.resolve();
   let ultimoPonto = {x: 0, y: 0};
   let larguraRemota = 1280, alturaRemota = 800;
@@ -276,14 +275,16 @@ function montarNavegadorInterno(palco) {
         const escala = Math.min(caixa.width / larguraRemota, caixa.height / alturaRemota);
         const inicioX = (caixa.width - larguraRemota * escala) / 2;
         const inicioY = (caixa.height - alturaRemota * escala) / 2;
-        cursor.hidden = false;
-        cursor.style.left = (inicioX + r.cursor_emily.x * escala) + 'px';
-        cursor.style.top = (inicioY + r.cursor_emily.y * escala) + 'px';
-        if (r.sequencia_clique !== ultimoCliqueEmily) {
-          ultimoCliqueEmily = r.sequencia_clique;
-          cursor.classList.remove('clicou'); void cursor.offsetWidth; cursor.classList.add('clicou');
+        if (cursor) {
+          cursor.ir(inicioX + r.cursor_emily.x * escala, inicioY + r.cursor_emily.y * escala);
+          if (r.sequencia_clique !== ultimoCliqueEmily) {
+            // O clique pulsa quando o cursor chega, não no meio da viagem.
+            const primeiro = ultimoCliqueEmily === undefined;
+            ultimoCliqueEmily = r.sequencia_clique;
+            if (!primeiro) setTimeout(() => cursor.clicar(), 260);
+          }
         }
-      } else cursor.hidden = true;
+      } else if (cursor) cursor.mostrar(false);
       if (r.imagem) {
         imagem.src = 'data:image/jpeg;base64,' + r.imagem;
         $ni('#ni-carregando').hidden = true;

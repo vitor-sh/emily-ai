@@ -48,20 +48,34 @@ class ElementoUI:
     # toolkits que só sabem a posição relativa à janela o clique ainda passa
     # pela conferência visual.
     posicao_confiavel: bool = True
+    # Só o UI Automation preenche os campos abaixo.
+    estados: list[str] = field(default_factory=list)  # focado, marcado, expandido...
+    valor: str = ""
+    acoes: list[str] = field(default_factory=list)  # invocar, alternar, selecionar, expandir, valor
+    janela: int = 0  # janela de primeiro nível de onde o elemento foi lido
+    nativo: Any = field(default=None, repr=False, compare=False)  # IUIAutomationElement
 
     @property
     def centro(self) -> tuple[int, int]:
         return self.x + self.largura // 2, self.y + self.altura // 2
 
     def como_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        # O objeto COM não é serializável nem interessa fora deste processo.
+        dados = asdict(ElementoUI(**{**self.__dict__, "nativo": None}))
+        dados.pop("nativo", None)
+        return dados
 
     def rotulo(self) -> str:
         nome = self.nome.replace("\n", " ").strip()
         if len(nome) > 60:
             nome = nome[:57] + "..."
         origem = " (texto lido)" if self.fonte == "ocr" else ""
-        return f"[{self.numero}] {self.papel} \"{nome}\"{origem}"
+        estados = f" [{', '.join(self.estados)}]" if self.estados else ""
+        valor = self.valor.replace("\n", " ").strip()
+        if len(valor) > 60:
+            valor = valor[:57] + "..."
+        valor = f" valor=\"{valor}\"" if valor else ""
+        return f"[{self.numero}] {self.papel} \"{nome}\"{origem}{estados}{valor}"
 
 
 @dataclass
@@ -248,6 +262,69 @@ _PAPEIS_UIA = {
 _UIA_RETANGULO, _UIA_TIPO, _UIA_NOME = 30001, 30003, 30005
 _UIA_HABILITADO, _UIA_AJUDA, _UIA_SENHA, _UIA_FORA_DA_TELA = 30010, 30013, 30019, 30022
 _UIA_DESCENDENTES = 4
+# Estado e padrões de controle, também vindos do cache (uma ida só ao app).
+_UIA_FOCO = 30008
+_UIA_TEM_INVOCAR, _UIA_TEM_ALTERNAR, _UIA_TEM_SELECIONAR = 30031, 30041, 30036
+_UIA_TEM_EXPANDIR, _UIA_TEM_VALOR = 30028, 30043
+_UIA_VALOR, _UIA_VALOR_SO_LEITURA = 30045, 30046
+_UIA_ESTADO_ALTERNAR, _UIA_SELECIONADO, _UIA_ESTADO_EXPANDIR = 30086, 30079, 30070
+_PROPRIEDADES_EXTRAS = (
+    _UIA_FOCO, _UIA_TEM_INVOCAR, _UIA_TEM_ALTERNAR, _UIA_TEM_SELECIONAR, _UIA_TEM_EXPANDIR,
+    _UIA_TEM_VALOR, _UIA_VALOR, _UIA_VALOR_SO_LEITURA, _UIA_ESTADO_ALTERNAR,
+    _UIA_SELECIONADO, _UIA_ESTADO_EXPANDIR,
+)
+_PADRAO_INVOCAR, _PADRAO_SELECIONAR, _PADRAO_EXPANDIR = 10000, 10010, 10005
+_PADRAO_VALOR, _PADRAO_ALTERNAR = 10002, 10015
+_INTERFACES_PADRAO = {
+    _PADRAO_INVOCAR: "IUIAutomationInvokePattern",
+    _PADRAO_SELECIONAR: "IUIAutomationSelectionItemPattern",
+    _PADRAO_EXPANDIR: "IUIAutomationExpandCollapsePattern",
+    _PADRAO_VALOR: "IUIAutomationValuePattern",
+    _PADRAO_ALTERNAR: "IUIAutomationTogglePattern",
+}
+_MODULO_UIA: Any = None  # módulo comtypes do UIAutomationCore, para QueryInterface
+MAX_VALOR = 200
+
+
+def _cache(el: Any, propriedade: int, padrao: Any = None) -> Any:
+    try:
+        return el.GetCachedPropertyValue(propriedade)
+    except Exception:  # noqa: BLE001 - elemento falso ou propriedade fora do cache
+        return padrao
+
+
+def detalhes_uia(el: Any, senha: bool = False) -> dict[str, Any]:
+    """Estados, valor e ações aceitas de um elemento, lidos do cache do UIA."""
+    estados: list[str] = []
+    acoes: list[str] = []
+    if _cache(el, _UIA_FOCO) is True:
+        estados.append("focado")
+    if _cache(el, _UIA_TEM_INVOCAR) is True:
+        acoes.append("invocar")
+    if _cache(el, _UIA_TEM_ALTERNAR) is True:
+        acoes.append("alternar")
+        if _cache(el, _UIA_ESTADO_ALTERNAR) == 1:
+            estados.append("marcado")
+        elif _cache(el, _UIA_ESTADO_ALTERNAR) == 2:
+            estados.append("indeterminado")
+    if _cache(el, _UIA_TEM_SELECIONAR) is True:
+        acoes.append("selecionar")
+        if _cache(el, _UIA_SELECIONADO) is True:
+            estados.append("selecionado")
+    if _cache(el, _UIA_TEM_EXPANDIR) is True:
+        acoes.append("expandir")
+        expandir = _cache(el, _UIA_ESTADO_EXPANDIR)
+        if expandir == 0:
+            estados.append("recolhido")
+        elif expandir in (1, 2):
+            estados.append("expandido")
+    valor = ""
+    if _cache(el, _UIA_TEM_VALOR) is True:
+        if _cache(el, _UIA_VALOR_SO_LEITURA) is not True:
+            acoes.append("valor")
+        # Senha nunca vai para o modelo nem para o log.
+        valor = "" if senha else str(_cache(el, _UIA_VALOR, "") or "")[:MAX_VALOR]
+    return {"estados": estados, "acoes": acoes, "valor": valor}
 
 
 def elemento_uia_para_bruto(tipo: Any, nome: Any, retangulo: Any, habilitado: bool = True,
@@ -309,8 +386,10 @@ class LeitorUIAutomation:
                     condicao = uia.CreateOrCondition(condicao, outra)
                 cache = uia.CreateCacheRequest()
                 for prop in (_UIA_RETANGULO, _UIA_TIPO, _UIA_NOME, _UIA_HABILITADO,
-                             _UIA_AJUDA, _UIA_SENHA, _UIA_FORA_DA_TELA):
+                             _UIA_AJUDA, _UIA_SENHA, _UIA_FORA_DA_TELA, *_PROPRIEDADES_EXTRAS):
                     cache.AddProperty(prop)
+                global _MODULO_UIA
+                _MODULO_UIA = modulo
                 self._uia, self._condicao, self._cache = uia, condicao, cache
             except Exception:  # noqa: BLE001 - sem comtypes/UIA: segue só com OCR
                 self._uia = None
@@ -349,17 +428,162 @@ class LeitorUIAutomation:
                 try:
                     el = elementos.GetElement(indice)
                     r = el.CachedBoundingRectangle
+                    senha = bool(el.CachedIsPassword)
                     bruto = elemento_uia_para_bruto(
                         el.CachedControlType, el.CachedName, (r.left, r.top, r.right, r.bottom),
                         habilitado=bool(el.CachedIsEnabled),
                         fora_da_tela=bool(el.CachedIsOffscreen),
-                        senha=bool(el.CachedIsPassword), ajuda=el.CachedHelpText,
+                        senha=senha, ajuda=el.CachedHelpText,
                     )
+                    if bruto:
+                        bruto.update(detalhes_uia(el, senha=senha))
+                        bruto["janela"] = int(hwnd)
+                        bruto["nativo"] = el
                 except Exception:  # noqa: BLE001
                     continue
                 if bruto:
                     achados.append(bruto)
         return achados
+
+
+# ── ação direta pelo UI Automation ───────────────────────────────────
+
+class ElementoVencido(Exception):
+    """O elemento da última leitura sumiu, mudou de lugar ou ficou desabilitado.
+
+    Não há plano B por coordenada: a captura está velha e o agente deve olhar de
+    novo antes de agir.
+    """
+
+
+TOLERANCIA_MOVIMENTO = 6  # px que um elemento pode andar sem ser considerado outro
+
+
+def conferir_elemento(elemento: ElementoUI) -> None:
+    """Confere, no app, se o elemento lido ainda está igual. Levanta ElementoVencido."""
+    nativo = elemento.nativo
+    if nativo is None:
+        raise ElementoVencido("este elemento não veio do UI Automation")
+    try:
+        r = nativo.CurrentBoundingRectangle
+        habilitado = bool(nativo.CurrentIsEnabled)
+        fora = bool(nativo.CurrentIsOffscreen)
+    except Exception as exc:  # noqa: BLE001 - COMError: o elemento não existe mais
+        raise ElementoVencido(f"o elemento [{elemento.numero}] não existe mais") from exc
+    if fora or (r.right - r.left) <= 2 or (r.bottom - r.top) <= 2:
+        raise ElementoVencido(f"o elemento [{elemento.numero}] saiu da tela")
+    if not habilitado:
+        raise ElementoVencido(f"o elemento [{elemento.numero}] ficou desabilitado")
+    if (abs(r.left - elemento.x) > TOLERANCIA_MOVIMENTO
+            or abs(r.top - elemento.y) > TOLERANCIA_MOVIMENTO
+            or abs((r.right - r.left) - elemento.largura) > TOLERANCIA_MOVIMENTO
+            or abs((r.bottom - r.top) - elemento.altura) > TOLERANCIA_MOVIMENTO):
+        raise ElementoVencido(f"o elemento [{elemento.numero}] mudou de lugar desde a captura")
+
+
+def _padrao(nativo: Any, padrao_id: int) -> Any:
+    """Padrão de controle já convertido para a interface certa, ou None."""
+    try:
+        bruto = nativo.GetCurrentPattern(padrao_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if not bruto:
+        return None
+    nome = _INTERFACES_PADRAO.get(padrao_id)
+    interface = getattr(_MODULO_UIA, nome, None) if _MODULO_UIA is not None and nome else None
+    if interface is None:
+        return bruto
+    try:
+        return bruto.QueryInterface(interface)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+TEMPO_MAX_PADRAO = 3.0
+
+
+def _chamar_com_limite(funcao: Any, *args: Any) -> bool:
+    """Roda a chamada do padrão numa thread própria. False se passou do limite.
+
+    Em apps Win32, Invoke num botão que abre um diálogo modal só retorna quando o
+    diálogo fecha. Sem o limite, o agente travaria esperando. Os objetos do UIA
+    são ágeis, então podem ser usados de outra thread.
+    """
+    import threading
+
+    erro: list[BaseException] = []
+
+    def alvo() -> None:
+        try:
+            import comtypes  # type: ignore
+            comtypes.CoInitialize()
+        except Exception:  # noqa: BLE001 - fora do Windows (testes)
+            comtypes = None  # type: ignore
+        try:
+            funcao(*args)
+        except BaseException as exc:  # noqa: BLE001
+            erro.append(exc)
+        finally:
+            if comtypes is not None:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    linha = threading.Thread(target=alvo, name="emily-uia-padrao", daemon=True)
+    linha.start()
+    linha.join(TEMPO_MAX_PADRAO)
+    if linha.is_alive():
+        return False
+    if erro:
+        raise erro[0]
+    return True
+
+
+def _meio(nome: str, respondeu: bool) -> str:
+    return nome if respondeu else f"{nome}; o app não respondeu em {TEMPO_MAX_PADRAO:.0f} s, talvez tenha aberto um diálogo"
+
+
+def acionar_elemento(elemento: ElementoUI) -> str:
+    """Clique semântico: aciona o controle pelo padrão do UIA, sem mover o mouse.
+
+    Ordem: invocar > alternar > selecionar > expandir/recolher. Devolve o nome do
+    meio usado, ou "" se o elemento não aceita nenhum (o chamador clica com o
+    mouse). Levanta ElementoVencido se a captura está velha.
+    """
+    conferir_elemento(elemento)
+    nativo = elemento.nativo
+    if "invocar" in elemento.acoes:
+        padrao = _padrao(nativo, _PADRAO_INVOCAR)
+        if padrao is not None:
+            return _meio("invocar", _chamar_com_limite(padrao.Invoke))
+    if "alternar" in elemento.acoes:
+        padrao = _padrao(nativo, _PADRAO_ALTERNAR)
+        if padrao is not None:
+            return _meio("alternar", _chamar_com_limite(padrao.Toggle))
+    if "selecionar" in elemento.acoes:
+        padrao = _padrao(nativo, _PADRAO_SELECIONAR)
+        if padrao is not None:
+            return _meio("selecionar", _chamar_com_limite(padrao.Select))
+    if "expandir" in elemento.acoes:
+        padrao = _padrao(nativo, _PADRAO_EXPANDIR)
+        if padrao is not None:
+            if "expandido" in elemento.estados:
+                return _meio("recolher", _chamar_com_limite(padrao.Collapse))
+            return _meio("expandir", _chamar_com_limite(padrao.Expand))
+    return ""
+
+
+def definir_valor_elemento(elemento: ElementoUI, texto: str) -> bool:
+    """Troca o valor de um campo pelo ValuePattern. False se o campo não aceita."""
+    conferir_elemento(elemento)
+    if "valor" not in elemento.acoes:
+        return False
+    padrao = _padrao(elemento.nativo, _PADRAO_VALOR)
+    if padrao is None:
+        return False
+    _chamar_com_limite(padrao.SetValue, str(texto))
+    return True
 
 
 # ── OCR ──────────────────────────────────────────────────────────────
@@ -545,7 +769,10 @@ class PercepcaoUI:
         elementos = [
             ElementoUI(numero=i, papel=e["papel"], nome=e["nome"], x=e["x"], y=e["y"],
                        largura=e["largura"], altura=e["altura"], fonte=e.get("fonte", "acessibilidade"),
-                       posicao_confiavel=bool(e.get("posicao_confiavel", True)))
+                       posicao_confiavel=bool(e.get("posicao_confiavel", True)),
+                       estados=list(e.get("estados") or []), valor=str(e.get("valor") or ""),
+                       acoes=list(e.get("acoes") or []), janela=int(e.get("janela") or 0),
+                       nativo=e.get("nativo"))
             for i, e in enumerate(dentro, start=1)
         ]
         imagem = imagem_b64

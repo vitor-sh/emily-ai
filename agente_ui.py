@@ -25,7 +25,15 @@ from desktop_backend import (
     navegador_padrao_linux,
     selecionar_backend_desktop,
 )
-from percepcao_ui import PercepcaoUI, ResultadoPercepcao, localizar_por_nome, miniatura_passo
+from percepcao_ui import (
+    ElementoVencido,
+    PercepcaoUI,
+    ResultadoPercepcao,
+    acionar_elemento,
+    definir_valor_elemento,
+    localizar_por_nome,
+    miniatura_passo,
+)
 
 
 IMG_W = 1280
@@ -55,9 +63,22 @@ MINIATURAS_PAINEL = 4
 MEMORIA_VISUAL = max(0, min(3, int(os.getenv("EMILY_AGENTE_UI_MEMORIA_VISUAL", "2"))))
 # Ações que apontam algo na tela e podem usar elemento/alvo em vez de célula.
 ACOES_COM_ALVO = {"clicar", "clicar_celula", "clicar_tarefa", "clicar_direito", "duplo_clique",
-                  "mover_mouse", "digitar", "digitar_unicode", "rolar"}
+                  "mover_mouse", "digitar", "digitar_unicode", "rolar", "definir_valor"}
+# Clique pelo UI Automation (Invoke/Toggle/Select/Expand) quando o elemento aceita;
+# o mouse fica para o que não tem padrão de controle. "0" volta ao clique por posição.
+ACAO_SEMANTICA = os.getenv("EMILY_AGENTE_UI_ACAO_SEMANTICA", "1") != "0"
 
 ESTADOS_FINAIS = {"concluido", "erro", "cancelado", "limite", "watchdog"}
+
+# Sequência: vários passos decididos sobre a MESMA captura, executados de uma vez,
+# com uma captura nova só no fim. Ideia tirada do "agir em lote e depois observar"
+# do agente do ChatGPT. Só entram ações locais e previsíveis; o que troca de
+# janela, abre app, roda ferramenta ou apaga coisas continua um passo por vez.
+MAX_PASSOS_SEQUENCIA = max(2, min(10, int(os.getenv("EMILY_AGENTE_UI_MAX_SEQUENCIA", "6"))))
+ACOES_EM_SEQUENCIA = {"clicar", "clicar_celula", "duplo_clique", "clicar_direito", "digitar",
+                      "digitar_unicode", "definir_valor", "pressionar", "apagar_tudo", "atalho",
+                      "rolar", "mover_mouse", "esperar"}
+PAUSA_ENTRE_PASSOS_SEQUENCIA = 0.12
 
 
 @dataclass
@@ -208,8 +229,18 @@ class SessaoAgenteUI:
         self.avisar_celular = avisar_celular
         self.presenca = presenca
         self.backend = backend or selecionar_backend_desktop()
+        # No Windows, o cursor animado (janela transparente, fora das capturas)
+        # substitui a troca do cursor do sistema. Se ele não puder abrir, a seta
+        # laranja antiga continua valendo.
+        no_windows_real = os.name == "nt" and type(self.backend).__name__ == "BackendPyAutoGUI"
+        self._overlay = None
+        self._posicao_cursor: Optional[tuple[int, int]] = None
+        if no_windows_real:
+            from cursor_overlay_windows import CursorOverlayWindows
+            if CursorOverlayWindows.disponivel():
+                self._overlay = CursorOverlayWindows()
         self._cursor = CursorAgente(type(self.backend).__name__ == "BackendKDEWayland"
-                                    or (os.name == "nt" and type(self.backend).__name__ == "BackendPyAutoGUI"))
+                                    or (no_windows_real and self._overlay is None))
         self.decisor = decisor or _decisor_padrao
         self.renovar_limites = (decisor is None and os.getenv("EMILY_AGENTE_UI_RENOVAR_LIMITES", "1") != "0") if renovar_limites is None else renovar_limites
         self.callback_falar = callback_falar
@@ -342,7 +373,7 @@ class SessaoAgenteUI:
         # Nesses casos conservamos a pausa original, inclusive após falhas.
         if sucesso:
             tipo = str(decisao.get("acao") or "").strip().lower()
-            if tipo in {"digitar", "digitar_unicode", "apagar_tudo"}:
+            if tipo in {"digitar", "digitar_unicode", "apagar_tudo", "definir_valor"}:
                 return min(self.intervalo_passos, 0.15)
             if tipo == "ferramenta":
                 # O catálogo já descreve o efeito, sem inferir pela frase humana.
@@ -379,8 +410,15 @@ class SessaoAgenteUI:
             # Vigiando: o mouse volta a ser do Vitor enquanto o agente dorme.
             if estado in ESTADOS_FINAIS or estado in {"parado", "pausado", "cancelando", "aguardando_confirmacao", "vigiando"}:
                 self._cursor.restaurar()
+                if self._overlay is not None:
+                    if estado in ESTADOS_FINAIS:
+                        self._overlay.encerrar()
+                    else:
+                        self._overlay.esconder()
             elif not self._cancelar.is_set() and self._executar.is_set():
                 self._cursor.ativar()
+                if self._overlay is not None:
+                    self._overlay.mostrar()
         self._publicar()
 
     def _registrar(self, texto: str, progresso: bool = False) -> None:
@@ -642,7 +680,10 @@ class SessaoAgenteUI:
                 self._abrir_passo_painel(passo, tipo, decisao, imagem)
                 self._mudar_estado("executando", descricao)
                 with self._medir("execucao"):
-                    sucesso, detalhe = self._executar_acao(decisao)
+                    if tipo == "sequencia":
+                        sucesso, detalhe = self._executar_sequencia(decisao)
+                    else:
+                        sucesso, detalhe = self._executar_acao(decisao)
                 self._fechar_passo_painel(sucesso, detalhe, decisao)
                 if sucesso:
                     self._falhas_operacionais = 0
@@ -685,6 +726,8 @@ class SessaoAgenteUI:
             self._encerrar_erro(f"Falha inesperada no agente: {type(exc).__name__}: {exc}")
         finally:
             self._cursor.restaurar()
+            if self._overlay is not None:
+                self._overlay.encerrar()
             try:
                 self.backend.fechar()
             except Exception:
@@ -1137,6 +1180,7 @@ class SessaoAgenteUI:
                     return True, ""
         if elemento is None:
             return True, ""
+        decisao["_elemento"] = elemento
         decisao["_rx"], decisao["_ry"] = elemento.centro
         decisao["_alvo_caixa"] = (elemento.x, elemento.y, elemento.largura, elemento.altura)
         decisao["_alvo_rotulo"] = elemento.rotulo()
@@ -1193,6 +1237,7 @@ class SessaoAgenteUI:
             "direcao": decisao.get("direcao"),
             "ferramenta": decisao.get("ferramenta") or decisao.get("nome"),
             "argumentos": decisao.get("argumentos"),
+            "passos": decisao.get("passos"),
         }
         return json.dumps(campos, ensure_ascii=False, sort_keys=True, default=str)
 
@@ -1396,6 +1441,29 @@ class SessaoAgenteUI:
             self._mudar_estado("executando", "Executando a ação autorizada")
         return not detalhe, detalhe
 
+    def _mostrar_cursor_em(self, x: Any, y: Any) -> None:
+        """Leva o cursor animado até o alvo e espera ele chegar (só no Windows)."""
+        if self._overlay is None or x is None or y is None:
+            return
+        try:
+            from cursor_overlay_windows import duracao_viagem
+            anterior = self._posicao_cursor
+            self._overlay.ir(int(x), int(y))
+            self._posicao_cursor = (int(x), int(y))
+            if anterior is None:
+                return
+            dist = ((anterior[0] - int(x)) ** 2 + (anterior[1] - int(y)) ** 2) ** 0.5
+            self.backend.esperar(duracao_viagem(dist), self._cancelar)
+        except Exception as exc:  # noqa: BLE001 - enfeite: nunca atrapalha a ação
+            print(f"[CURSOR_EMILY] {exc}")
+
+    def _pulsar_cursor(self) -> None:
+        if self._overlay is not None:
+            try:
+                self._overlay.clicar()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _clicar_com_verificacao(
         self,
         decisao: dict,
@@ -1423,9 +1491,39 @@ class SessaoAgenteUI:
         # Posição vinda da acessibilidade é exata: dispensa o zoom de conferência,
         # exceto em ação destrutiva, que sempre é conferida visualmente.
         posicao_exata = bool(decisao.get("_posicao_exata")) and not destrutiva
+        elemento = decisao.get("_elemento")
+        if elemento is not None and getattr(elemento, "nativo", None) is not None and not destrutiva:
+            tipo = str(decisao.get("acao") or "").strip().lower()
+            try:
+                if (ACAO_SEMANTICA and botao == "left" and cliques == 1
+                        and tipo in {"clicar", "clicar_celula", "clicar_tarefa"}):
+                    self._mostrar_cursor_em(x, y)
+                    meio = acionar_elemento(elemento)
+                    if meio:
+                        self._pulsar_cursor()
+                        self._historico.append(
+                            f"AÇÃO pelo UI Automation ({meio}) em {decisao.get('_alvo_rotulo', '')}, sem mover o mouse"
+                        )
+                        return True, ""
+                else:
+                    # O mouse vai até a posição lida; antes, confira se ela ainda vale.
+                    from percepcao_ui import conferir_elemento
+                    conferir_elemento(elemento)
+            except ElementoVencido as exc:
+                return False, f"{exc}; capture a tela de novo e escolha o número na lista nova"
+            except Exception as exc:  # noqa: BLE001
+                # A ação pode ter acontecido ou não. Repetir pelo mouse arriscaria
+                # clicar duas vezes; a próxima captura mostra o que houve.
+                print(f"[AGENTE_UI] ação pelo UI Automation falhou: {exc}")
+                return False, (
+                    f"o UI Automation falhou ao acionar o elemento ({type(exc).__name__}); "
+                    "o resultado é incerto: olhe a próxima captura antes de repetir"
+                )
         if not self.verificar_cliques or posicao_exata:
+            self._mostrar_cursor_em(x, y)
             self.backend.mover(x, y, 0.2)
             self.backend.clicar(x, y, botao=botao, cliques=cliques)
+            self._pulsar_cursor()
             if posicao_exata:
                 self._historico.append(f"CLIQUE pela acessibilidade em {decisao.get('_alvo_rotulo', '')}")
             return True, ""
@@ -1434,6 +1532,7 @@ class SessaoAgenteUI:
         alvo_x, alvo_y = int(x), int(y)
         geometria_original = self.backend.geometria()
         for tentativa in range(1, 3):
+            self._mostrar_cursor_em(alvo_x, alvo_y)
             self.backend.mover(alvo_x, alvo_y, 0.25)
             if not self.backend.esperar(0.18, self._cancelar):
                 return False, "cancelada antes da verificação visual do clique"
@@ -1470,6 +1569,7 @@ class SessaoAgenteUI:
                 if self.backend.geometria() != geometria_original:
                     return False, "monitor ou resolução mudou antes do clique; clique cancelado"
                 self.backend.clicar(alvo_x, alvo_y, botao=botao, cliques=cliques)
+                self._pulsar_cursor()
                 self._historico.append(
                     f"ALVO CONFIRMADO visualmente para '{descricao}' "
                     f"(confiança {confianca:.2f})."
@@ -1541,7 +1641,30 @@ class SessaoAgenteUI:
             elif tipo == "duplo_clique":
                 return self._clicar_com_verificacao(decisao, x, y, cliques=2)
             elif tipo == "mover_mouse":
+                self._mostrar_cursor_em(x, y)
                 self.backend.mover(x, y, 0.3)
+            elif tipo == "definir_valor":
+                elemento = decisao.get("_elemento")
+                if elemento is None or getattr(elemento, "nativo", None) is None:
+                    return False, ("definir_valor precisa de um 'elemento' da lista marcada que aceite "
+                                   "valor; para outros campos, clique e use digitar")
+                if self._eh_acao_destrutiva(decisao):
+                    autorizado, detalhe = self._autorizar_acao_destrutiva(decisao)
+                    if not autorizado:
+                        return False, detalhe
+                    if not self._aguardar_retomada():
+                        return False, "cancelada antes de executar a ação destrutiva autorizada"
+                try:
+                    self._mostrar_cursor_em(x, y)
+                    if not definir_valor_elemento(elemento, texto):
+                        return False, (f"o elemento [{elemento.numero}] não aceita valor direto; "
+                                       "clique nele e use digitar")
+                except ElementoVencido as exc:
+                    return False, f"{exc}; capture a tela de novo e escolha o número na lista nova"
+                self._historico.append(
+                    f"VALOR trocado pelo UI Automation em {decisao.get('_alvo_rotulo', '')}"
+                )
+                self._foco_pendente = False
             elif tipo == "digitar" or tipo == "digitar_unicode":
                 if x is not None and y is not None:
                     ok, detalhe = self._clicar_com_verificacao(decisao, x, y)
@@ -1567,6 +1690,7 @@ class SessaoAgenteUI:
                 self.backend.atalho(teclas)
             elif tipo == "rolar":
                 if x is not None and y is not None:
+                    self._mostrar_cursor_em(x, y)
                     self.backend.mover(x, y, 0.1)
                 direcao = str(decisao.get("direcao") or "baixo").lower()
                 self.backend.rolar(15 if direcao == "cima" else -15)
@@ -1628,6 +1752,75 @@ class SessaoAgenteUI:
             return False, str(exc)
         except Exception as exc:  # noqa: BLE001
             return False, f"{type(exc).__name__}: {exc}"
+
+    def _executar_sequencia(self, decisao: dict) -> tuple[bool, str]:
+        """Executa vários passos decididos sobre a mesma captura, sem nova decisão entre eles.
+
+        Para no primeiro que falhar ou se a tela mudar de um jeito inesperado
+        (janela trocada, diálogo aberto). Os passos seguintes não rodam: os
+        números e as posições deles valiam para a tela antiga.
+        """
+        passos = decisao.get("passos")
+        if not isinstance(passos, list) or not passos:
+            return False, "sequencia precisa de 'passos': uma lista de ações"
+        if len(passos) > MAX_PASSOS_SEQUENCIA:
+            return False, (f"sequencia aceita no máximo {MAX_PASSOS_SEQUENCIA} passos; "
+                           "divida em partes")
+        for indice, passo in enumerate(passos, start=1):
+            if not isinstance(passo, dict):
+                return False, f"passo {indice} da sequência não é um objeto"
+            tipo = str(passo.get("acao") or "").strip().lower()
+            if tipo not in ACOES_EM_SEQUENCIA:
+                return False, (f"'{tipo or '?'}' não pode ir numa sequência; faça essa ação "
+                               "sozinha num passo próprio")
+            if passo.get("destrutiva") or self._eh_acao_destrutiva(passo):
+                return False, "ação destrutiva não pode ir numa sequência; faça-a sozinha"
+            # Clique em célula ou "alvo" precisa da conferência por zoom, que chama
+            # o modelo de novo. Na sequência só entra clique com posição exata.
+            if tipo in {"clicar", "clicar_celula", "duplo_clique", "clicar_direito", "definir_valor"} \
+                    and passo.get("elemento") in (None, ""):
+                return False, (f"na sequência, '{tipo}' precisa de 'elemento' (número marcado); "
+                               "para célula ou alvo descrito, faça o clique num passo próprio")
+        janela_antes = self._janela_em_foco()
+        feitos: list[str] = []
+        for indice, original in enumerate(passos, start=1):
+            if self._cancelar.is_set() or not self._aguardar_retomada():
+                return False, "cancelada no meio da sequência"
+            passo = dict(original)
+            rotulo = str(passo.get("descricao") or passo.get("acao"))
+            sucesso, detalhe = self._executar_acao(passo)
+            if passo.get("_alvo_caixa"):
+                decisao["_alvo_caixa"] = passo["_alvo_caixa"]
+                decisao["_alvo_rotulo"] = passo.get("_alvo_rotulo", "")
+            if not sucesso:
+                feitos_txt = "; ".join(feitos) or "nenhum"
+                return False, (f"a sequência parou no passo {indice}/{len(passos)} ({rotulo}): "
+                               f"{detalhe}. Feitos: {feitos_txt}. Olhe a tela nova antes de seguir")
+            feitos.append(rotulo)
+            if indice == len(passos):
+                break
+            if not self.backend.esperar(PAUSA_ENTRE_PASSOS_SEQUENCIA, self._cancelar):
+                return False, "cancelada no meio da sequência"
+            janela_agora = self._janela_em_foco()
+            if janela_antes and janela_agora and janela_agora != janela_antes:
+                restantes = len(passos) - indice
+                return True, (f"sequência interrompida depois do passo {indice}: outra janela "
+                              f"ficou em primeiro plano. {restantes} passo(s) não foram feitos; "
+                              "olhe a tela nova e decida de novo")
+        self._registrar(f"SEQUÊNCIA de {len(passos)} passos feita sem nova captura: "
+                        + "; ".join(feitos))
+        return True, ""
+
+    @staticmethod
+    def _janela_em_foco() -> int:
+        """Janela em primeiro plano no Windows (0 em outro sistema ou se falhar)."""
+        if os.name != "nt":
+            return 0
+        try:
+            import ctypes
+            return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:  # noqa: BLE001
+            return 0
 
     def _perguntar_vitor(self, pergunta: str, tipo: str = "duvida", *, opcoes=None,
                          recomendar_primeira=False) -> tuple[bool, str]:
