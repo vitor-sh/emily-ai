@@ -26,24 +26,29 @@ pasta da Emily instalada.
 
 ### O que não fazer
 
-- **Não edite os arquivos da Emily instalada.** Até 1.1.70, as correções eram
-  copiadas para `_internal\.emily-python-local\<versão>` e para `.py` soltos em
-  `_internal`, que sobrepunham os módulos do exe. Com isso, três versões
+- **Não edite os arquivos da Emily instalada à mão.** Até 1.1.70, as correções
+  eram copiadas para `_internal\.emily-python-local\<versão>` e para `.py`
+  soltos em `_internal`, e nunca voltavam para a fonte. Com isso, três versões
   diferentes do código rodavam ao mesmo tempo, e a fonte ficou 24 commits atrás
-  do que estava em uso. Hoje toda mudança entra na fonte, e o exe é compilado
-  de novo.
+  do que estava em uso. Hoje toda mudança entra primeiro na fonte, com commit, e
+  chega à instalação pelo `aplicar_local.py` ou por um build.
 - **Não crie outra cópia do código.** As pastas `%LOCALAPPDATA%\Emily\fonte`,
   `%LOCALAPPDATA%\Emily-port-windows-source` e `%LOCALAPPDATA%\Programs\Emily`
   foram apagadas em 10/12. `editor_interface.destinos()` ainda procura a `fonte`
   como reserva, caso esta pasta suma.
 
-O mecanismo de sobreposição continua no código: `pyi_rhook_emily._EmilyOverrides`,
-`programacao_emily.preparar_python_local` e `instalacao_local.py`. Ele é usado
-quando a Emily termina uma sessão de programação nela mesma: os arquivos da
-sessão são instalados por cima, para o Vitor testar sem compilar. Isso deve
-durar só até o próximo build. Antes de compilar, confira se essas mudanças
-já estão na fonte. Se a pasta `.emily-python-local` existir na Emily
-instalada, a fonte e o que roda voltaram a divergir.
+A sobreposição (`pyi_rhook_emily._EmilyOverrides`) continua sendo o jeito
+rápido de atualizar, desde que ela só receba o que já está na fonte com
+commit. Há dois caminhos que escrevem nela:
+
+- `aplicar_local.py`, descrito abaixo, que sempre parte da fonte;
+- `instalacao_local.py`, chamado quando a Emily termina uma sessão de
+  programação nela mesma. Ela aplica a mudança na `fonte-github` e instala os
+  mesmos arquivos por cima. Confira se a mudança da sessão tem commit antes de
+  rodar o `aplicar_local.py` ou um build.
+
+Para saber se a instalação e a fonte divergiram, rode `python aplicar_local.py`
+sem argumentos. Ele mostra tudo o que a fonte tem e a instalação não.
 
 ## Laço do agente
 
@@ -136,7 +141,39 @@ falhas:
 
 Um teste que passa a falhar fora dessa lista é uma regressão.
 
+## Atualizar sem compilar
+
+Para mudanças em `.py` do app e nas pastas `web/`, `static/`, `img/`,
+`assets/`, `emily-gateway-service/`, `memoria_unificada/` e `emily_cloud/`:
+
+```powershell
+git commit ...                       # só o que tem commit é aplicado
+python aplicar_local.py              # mostra o que vai mudar, sem gravar
+python aplicar_local.py --aplicar    # ensaia, aplica e reabre a Emily
+python aplicar_local.py --desfazer   # volta ao que estava antes
+```
+
+O script compara o commit atual com o commit de que o exe instalado saiu. O
+build grava esse commit em `_internal\.emily-build-commit`, e cada aplicação
+grava a nova base em `_internal\.emily-aplicado-local.json`. Os `.py` vão para
+a pasta de sobreposição e os outros arquivos vão direto para `_internal`. Antes
+de gravar, o próprio exe importa os módulos (`EMILY_PREFLIGHT`). Se falhar, nada
+muda. Cada aplicação guarda um backup em `%LOCALAPPDATA%\Emily\backups\aplicar-local-*`.
+O número da versão não muda até o próximo build.
+
+A 1.1.71 foi compilada do commit `6defcda`, antes de o build gravar o commit.
+Para ela, a primeira vez foi `python aplicar_local.py --base 6defcda --aplicar`.
+
+O script recusa e lista como "build" o que não funciona por sobreposição:
+`requirements*.txt`, arquivos `.spec`, `installer/`, `windows-build/`,
+`.github/` e os módulos que rodam antes do hook (`pyi_rhook_emily.py`,
+`emily_bootstrap.py`, `emily_acesso_windows.py`).
+
 ## Compilar
+
+Faça um build quando o `aplicar_local.py` listar algo como "build", quando
+quiser testar o pacote completo ou antes de publicar. Publicar não exige build
+local, porque o CI compila sozinho.
 
 Pré-requisitos, uma vez só:
 
