@@ -5596,7 +5596,10 @@ def conversar_com_ferramentas(
 
     edicao_retomada = retoma_instrucoes and bool(
         meta_pendente.get("evidencia_local") or meta_pendente.get("sessoes_editadas"))
-    controle = iniciar_controle() if turno_codigo or implementacao_pedida or edicao_retomada else None
+    # O controle de programação (fases, reservas e pausas automáticas) veio do
+    # Codex e não existe no Fedora. Fica desligado: o laço usa só o orçamento
+    # do agente e as intervenções de estagnação, como no Fedora.
+    controle = None
 
     def _ciclo_ferramenta_mudou(info) -> None:
         """Confirma o efeito no checkpoint antes da próxima decisão do modelo."""
@@ -5823,10 +5826,6 @@ def conversar_com_ferramentas(
                 turno = [m for m in turno if not (m["role"] == "system" and
                          str(m.get("content", "")).startswith("Checagem automática de rumo."))]
                 turno.append({"role": "system", "content": recado})
-            if controle is None and (
-                    implementacao_pedida or foco_local or orcamento.inventario_repetido
-                    or motor._contexto_execucao["so_navegador_interno"]):
-                controle = iniciar_controle()
             aviso_intervencao = ""
             recuperar_execucao = False
             pausa = ""
@@ -6427,8 +6426,6 @@ def conversar_com_ferramentas(
             evidencias, aguardando = evidencias_do_lote(execucoes, codigo=turno_codigo,
                                                        arquivos_do_turno=arquivos_do_turno)
             revisao_mudou = trabalho_codigo.turno(ident_trabalho).revisao_local != revisao_antes
-            if revisao_mudou and controle is None:
-                controle = iniciar_controle()
             if controle is not None and (revisao_mudou or implementacao_pedida and controle.ponto is None):
                 sessoes = retomada_programacao.sessoes_confirmadas(
                     e for e in execucoes if e.nome in {"programacao_iniciar", "programacao_status"})
