@@ -5705,6 +5705,7 @@ def conversar_com_ferramentas(
     parada_sem_conclusao = False
     rodada_interna = False
     forcadas = 0
+    ultimo_rascunho_retido = ""
     intervencoes_sem_avanco = 0
     respostas_malformadas = 0
     # Uma retomada começa no perfil de ação. O primeiro progresso real a
@@ -5949,6 +5950,12 @@ def conversar_com_ferramentas(
                         "de replanejamento. " + orcamento.motivo + " "
                         "O trabalho e as evidências ficaram preservados para uma retomada segura."
                     )
+                    if ultimo_rascunho_retido.strip():
+                        # A Emily já tinha escrito o resultado; entregue-o em vez
+                        # de só a mensagem genérica, que escondia o que foi feito.
+                        pausa = ultimo_rascunho_retido.strip() + "\n\n" + (
+                            "Parei por aqui porque as últimas tentativas não trouxeram nada novo. "
+                            "Se quiser que eu siga, me diga o próximo passo.")
                 else:
                     aviso_intervencao = (
                     "Intervenção automática de estagnação " + str(intervencoes_sem_avanco) + "/2. "
@@ -6337,6 +6344,20 @@ def conversar_com_ferramentas(
                         # revisão que tente concluir sem cobrir o que falta.
                         revisao = dict(revisao, continuar=True, desfecho="continuar",
                                        tarefa_encerrada=False)
+                    so_promete = politica_agente.rascunho_operacional_pendente(texto_do_turno)
+                    if (revisao.get("continuar") and not faltas_codigo
+                            and forcadas >= RETENCOES_MAXIMAS_RESPOSTA * (2 if so_promete else 1)):
+                        # Teto das cobranças sem ação (o mesmo do Fedora para
+                        # código). O revisor pode continuar pedindo "continue"
+                        # para sempre, e cada rascunho retido contava como uma
+                        # tentativa sem avanço até a tarefa ser pausada com a
+                        # resposta pronta na mão. Um rascunho com resultado sai
+                        # depois de 3 retenções; um que só promete ("vou
+                        # continuar") ganha o dobro de chances de virar ação,
+                        # e depois sai também, em vez de pausar a tarefa.
+                        print(f"[MODELO] revisão pediu para continuar {forcadas}x sem ação; entregando a resposta")
+                        revisao = {"continuar": False, "desfecho": "concluido",
+                                   "tarefa_encerrada": False, "texto": texto_do_turno}
                     desfecho = revisao.get("desfecho")
                     if (implementacao_pedida and desfecho == "bloqueado" and
                             not any(not e.repetida and not e.resultado.ok for e in motor.execucoes)):
@@ -6379,7 +6400,15 @@ def conversar_com_ferramentas(
                         if controle is not None:
                             controle.observar(())
                         if texto_do_turno and not turno_codigo:
-                            turno.append({"role": "assistant", "content": texto_do_turno})
+                            # Vai como nota do sistema, não como fala da Emily:
+                            # uma sequência de falas dela sem nada do Vitor no
+                            # meio era lida como mensagens vazias dele.
+                            turno = [m for m in turno if not (
+                                m.get("role") == "system"
+                                and str(m.get("content", "")).startswith("RASCUNHO RETIDO"))]
+                            turno.append({"role": "system", "content": (
+                                "RASCUNHO RETIDO (não foi entregue ao Vitor; ele não respondeu nada): "
+                                + texto_do_turno[:1500])})
                         cobranca = trabalho_codigo.mensagem_de_cobranca(ident_codigo)
                         instrucao_continuacao = (
                             "O rascunho foi retido: a tarefa ainda não terminou e pode avançar. "
@@ -6405,6 +6434,10 @@ def conversar_com_ferramentas(
                             texto_emitido.clear()
                             _avisar_progresso(on_progresso, "descartar_rascunho")
                         forcadas += 1
+                        if texto_do_turno.strip():
+                            ultimo_rascunho_retido = texto_do_turno
+                        print(f"[MODELO] volta {volta + 1}: rascunho retido pela revisão "
+                              f"({forcadas}/{RETENCOES_MAXIMAS_RESPOSTA}, desfecho={revisao.get('desfecho')})")
                         volta += 1
                         continue
             else:

@@ -184,14 +184,25 @@ class OrcamentoAgente:
         self._inventarios = 0
         self.ultimo_marco = self.ultima_atividade
         self.aguardando = False
+        self._restauradas: set = set()
+        self._reencontros = 0
 
     def registrar(self, evidencias, *, aguardando=False, sucesso=True):
         novas = set(evidencias).difference(self.vistas)
+        # Numa retomada, rever o estado já conhecido ("confira o estado atual
+        # antes de repetir") é o que foi pedido. Os primeiros reencontros com
+        # evidências restauradas não contam como tentativa repetida.
+        reencontro = bool(evidencias) and not novas and self._reencontros > 0 and set(evidencias) <= self._restauradas
+        if reencontro:
+            self._reencontros -= 1
         self.vistas.update(dict.fromkeys(novas))
         # Um erro novo ajuda no diagnóstico, mas não prova avanço. Sem esta
         # distinção, falhas diferentes renovavam o orçamento para sempre.
         agora = self.clock()
         avancou = bool(novas and sucesso)
+        if reencontro:
+            self.ultima_atividade = agora
+            return False
         if avancou:
             self.ultima_evidencia = agora
         espera_valida = aguardando and (
@@ -283,10 +294,14 @@ class OrcamentoAgente:
             # Restaurar sem_avanco perto do limite fazia a tarefa pausar de
             # novo logo nos primeiros passos. As evidências já vistas seguem
             # restauradas, então repetir o mesmo resultado continua sem contar.
-            self.vistas.update(dict.fromkeys(
+            restauradas = [
                 bytes.fromhex(ident) for ident in dados.get("evidencias", [])[-256:]
-                if isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{64}", ident)
-            ))
+                if isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{64}", ident)]
+            self.vistas.update(dict.fromkeys(restauradas))
+            self._restauradas = set(restauradas)
+            # Folga para reconferir o caminho já feito; limitada para que um
+            # laço de repetição de verdade ainda pare.
+            self._reencontros = min(len(self._restauradas), self.repeticoes)
             return
 
         # Até a versão anterior, as últimas ações tinham os argumentos

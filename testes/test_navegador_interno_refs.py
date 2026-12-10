@@ -207,3 +207,34 @@ def test_analise_da_captura_e_tecnica_e_recebe_o_contexto(monkeypatch):
     assert r.ok and "Wikipédia" in r.texto
     assert "pt.wikipedia.org" in pedidos["c"] and "segundo site do teste" in pedidos["c"]
     assert "Não julgue" in pedidos["c"]
+
+
+def test_voltar_pula_pagina_que_so_redireciona():
+    """Wikipédia: index.php?search= redireciona; voltar parecia não fazer nada."""
+    import http.server, threading, functools, tempfile, pathlib
+    sync_api = pytest.importorskip("playwright.sync_api")
+    pasta = pathlib.Path(tempfile.mkdtemp())
+    (pasta / "artigo.html").write_text("<title>Artigo</title>", encoding="utf-8")
+    (pasta / "busca.html").write_text("<title>busca</title><script>setTimeout(()=>location.href='resultado.html',30)</script>", encoding="utf-8")
+    (pasta / "resultado.html").write_text("<title>Resultados</title>", encoding="utf-8")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+        http.server.SimpleHTTPRequestHandler, directory=str(pasta)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}/"
+    try:
+        with sync_api.sync_playwright() as p:
+            try:
+                contexto = p.chromium.launch_persistent_context(tempfile.mkdtemp(), headless=True)
+            except Exception as erro:
+                pytest.skip(f"Chromium indisponível: {erro}")
+            pagina = contexto.pages[0]
+            pagina.goto(base + "artigo.html")
+            pagina.goto(base + "busca.html?search=Teyvat")
+            pagina.wait_for_url("**/resultado.html")
+            navegador_interno._navegar_historico(contexto, pagina, -1)
+            assert pagina.title() == "Artigo"
+            navegador_interno._navegar_historico(contexto, pagina, 1)
+            assert pagina.title() in {"Resultados", "busca"}
+            contexto.close()
+    finally:
+        srv.shutdown()

@@ -352,6 +352,54 @@ def _preencher(pagina, campo, valor: str) -> None:
     campo.fill(valor, timeout=4000)
 
 
+def _sem_fragmento(url: str) -> str:
+    return (url or "").split("#", 1)[0]
+
+
+def _navegar_historico(contexto, pagina, passo: int) -> None:
+    """Voltar/avançar pulando entradas que só redirecionam para a página atual."""
+    sessao = contexto.new_cdp_session(pagina)
+    try:
+        historico = sessao.send("Page.getNavigationHistory")
+        entradas, atual = historico["entries"], historico["currentIndex"]
+        aqui = _sem_fragmento(entradas[atual]["url"]) if 0 <= atual < len(entradas) else _sem_fragmento(pagina.url)
+        alvo = atual + passo
+        # Pula vizinhos que são a mesma página ou que levaram a ela (o
+        # redirecionamento por script fica no histórico como entrada própria).
+        while 0 <= alvo < len(entradas):
+            vizinho = entradas[alvo]
+            seguinte = entradas[alvo - passo] if 0 <= alvo - passo < len(entradas) else None
+            levou_aqui = (seguinte is not None and alvo - passo == atual
+                          and seguinte.get("transitionType") == "link"
+                          and passo < 0 and _sem_fragmento(vizinho["url"]) != aqui
+                          and _so_redireciona(vizinho))
+            if _sem_fragmento(vizinho["url"]) == aqui or levou_aqui:
+                alvo += passo
+                continue
+            break
+        if not 0 <= alvo < len(entradas):
+            return
+        sessao.send("Page.navigateToHistoryEntry", {"entryId": entradas[alvo]["id"]})
+        try:
+            pagina.wait_for_load_state("domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+        _esperar_estabilidade(pagina, 500)
+    finally:
+        try:
+            sessao.detach()
+        except Exception:
+            pass
+
+
+def _so_redireciona(entrada: dict) -> bool:
+    """Entrada de busca/redirecionamento: o título fica vazio, igual à URL ou diz que redireciona."""
+    titulo = (entrada.get("title") or "").strip().lower()
+    url = entrada.get("url") or ""
+    return (not titulo or titulo == url.lower() or titulo.startswith(("redirecionando", "redirecting", "loading"))
+            or "search=" in url or "/search?" in url or "Especial%3APesquisar" in url)
+
+
 def _esperar_estabilidade(pagina, teto_ms: int = 750) -> None:
     """Espera a página ficar quieta depois de uma ação (no ChatGPT: 100 ms sem mudança, teto 750 ms)."""
     try:
@@ -777,10 +825,15 @@ def _trabalhar() -> None:
                         transmissao["sujo"] = True
                     elif operacao == "abrir":
                         pagina.goto(_url_http(parametros[0]), wait_until="domcontentloaded", timeout=20000)
-                    elif operacao == "voltar":
-                        pagina.go_back(wait_until="domcontentloaded", timeout=15000)
-                    elif operacao == "avancar":
-                        pagina.go_forward(wait_until="domcontentloaded", timeout=15000)
+                    elif operacao in {"voltar", "avancar"}:
+                        # Buscas e logins passam por páginas que redirecionam
+                        # na hora (Wikipédia: index.php?search= -> resultados).
+                        # Voltar uma vez cai nessa página, ela manda de novo
+                        # para onde estávamos e parece que nada mudou. Como o
+                        # Chrome, pula essas entradas: vai direto para a última
+                        # página que não redireciona sozinha.
+                        url_antes = pagina.url
+                        _navegar_historico(contexto, pagina, -1 if operacao == "voltar" else 1)
                     elif operacao == "recarregar":
                         pagina.reload(wait_until="domcontentloaded", timeout=15000)
                     elif operacao == "aguardar":
@@ -967,6 +1020,11 @@ def _trabalhar() -> None:
                             nova_aba or url_antes != pagina.url
                             or assinatura_antes != assinatura_depois
                             or corpo_antes != corpo_depois)
+                    if operacao in {"voltar", "avancar"}:
+                        resultado["mudou"] = pagina.url != url_antes
+                        if not resultado["mudou"]:
+                            resultado["alvo"] = ("não há página " + ("anterior" if operacao == "voltar" else "seguinte")
+                                                 + " no histórico desta aba")
                     if operacao == "snapshot":
                         resultado["url"] = pagina.url
                         resultado["titulo"] = pagina.title()

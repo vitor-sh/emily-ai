@@ -309,10 +309,13 @@ class Motor:
         # primeira visita, mesmo depois de abrir outro site.
         if c.nome in {"navegador_interno_ler", "navegador_interno_ver"} or (
                 c.nome == "navegador_interno_interagir"
-                and c.args().get("acao") in {"mapa", "abas", "aguardar", "rolar"}):
+                and c.args().get("acao") in {"mapa", "abas", "aguardar", "rolar", "voltar",
+                                             "avancar", "recarregar", "tecla"}):
             # Observar de novo vale quando a página é outra. A revisão sozinha
             # falhava: abrir a mesma URL, voltar ou um clique "sem mudança"
-            # não a avançavam, e o mapa de outra página era recusado.
+            # não a avançavam, e o mapa de outra página era recusado. Voltar,
+            # avançar, recarregar e teclas também: dois "voltar" seguidos em
+            # páginas diferentes são dois passos, não uma repetição.
             argumentos = f"{self._revisao_navegador}:{self._pagina_navegador()}:{argumentos}"
         assinatura = (c.nome, argumentos)
         if assinatura not in self.ja_executadas:
