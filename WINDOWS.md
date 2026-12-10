@@ -2,7 +2,8 @@
 
 Guia de manutenção da Emily para Windows 11 (branch `port-windows`). Explica de
 onde vem o código que roda, como testar, compilar e instalar, e quais erros já
-custaram caro. Atualizado em 10/12/2026, versão 1.1.71.
+custaram caro. Atualizado em 10/12/2026, versão 1.1.72 (a primeira publicada da
+fonte única).
 
 `WINDOWS_BUILD.md` descreve o build antigo, feito a partir de um ZIP gerado no
 Fedora. Ele continua valendo para os pré-requisitos e o funcionamento do
@@ -182,8 +183,8 @@ de gravar, o próprio exe importa os módulos (`EMILY_PREFLIGHT`). Se falhar, na
 muda. Cada aplicação guarda um backup em `%LOCALAPPDATA%\Emily\backups\aplicar-local-*`.
 O número da versão não muda até o próximo build.
 
-A 1.1.71 foi compilada do commit `6defcda`, antes de o build gravar o commit.
-Para ela, a primeira vez foi `python aplicar_local.py --base 6defcda --aplicar`.
+Desde a 1.1.72 o build grava o commit sozinho, então `--base` só é necessário
+numa instalação compilada antes disso.
 
 O script recusa e lista como "build" o que não funciona por sobreposição:
 `requirements*.txt`, arquivos `.spec`, `installer/`, `windows-build/`,
@@ -231,8 +232,16 @@ vá gerar depois com outro código.
 
 ## Instalar
 
-Feche a Emily, inclusive o ícone da bandeja, e rode o instalador na pasta
-atual da Emily:
+Feche a Emily, inclusive o ícone da bandeja e o gateway (`Emily.exe --gateway`,
+que roda sem janela). O instalador não consegue fechar o gateway: com
+`/VERYSILENT` ele cancela a instalação e desfaz tudo ("Some applications could
+not be shut down" no log). Para fechar só os processos da Emily:
+
+```powershell
+Get-CimInstance Win32_Process | ? { $_.ExecutablePath -like '*\Emily.exe' } | % { Stop-Process -Id $_.ProcessId -Force }
+```
+
+Depois rode o instalador na pasta atual da Emily:
 
 ```powershell
 dist\installer\Emily-Setup-1.1.72.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="<pasta da Emily instalada>"
@@ -272,6 +281,27 @@ Sinais de problema no laço: `Pausei a tarefa`, `Intervenção automática`,
 ## Publicar
 
 O Vitor testa a versão instalada e só depois pede para publicar. Publicar é um
-push normal em `port-windows`, sem reescrever o histórico. O CI gera a release.
-A Emily, quando termina uma sessão de programação nela mesma, também só publica
-com pedido explícito (`publicar: true` em `programacao_finalizar_emily`).
+push normal em `port-windows`, sem reescrever o histórico. O CI
+(`.github/workflows/windows.yml`) roda o portão de testes Python, os testes da
+extensão e os testes da interface (`node testes/*.js`), compila, ensaia a
+instalação e cria a release `windows-v1.1.<número da execução>` com o
+instalador, o índice e o pacote da atualização por arquivo. A Emily instalada
+oferece **Atualizar e reiniciar** quando vê uma release maior.
+
+Antes do push, rode aqui as três partes dos testes. Se uma delas falhar, o CI
+para antes de criar a release:
+
+```powershell
+.venv-build\Scripts\python testar_windows.py -x -q <arquivos do portão>
+node testes\test_progress_sequence.js   # e os outros da etapa "Testes da interface"
+```
+
+Releases: em 10/12/2026 ficaram só a 1.1.72 e as duas anteriores (1.1.70 e
+1.1.69), para voltar atrás se for preciso. As tags de todas as versões
+continuam no repositório. O atualizador só olha a release mais nova, então
+apagar releases antigas não afeta quem atualiza. O CI não assina o instalador
+enquanto as variáveis `EMILY_SIGNING_*` não estiverem configuradas, e o
+Windows mostra "Editor desconhecido" ao instalar manualmente.
+
+A Emily, quando termina uma sessão de programação nela mesma, também só
+publica com pedido explícito (`publicar: true` em `programacao_finalizar_emily`).
