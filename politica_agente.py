@@ -58,20 +58,6 @@ porque uma tentativa falhou. Não repita trabalho verificado. Cancele ou suspend
 """.strip()
 PROMPT += "\n" + ESCOPO_DO_TURNO + "\n" + CONCLUSAO_POLICY
 
-PESQUISA_DIRETA = """
-Para uma consulta factual simples (data, horário, versão ou preço), use pesquisa rápida,
-com uma consulta específica. Se uma fonte primária atual informa diretamente o dado,
-cite-a e responda. Faça outra busca só se faltar um dado pedido, a fonte não for confiável
-ou houver contradição que mude a resposta. Um horário com fuso explícito pode ser convertido
-sem pesquisar o fuso novamente. Um pedido de horário não pede links de transmissão nem
-verificação de botão. Use o navegador se o usuário pediu uma ação nele ou se um dado
-essencial só está disponível numa página interativa. Ao atingir o limite de buscas,
-responda com os achados e explicite o que ficou incerto. Preserve a pesquisa profunda
-para pedidos que realmente pedem investigação, comparação ou verificação de alto impacto.
-""".strip()
-PROMPT += "\n" + PESQUISA_DIRETA
-
-
 REVISAO_CONCLUSAO = """
 Use um único objeto JSON com desfecho e, se precisar corrigir o rascunho, texto.
 desfecho é continuar, concluido, aguardando_usuario, bloqueado, cancelado ou conversa.
@@ -322,7 +308,7 @@ def _revisar_resposta_tentativa(pedido: str, texto: str, mensagens: list, rota_n
              "Se houver falhas reais, preserve causa, resultados parciais e próximo passo. "
              "Referências a ações anteriores comprovadas não exigem nova execução. "
              "Responda exclusivamente o objeto JSON solicitado, também quando a entrada pede só uma explicação."
-             + "\n" + ESCOPO_DO_TURNO + "\n" + PESQUISA_DIRETA + "\n" + CONCLUSAO_POLICY + "\n" + REVISAO_CONCLUSAO
+             + "\n" + ESCOPO_DO_TURNO + "\n" + CONCLUSAO_POLICY + "\n" + REVISAO_CONCLUSAO
              + (" A tentativa anterior falhou. Retorne um único objeto JSON, sem texto fora do objeto." if limite > 800 else "")},
             {"role": "user", "content": json.dumps(dados, ensure_ascii=False, default=str)}],
             rota_nome=rota_nome, max_tokens=max_tokens, temperatura=0,
