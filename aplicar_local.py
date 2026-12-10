@@ -35,12 +35,11 @@ BACKUPS = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / 
 PASTAS_DADOS = ("web", "static", "img", "assets", "emily-gateway-service",
                 "memoria_unificada", "emily_cloud")
 # Rodam antes do hook ou ficam fora do pacote: só um build novo muda estes.
-SO_NO_BUILD = {
-    "pyi_rhook_emily.py", "emily_bootstrap.py", "emily_acesso_windows.py",
-    "build_emily.py", "build_emily_linux.py", "build_emily_windows.py",
-    "aplicar_local.py", "testar_windows.py", "preparar_windows_fonte.py",
-    "publicar_windows.py", "interface.py",
-}
+SO_NO_BUILD = {"pyi_rhook_emily.py", "emily_bootstrap.py", "emily_acesso_windows.py"}
+# Ferramentas de desenvolvimento: não fazem parte do app instalado.
+FORA_DO_APP = {"build_emily.py", "build_emily_linux.py", "build_emily_windows.py",
+               "aplicar_local.py", "testar_windows.py", "preparar_windows_fonte.py",
+               "publicar_windows.py", "interface.py"}
 EXIGEM_BUILD = ("requirements", ".spec", "installer/", "windows-build/", ".github/")
 
 
@@ -89,7 +88,8 @@ def mudancas(base: str) -> tuple[list[str], list[str], list[str]]:
     aplicar, removidos, build = [], [], []
     for linha in _git("diff", "--name-status", "--no-renames", base, "HEAD").splitlines():
         estado, nome = linha.split("\t", 1)
-        if nome.startswith(("testes/", "tests/", "backups/", "docs/")) or nome.endswith(".md"):
+        if (nome.startswith(("testes/", "tests/", "backups/", "docs/")) or nome.endswith(".md")
+                or nome in FORA_DO_APP or nome == "windows-build/build-local.ps1"):
             continue
         if nome in SO_NO_BUILD or nome.startswith(EXIGEM_BUILD):
             build.append(nome)
