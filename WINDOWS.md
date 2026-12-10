@@ -88,6 +88,21 @@ foram revertidas para o critério do Fedora:
    `RETENCOES_MAXIMAS_RESPOSTA = 3`: depois de 3 cobranças, a resposta sai e a
    Emily diz o que faltou. Teste: `testes/test_retencao_resposta_windows.py`.
 
+### Pesquisa e gateway do Kiro (10/12/2026)
+
+- O gateway do Kiro (`127.0.0.1:20135`) injeta uma ferramenta `web_search` em
+  toda chamada OpenAI. Na revisão de uma resposta, o modelo pesquisava de novo e
+  o gateway devolvia resultados de busca no lugar do JSON: "Não consegui validar
+  minha resposta agora". Agora `llm.ProvedorOpenAI` manda
+  `X-Emily-No-Web-Search: 1` para a porta 20135, e o gateway local
+  (`kiro/routes_openai.py`) pula a injeção quando recebe esse cabeçalho. A
+  Emily pesquisa pela Brave (`pesquisa.py`). Um `git pull` do gateway pode
+  desfazer a parte dele, e então o erro volta.
+- As travas de pesquisa do commit `6472d89` (no máximo 3 buscas por pedido,
+  pesquisa rápida encurtada, "uma fonte basta") foram revertidas para o
+  comportamento do Fedora. Continua só o teto de chamadas da Brave por
+  pesquisa, que protege a cota grátis de cerca de 1.000 chamadas por mês.
+
 Ao mexer no laço, desconfie de qualquer trava nova que conte leituras, consultas
 ou respostas como falta de avanço. Foi esse tipo de trava, empilhado, que
 causou os loops.

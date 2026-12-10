@@ -950,9 +950,14 @@ class ProvedorOpenAI(Provedor):
                 ) from e
             # O pool com keep-alive longo é o que evita o handshake frio a
             # cada turno — ver o comentário de _cliente_http_do_provedor.
+            # O gateway do Kiro injeta uma ferramenta web_search em toda chamada.
+            # A Emily tem pesquisa própria, e a busca injetada fazia a revisão
+            # receber resultados de busca no lugar do JSON (10/12/2026).
+            cabecalhos = ({"X-Emily-No-Web-Search": "1"}
+                          if ":20135" in str(self.base_url) else None)
             self._cliente = OpenAI(
                 base_url=self.base_url, api_key=chave, timeout=self.timeout,
-                http_client=pool,
+                http_client=pool, default_headers=cabecalhos,
             )
             self._pool_do_cliente = pool
             _log(f"provedor '{self.nome}' conectado em {self.base_url}")
