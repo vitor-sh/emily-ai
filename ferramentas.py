@@ -840,6 +840,9 @@ def _executar_estruturado(nome: str, argumentos: dict,
                 exec_args["progresso"] = contexto.get("on_progresso")
             if nome == "aplicar_patch" and dono_confirmado and tem_politica_de_turno:
                 exec_args["aprovar_caminhos"] = _aprovador_de_caminhos(contexto)
+            if nome == "executar_na_tela" and contexto.get("acompanhar_agente_visual"):
+                exec_args["progresso"] = contexto.get("on_progresso")
+                exec_args["_acompanhar"] = True
             if nome == "pesquisar_internet":
                 # Etapas da pesquisa a fundo aparecem no painel de atividade.
                 if callable(contexto.get("on_progresso")):
@@ -4939,11 +4942,20 @@ registrar(Ferramenta(
 ))
 
 
-def _executar_na_tela(objetivo: str) -> str:
+def _executar_na_tela(objetivo: str, progresso=None, _acompanhar: bool = False):
+    """Inicia o agente visual. Num chat, acompanha a tarefa até o fim, passo a passo.
+
+    Como no ChatGPT, a tarefa visual vive dentro da conversa: cada passo aparece
+    na linha da ferramenta, a pergunta do agente vira o cartão de pergunta do
+    chat, e a ferramenta só volta quando a tarefa termina, com o resultado. Aí a
+    Emily responde normalmente. Fora do chat (voz, celular), continua em segundo
+    plano como antes.
+    """
     import agente_ui
     import voz
     antes = agente_ui.estado_agente_ui()
-    resposta = agente_ui.iniciar_agente_ui(objetivo, callback_falar=voz.falar)
+    resposta = agente_ui.iniciar_agente_ui(
+        objetivo, callback_falar=(None if _acompanhar else voz.falar))
     depois = agente_ui.estado_agente_ui()
     iniciou = bool(
         depois.get("objetivo") == (objetivo or "").strip()
@@ -4952,10 +4964,97 @@ def _executar_na_tela(objetivo: str) -> str:
     )
     if not iniciou:
         return recusa(resposta or depois.get("erro") or "Não consegui iniciar o agente visual.")
-    return (resposta or "Comecei a fazer isso na tela.") + (
-        " O agente está trabalhando em segundo plano; não repita a ação."
-    )
+    if not _acompanhar:
+        return (resposta or "Comecei a fazer isso na tela.") + (
+            " O agente está trabalhando em segundo plano; não repita a ação."
+        )
+    return _acompanhar_agente_visual(progresso)
 
+
+def _acompanhar_agente_visual(progresso=None):
+    """Espera o agente visual terminar, mandando cada passo novo como etapa da ferramenta.
+
+    O que o Vitor digita no chat enquanto isso vai direto ao agente, como
+    correção ao vivo ou resposta à confirmação pendente.
+    """
+    import agente_ui
+    try:
+        import modelo
+    except Exception:  # noqa: BLE001
+        modelo = None
+    parar = getattr(modelo, "turno_cancelado", None)
+    try:
+        cid = modelo.web_turno_cid_do_laco() if modelo is not None else ""
+    except Exception:  # noqa: BLE001
+        cid = ""
+    sessao = agente_ui.sessao_agente_ui()
+    ultimo_texto = ""
+    repassadas: list[str] = []
+
+    def etapa(texto: str) -> None:
+        nonlocal ultimo_texto
+        texto = str(texto or "").strip()
+        if not texto or texto == ultimo_texto or not callable(progresso):
+            return
+        ultimo_texto = texto
+        try:
+            progresso("etapa", {"texto": texto[:160], "ferramenta": "executar_na_tela"})
+        except Exception:  # noqa: BLE001 - enfeite nunca derruba a tarefa
+            pass
+
+    def repassar_mensagens_do_vitor() -> None:
+        if not cid:
+            return
+        try:
+            if not modelo.web_turno_pendente(cid):
+                return
+            novas = modelo.web_turno_drenar(cid)
+        except Exception:  # noqa: BLE001
+            return
+        for nova in novas:
+            texto = str(getattr(nova, "texto", nova) or "").strip()
+            if texto and agente_ui.enviar_mensagem_ao_vivo(texto):
+                repassadas.append(texto)
+                etapa("Passei sua mensagem ao agente visual.")
+
+    while True:
+        estado = agente_ui.estado_agente_ui(miniaturas=False)
+        atual = (estado.get("passos") or [{}])[-1]
+        if estado.get("estado") == "aguardando_confirmacao":
+            etapa("Esperando sua resposta: " + str(estado.get("mensagem") or ""))
+        elif atual.get("descricao"):
+            etapa(f"Passo {atual.get('numero')}: {atual.get('descricao')}")
+        elif estado.get("mensagem"):
+            etapa(estado["mensagem"])
+        if not estado.get("ativo"):
+            break
+        if parar is not None and parar.is_set():
+            agente_ui.parar_agente_ui()
+            sessao.aguardar(8.0)
+            return ResultadoFerramenta("O Vitor parou a tarefa; o agente visual foi encerrado.",
+                                       ok=False, mudou=True, erro="cancelado")
+        repassar_mensagens_do_vitor()
+        sessao.aguardar(0.5)
+    final = agente_ui.estado_agente_ui(miniaturas=False)
+    nome = final.get("estado") or "parado"
+    passos = final.get("passos") or []
+    feitos = [p for p in passos if p.get("resultado") == "ok"]
+    linhas = [f"Agente visual terminou: {nome}. {len(feitos)} de {len(passos)} passos deram certo."]
+    if final.get("mensagem"):
+        linhas.append(f"Mensagem do agente: {str(final['mensagem'])[:600]}")
+    if final.get("erro"):
+        linhas.append(f"Erro: {str(final['erro'])[:400]}")
+    historico = [h for h in (final.get("historico") or []) if h][-6:]
+    if historico:
+        linhas.append("Últimos registros:\n" + "\n".join(f"- {h[:200]}" for h in historico))
+    if repassadas:
+        linhas.append("Mensagens do Vitor repassadas ao agente durante a tarefa:\n"
+                      + "\n".join(f"- {m[:200]}" for m in repassadas))
+    linhas.append("Responda ao Vitor com o resultado, em poucas frases. Não chame "
+                  "executar_na_tela de novo para a mesma tarefa sem ele pedir.")
+    ok = nome == "concluido"
+    return ResultadoFerramenta("\n".join(linhas), ok=ok, mudou=bool(feitos),
+                               erro="" if ok else nome)
 
 registrar(Ferramenta(
     nome="executar_na_tela",

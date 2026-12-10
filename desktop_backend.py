@@ -121,6 +121,11 @@ class BackendDesktop:
     def rolar(self, quantidade: int) -> None:
         raise NotImplementedError
 
+    def rolar_em(self, x: int, y: int, quantidade: int) -> None:
+        """Rola com o ponteiro sobre (x, y). Os backends com mouse separado sobrescrevem."""
+        self.mover(x, y, 0.1)
+        self.rolar(quantidade)
+
     def ativar_janela(self, nome: str) -> bool:
         return False
 
@@ -351,11 +356,32 @@ class BackendPyAutoGUI(BackendDesktop):
             self._capturar_monitor()
         return dict(self._ultima_geometria)
 
+    # No Windows o cursor do Vitor não acompanha a Emily: mover não mexe no
+    # mouse real (quem anda é o cursor animado dela) e o clique é um pulo até
+    # o ponto e de volta, num lote só de SendInput. EMILY_AGENTE_UI_MOUSE_REAL=1
+    # volta ao comportamento antigo, com o mouse do sistema percorrendo a tela.
+    _mouse_separado = os.name == "nt" and os.getenv("EMILY_AGENTE_UI_MOUSE_REAL", "0") != "1"
+
     def mover(self, x: int, y: int, duracao: float = 0.0) -> None:
+        if self._mouse_separado:
+            return
         self._py().moveTo(int(x), int(y), duration=max(0.0, float(duracao)))
 
     def clicar(self, x: int, y: int, botao: str = "left", cliques: int = 1) -> None:
+        if self._mouse_separado:
+            import entrada_windows
+            entrada_windows.clicar_e_voltar(int(x), int(y), botao=botao, cliques=cliques)
+            return
         self._py().click(int(x), int(y), clicks=max(1, int(cliques)), button=botao)
+
+    def rolar_em(self, x: int, y: int, quantidade: int) -> None:
+        """Rola sobre um ponto sem deixar o cursor do Vitor lá."""
+        if self._mouse_separado:
+            import entrada_windows
+            entrada_windows.rolar_e_voltar(int(x), int(y), int(quantidade) // 15 or (1 if quantidade > 0 else -1))
+            return
+        self.mover(x, y, 0.1)
+        self.rolar(quantidade)
 
     def digitar(self, texto: str, intervalo: float = 0.0) -> None:
         texto = str(texto)
@@ -383,6 +409,10 @@ class BackendPyAutoGUI(BackendDesktop):
         nome = (nome or "").strip().lower()
         if not nome:
             return False
+        if os.name == "nt":
+            import janelas_windows
+            achadas = janelas_windows.janelas_do_app(nome)
+            return bool(achadas) and janelas_windows.trazer_para_frente(achadas[0].hwnd)
         try:
             janelas = self._py().getAllWindows()
             candidatas = [w for w in janelas if getattr(w, "title", "") and nome in w.title.lower()]
@@ -1058,6 +1088,9 @@ def _abrir_app_portatil(nome: str) -> bool:
     sistema = platform.system().lower()
     if sistema == "linux":
         return _abrir_app_linux(nome)
+    if sistema == "windows":
+        import janelas_windows
+        return janelas_windows.abrir_ou_focar(nome).ok
     mapa = {
         "chrome": "google-chrome", "brave": "brave-browser", "edge": "microsoft-edge",
         "firefox": "firefox", "vscode": "code", "visual studio code": "code",

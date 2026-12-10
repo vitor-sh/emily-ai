@@ -2690,7 +2690,7 @@ class Api:
             self._j._push("status", {"estado": "ocupada", "texto": "Executando na Emily do celular"})
             return cid
         por_voz = origem in {"ptt", "ptt_pc", "ptt_web"}
-        if not em_demo and (origem == "digitado" or por_voz):
+        if not em_demo and (origem in {"digitado", "agente_visual"} or por_voz):
             import estilo_vitor
             estilo_vitor.coletar(texto, "fala" if por_voz else "escrita",
                                 origem if por_voz else "web")
@@ -2721,6 +2721,10 @@ class Api:
             cid = self._j._cid
         if not cid:
             return None
+        if origem == "agente_visual" and not em_demo and estado_turno not in {"adicionada", "andamento"}:
+            # Pedido do botão do agente visual: o turno é de chat normal, com a
+            # dica de fazer a tarefa na tela (consumida no primeiro turno).
+            modelo.marcar_pedido_agente_visual(cid)
         if (por_voz or origem == "retomar") and estado_turno not in {"adicionada", "andamento"}:
             self._j._push("msg", {"autor": "user", "texto": texto, "cid": cid,
                                   "origem_voz": por_voz, "novo_chat": novo_chat})

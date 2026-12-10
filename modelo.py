@@ -2030,8 +2030,12 @@ def decidir_proxima_acao_ui(
         from desktop_backend import descrever_ambiente_desktop
         ambiente_desktop = descrever_ambiente_desktop()
         instrucao_lancador = (
-            "No Windows, use o menu Iniciar ou a busca do sistema quando precisar "
-            "abrir um aplicativo visualmente; não use lançadores Linux/KDE."
+            "No Windows, abrir_app e ativar_janela usam a lista de apps do menu Iniciar: "
+            "dê o nome como aparece lá (Steam, Bloco de notas, Visual Studio Code). Se o "
+            "sistema disser que o nome é ambíguo ou não existe, use \"listar_apps\" com "
+            "um trecho do nome e repita com o nome exato. Não use executar_terminal, "
+            "Win+R nem Start-Process para abrir apps. A janela aberta vira a JANELA ALVO "
+            "e o sistema a traz para a frente antes de cada captura."
             if os.name == "nt" else
             "No Linux/KDE, use o lançador visível ou o atalho Super para procurar "
             "o app; não use instruções de menu Iniciar/Win+R do Windows."
@@ -2209,7 +2213,10 @@ Ações possíveis:
   ou a espera_max vencer. Use em tarefas de acompanhamento ("fica clicando em X sempre que
   aparecer", "espera o download terminar e abre", "aprova os pedidos que forem surgindo").
 - "trocar_janela": descricao (último recurso; só se tiver CERTEZA de que são só duas janelas)
-- "abrir_app": texto (nome do app instalado, ex: brave, steam ou navegador padrão)
+- "abrir_app": texto (nome do app instalado, ex: brave, steam ou navegador padrão). Se já
+  estiver aberto, traz a janela para a frente em vez de abrir outra.
+- "listar_apps": texto (opcional, trecho do nome). Lista as janelas abertas e os apps
+  instalados com o nome exato. Só no Windows.
 - "ferramenta": ferramenta (nome exato do catálogo), argumentos (objeto JSON), descricao.
   Prefira para etapas que não precisam de interação manual; leia o RESULTADO
   da ferramenta no histórico antes de escolher o próximo passo.
@@ -4452,6 +4459,31 @@ _web_turno_novas = []
 _web_turno_sinal = None
 _web_turno_id = None
 _web_turno_andamento = ""
+
+# Pedido mandado pelo botão do agente visual: a conversa nova é normal, mas o
+# primeiro turno já sabe que o Vitor quer a tarefa feita na tela.
+_dica_agente_visual: dict[str, str] = {}
+
+DICA_AGENTE_VISUAL = (
+    "O Vitor mandou este pedido pelo botão do agente visual. Comece dizendo, numa "
+    "frase curta, o que você vai fazer na tela. Depois chame executar_na_tela uma "
+    "vez, com o objetivo completo e concreto. A ferramenta acompanha a tarefa até o "
+    "fim e devolve o resultado. Então responda ao Vitor com um resumo do que foi "
+    "feito, ou explique o problema e pergunte o que ele prefere.")
+
+
+def marcar_pedido_agente_visual(cid: str) -> None:
+    if cid:
+        with _web_turno_lock:
+            _dica_agente_visual[cid] = DICA_AGENTE_VISUAL
+
+
+def _consumir_dica_agente_visual(cid: str) -> str:
+    if not cid:
+        return ""
+    with _web_turno_lock:
+        return _dica_agente_visual.pop(cid, "")
+
 _web_turno_thread = threading.local()
 
 
@@ -5496,6 +5528,9 @@ def conversar_com_ferramentas(
             # O botão de parar também mata o comando que estiver rodando.
             "cancelar_terminal_evento": turno_cancelado,
             "on_progresso": on_progresso,
+            # No chat escrito, a tarefa visual vive dentro da conversa: a
+            # ferramenta acompanha o agente até o fim e a Emily responde depois.
+            "acompanhar_agente_visual": canal == "web",
             "autonomia_experimental": autonomia_experimental_ativa(),
             "on_reconexao": lambda tentativa, limite: _avisar_progresso(
                 on_progresso,
@@ -5516,6 +5551,10 @@ def conversar_com_ferramentas(
     import contexto_chat
     instrucao_extra += "\n\n" + contexto_chat.POLICY
     instrucao_extra += "\n\n" + REGRA_COMENTARIO_PROGRESSO
+    if canal == "web":
+        dica_visual = _consumir_dica_agente_visual(web_turno_cid_do_laco())
+        if dica_visual:
+            instrucao_extra += "\n\n" + dica_visual
     if canal == "voz":
         instrucao_extra += "\n\n" + EMILY_CONTROLE_VOZ_FISH_AUDIO
 

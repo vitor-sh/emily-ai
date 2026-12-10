@@ -401,6 +401,7 @@ const ESTADO = {
   demo: false,
   demoAlternando: false,
   agenteUI: null,
+  origemEnvio: null,
 };
 
 const AGENTE_UI_ESTADOS = {
@@ -583,8 +584,28 @@ function ligarAgenteUI() {
     const campo = $('#agente-ui-objetivo-input');
     const objetivo = campo.value.trim();
     if (!objetivo) { campo.focus(); return; }
-    const resultado = await comandoAgenteUI('agente_ui_iniciar', objetivo);
-    if (resultado?.ok) campo.value = '';
+    // Como no ChatGPT, a tarefa visual vive numa conversa: abre um chat novo
+    // e manda o pedido pelo fluxo normal. A Emily diz o que vai fazer, a
+    // ferramenta mostra cada passo e a resposta final fica registrada.
+    if (ESTADO.remoto) { toast('Desligue o modo celular para usar o agente visual.', 'erro'); return; }
+    if (ESTADO.turnoCid || ESTADO.ocupada) {
+      toast('A Emily ainda está trabalhando. Espere terminar ou pare a tarefa atual.', 'erro');
+      return;
+    }
+    campo.value = '';
+    definirPainelAgenteUI(false);
+    await novaConversa();
+    const entrada = $('#entrada');
+    const rascunho = entrada.value;
+    entrada.value = objetivo;
+    ajustarEntrada();
+    ESTADO.origemEnvio = 'agente_visual';
+    try {
+      await enviar();
+    } finally {
+      ESTADO.origemEnvio = null;
+      if (rascunho && !entrada.value) { entrada.value = rascunho; ajustarEntrada(); }
+    }
   };
   $('#agente-ui-pausar').onclick = () => comandoAgenteUI('agente_ui_pausar');
   $('#agente-ui-retomar').onclick = () => comandoAgenteUI('agente_ui_retomar');
@@ -4560,6 +4581,9 @@ function desenharAnexos() {
 }
 
 async function enviar() {
+  // O painel do agente visual marca a origem do próximo envio (uma vez só).
+  const origem = ESTADO.origemEnvio || 'digitado';
+  ESTADO.origemEnvio = null;
   if (ESTADO.tela === 'inicio' && _sincronizandoInicio) {
     const geracao = _navegacaoGeracao;
     const sincronizacao = _sincronizandoInicio;
@@ -4573,7 +4597,7 @@ async function enviar() {
   }
   const t = $('#entrada');
   const texto = t.value.trim();
-  if (ESTADO.parando || (!texto && !ESTADO.anexos.length)) return;
+  if (ESTADO.parando || (!texto && !(origem === 'digitado' && ESTADO.anexos.length))) return;
   if (perguntaNoComposer('chat')) return responderPerguntaNoComposer('chat', t, texto);
   // A primeira bolha pode montar o chat; depois disso, só o envio ainda
   // visível pode adotar o ID devolvido pela ponte.
@@ -4588,7 +4612,7 @@ async function enviar() {
   const cidOrigem = ESTADO.atual || '';
   const turnoEsperado = complemento ? ESTADO.turnoId : null;
   const requisicaoId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const anexos = ESTADO.anexos.slice();
+  const anexos = origem === 'digitado' ? ESTADO.anexos.slice() : [];
   if (anexos.length) {
     if (ESTADO.enviandoAnexos) return;
     if (!complemento) ESTADO.ultimoPedido = texto;
@@ -4655,8 +4679,8 @@ async function enviar() {
     if (!complemento) { digitando(true); definirOcupada(true); }
     // O enviar() agora devolve o cid da conversa (criado na primeira mensagem)
     // — é ele que ata esta sessão à conversa, pra o ESTADO.atual saber qual é.
-    let cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem, turnoEsperado);
-    if (!cid) cid = await tenta('enviar', texto, false, 'digitado', requisicaoId, cidOrigem, turnoEsperado,
+    let cid = await tenta('enviar', texto, false, origem, requisicaoId, cidOrigem, turnoEsperado);
+    if (!cid) cid = await tenta('enviar', texto, false, origem, requisicaoId, cidOrigem, turnoEsperado,
                                  { __teto: 30000 });
     if (!aindaAqui(geracao)) { recarregarConversas(); return; }
     if (cid?.codigo === 'turno_expirou') {

@@ -235,6 +235,16 @@ class SessaoAgenteUI:
         no_windows_real = os.name == "nt" and type(self.backend).__name__ == "BackendPyAutoGUI"
         self._overlay = None
         self._posicao_cursor: Optional[tuple[int, int]] = None
+        # Janela em que a Emily está trabalhando: vem para a frente antes de cada
+        # captura, como no agente do ChatGPT (activate_window antes de agir).
+        self._janela_alvo = 0
+        self._titulo_alvo = ""
+        # Mouse e teclado do Vitor: separados dos da Emily por ganchos de baixo nível.
+        self._vigia_entrada = None
+        self._entrada_vista = 0
+        if no_windows_real and os.getenv("EMILY_AGENTE_UI_VIGIAR_ENTRADA", "1") != "0":
+            from entrada_windows import VigiaEntrada
+            self._vigia_entrada = VigiaEntrada(ao_esc=self._esc_fisico)
         if no_windows_real:
             from cursor_overlay_windows import CursorOverlayWindows
             if CursorOverlayWindows.disponivel():
@@ -541,6 +551,8 @@ class SessaoAgenteUI:
             self._trocas_janela = 0
             self._apps_lancados.clear()
             self._foco_pendente = False
+            self._janela_alvo = 0
+            self._titulo_alvo = ""
             self._inicio_mono = self._relogio()
             self._ultimo_progresso = self._inicio_mono
             self._contexto_fixo = _contexto_fixo_padrao()
@@ -565,6 +577,9 @@ class SessaoAgenteUI:
         return True
 
     def executar(self) -> dict[str, Any]:
+        if self._vigia_entrada is not None:
+            self._vigia_entrada.iniciar()
+            self._entrada_vista = self._vigia_entrada.contagem()
         try:
             self._mudar_estado("rodando", "Analisando a tela")
             for passo in self._passos():
@@ -580,6 +595,7 @@ class SessaoAgenteUI:
                     break
                 self._consumir_mensagens()
 
+                self._trazer_alvo_para_frente()
                 self._mudar_estado("capturando", f"Capturando a tela ({passo}/{self.max_passos})")
                 try:
                     with self._medir("captura"):
@@ -593,6 +609,8 @@ class SessaoAgenteUI:
                     self._aguarda_progresso_visual = False
                 # A captura crua continua sendo a referência da vigia, do
                 # progresso visual e da auditoria; só o modelo vê as marcas.
+                if self._vigia_entrada is not None:
+                    self._entrada_vista = self._vigia_entrada.contagem()
                 imagem_modelo = self._perceber(imagem)
                 if self._cancelar.is_set():
                     self._encerrar_cancelada()
@@ -679,6 +697,12 @@ class SessaoAgenteUI:
                     self.estado.ultima_acao = descricao
                 self._abrir_passo_painel(passo, tipo, decisao, imagem)
                 self._mudar_estado("executando", descricao)
+                interferencia = self._conferir_entrada_do_vitor()
+                if interferencia:
+                    self._fechar_passo_painel(False, interferencia, decisao)
+                    self._registrar(f"Passo {passo}: {interferencia}")
+                    self._publicar()
+                    continue
                 with self._medir("execucao"):
                     if tipo == "sequencia":
                         sucesso, detalhe = self._executar_sequencia(decisao)
@@ -728,6 +752,8 @@ class SessaoAgenteUI:
             self._cursor.restaurar()
             if self._overlay is not None:
                 self._overlay.encerrar()
+            if self._vigia_entrada is not None:
+                self._vigia_entrada.parar()
             try:
                 self.backend.fechar()
             except Exception:
@@ -1441,6 +1467,58 @@ class SessaoAgenteUI:
             self._mudar_estado("executando", "Executando a ação autorizada")
         return not detalhe, detalhe
 
+    def _usa_janelas_windows(self) -> bool:
+        return os.name == "nt" and type(self.backend).__name__ == "BackendPyAutoGUI"
+
+    def _esc_fisico(self) -> None:
+        """Esc no teclado de verdade: para a tarefa na hora, como no ChatGPT."""
+        if self.estado.ativo:
+            print("[AGENTE_UI] Esc físico: cancelando a tarefa")
+            self._registrar("O Vitor apertou Esc no teclado: tarefa cancelada por ele.")
+            self.cancelar()
+
+    def _conferir_entrada_do_vitor(self) -> str:
+        """Se o Vitor mexeu no mouse ou no teclado desde a captura, espera e manda olhar de novo.
+
+        A captura em que a decisão se baseou pode estar velha: ele pode ter
+        trocado de janela, rolado ou fechado algo. Devolve o motivo, ou "".
+        """
+        vigia = self._vigia_entrada
+        if vigia is None or not vigia.ativo:
+            return ""
+        if vigia.contagem() == self._entrada_vista:
+            return ""
+        self._mudar_estado("rodando", "Esperando você largar o mouse")
+        largou = vigia.esperar_vitor_largar(self._cancelar)
+        self._entrada_vista = vigia.contagem()
+        if not largou:
+            return "o Vitor continua usando o mouse/teclado; a ação foi adiada para não atrapalhar"
+        return ("o Vitor mexeu no mouse ou no teclado depois da captura; a ação não foi feita. "
+                "Olhe a tela nova antes de decidir")
+
+    def _trazer_alvo_para_frente(self) -> None:
+        """Antes de olhar, garante que a janela de trabalho está na frente."""
+        if os.name != "nt" or not self._janela_alvo:
+            return
+        try:
+            import janelas_windows
+            if janelas_windows.janela_em_foco() == self._janela_alvo:
+                return
+            if not janelas_windows.trazer_para_frente(self._janela_alvo):
+                self._registrar(f"A janela '{self._titulo_alvo}' não veio para a frente; "
+                                "confira na captura onde ela está.")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[AGENTE_UI] não consegui trazer a janela alvo: {exc}")
+        # Depois de qualquer troca, a captura e o vigia recomeçam do zero.
+        if self._vigia_entrada is not None:
+            self._entrada_vista = self._vigia_entrada.contagem()
+
+    def _definir_alvo(self, janela: Any) -> None:
+        self._janela_alvo = int(getattr(janela, "hwnd", 0) or 0)
+        self._titulo_alvo = str(getattr(janela, "titulo", "") or "")
+        if self._titulo_alvo:
+            self._contexto_telas.append(f"Trabalhando na janela: {self._titulo_alvo}")
+
     def _mostrar_cursor_em(self, x: Any, y: Any) -> None:
         """Leva o cursor animado até o alvo e espera ele chegar (só no Windows)."""
         if self._overlay is None or x is None or y is None:
@@ -1689,11 +1767,13 @@ class SessaoAgenteUI:
                     self._trocas_janela += 1
                 self.backend.atalho(teclas)
             elif tipo == "rolar":
+                direcao = str(decisao.get("direcao") or "baixo").lower()
+                quantidade = 15 if direcao == "cima" else -15
                 if x is not None and y is not None:
                     self._mostrar_cursor_em(x, y)
-                    self.backend.mover(x, y, 0.1)
-                direcao = str(decisao.get("direcao") or "baixo").lower()
-                self.backend.rolar(15 if direcao == "cima" else -15)
+                    self.backend.rolar_em(x, y, quantidade)
+                else:
+                    self.backend.rolar(quantidade)
             elif tipo == "esperar":
                 ok = self.backend.esperar(float(decisao.get("tempo", 1.5)), self._cancelar)
                 return ok, "cancelada durante a espera" if not ok else ""
@@ -1707,6 +1787,40 @@ class SessaoAgenteUI:
                 self.backend.atalho(("alt", "tab"))
             elif tipo in {"minimizar", "maximizar"}:
                 self.backend.atalho(("win", "down" if tipo == "minimizar" else "up"))
+            elif tipo in {"ativar_janela", "abrir_app"} and self._usa_janelas_windows():
+                # Windows: catálogo do menu Iniciar + janela trazida para a frente.
+                nome = self._nome_app_decidido(texto or str(decisao.get("descricao") or ""))
+                import janelas_windows
+                if tipo == "ativar_janela":
+                    achadas = janelas_windows.janelas_do_app(nome)
+                    if not achadas:
+                        self._foco_pendente = True
+                        return False, (f"não há janela aberta de '{nome}'. Use abrir_app para abrir, "
+                                       "ou listar_apps para ver os nomes exatos")
+                    resultado = janelas_windows.ResultadoAbrir(
+                        janelas_windows.trazer_para_frente(achadas[0].hwnd), "", achadas[0])
+                    resultado.mensagem = (f"'{achadas[0].titulo}' veio para a frente" if resultado.ok else
+                                          f"'{achadas[0].titulo}' existe, mas não veio para a frente")
+                else:
+                    chave = nome.casefold().strip()
+                    if chave in self._apps_lancados and not janelas_windows.janelas_do_app(nome):
+                        return False, (f"'{nome}' já foi aberto nesta tarefa e nenhuma janela apareceu; "
+                                       "olhe a tela antes de pedir de novo")
+                    self._mudar_estado("executando", f"Abrindo {nome}")
+                    resultado = janelas_windows.abrir_ou_focar(nome, cancelar=self._cancelar)
+                    self._apps_lancados.add(chave)
+                if not resultado.ok:
+                    self._foco_pendente = True
+                    return False, resultado.mensagem
+                self._definir_alvo(resultado.janela)
+                self._foco_pendente = False
+                self._historico.append(f"JANELA ALVO: {resultado.mensagem}")
+            elif tipo == "listar_apps":
+                if not self._usa_janelas_windows():
+                    return False, "listar_apps só existe no Windows"
+                import janelas_windows
+                self._resultados_ferramentas.append(
+                    "listar_apps: " + janelas_windows.listar_apps_texto(texto)[:3000])
             elif tipo == "ativar_janela":
                 nome = self._nome_app_decidido(texto or str(decisao.get("descricao") or ""))
                 if not self.backend.ativar_janela(nome):
