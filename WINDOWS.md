@@ -1,0 +1,204 @@
+# Emily no Windows
+
+Guia de manutenção da Emily para Windows 11 (branch `port-windows`). Explica de
+onde vem o código que roda, como testar, compilar e instalar, e quais erros já
+custaram caro. Atualizado em 10/12/2026, versão 1.1.71.
+
+`WINDOWS_BUILD.md` descreve o build antigo, feito a partir de um ZIP gerado no
+Fedora. Ele continua valendo para os pré-requisitos e o funcionamento do
+instalador. Para o resto, use este guia.
+
+## Uma fonte só
+
+O código da Emily do Windows sai inteiro desta pasta. O `Emily.exe` é compilado
+dela pelo PyInstaller, e nada roda por cima do exe instalado.
+
+| O quê | Onde |
+|---|---|
+| Fonte (este repositório) | `%LOCALAPPDATA%\Emily\fonte-github` |
+| Emily instalada | pasta indicada no atalho `Emily.lnk` da área de trabalho |
+| Dados pessoais (memória, agenda, `.env`, conversas) | `%LOCALAPPDATA%\Emily` |
+| Sessões de programação e tarefas pendentes | `%USERPROFILE%\.local\share\emily` |
+| Log ao vivo | `%USERPROFILE%\.emily_log.txt` (gira para `.1` em 5 MB) |
+
+Para saber qual versão está instalada, abra `_internal\windows-release.json` na
+pasta da Emily instalada.
+
+### O que não fazer
+
+- **Não edite os arquivos da Emily instalada.** Até 1.1.70, as correções eram
+  copiadas para `_internal\.emily-python-local\<versão>` e para `.py` soltos em
+  `_internal`, que sobrepunham os módulos do exe. Com isso, três versões
+  diferentes do código rodavam ao mesmo tempo, e a fonte ficou 24 commits atrás
+  do que estava em uso. Hoje toda mudança entra na fonte, e o exe é compilado
+  de novo.
+- **Não crie outra cópia do código.** As pastas `%LOCALAPPDATA%\Emily\fonte`,
+  `%LOCALAPPDATA%\Emily-port-windows-source` e `%LOCALAPPDATA%\Programs\Emily`
+  foram apagadas em 10/12. `editor_interface.destinos()` ainda procura a `fonte`
+  como reserva, caso esta pasta suma.
+
+O mecanismo de sobreposição continua no código: `pyi_rhook_emily._EmilyOverrides`,
+`programacao_emily.preparar_python_local` e `instalacao_local.py`. Ele é usado
+quando a Emily termina uma sessão de programação nela mesma: os arquivos da
+sessão são instalados por cima, para o Vitor testar sem compilar. Isso deve
+durar só até o próximo build. Antes de compilar, confira se essas mudanças
+já estão na fonte. Se a pasta `.emily-python-local` existir na Emily
+instalada, a fonte e o que roda voltaram a divergir.
+
+## Laço do agente
+
+Uma resposta com ferramentas passa por estes módulos:
+
+- `modelo.py`, `conversar_com_ferramentas()`: laço principal. Monta o contexto,
+  chama `llm.chamar_com_ferramentas`, executa as ferramentas, revisa a resposta
+  e decide se continua.
+- `orcamento_agente.py`: decide o que conta como avanço. Para a tarefa depois de
+  8 repetições sem avanço ou 600 s sem atividade.
+- `controle_programacao.py`: fases TRABALHANDO, RECUPERANDO e PAUSADA das tarefas
+  de código. Não existe no Fedora.
+- `laco_ferramentas.py`: executa as ferramentas e barra chamadas idênticas.
+- `contexto_ferramentas.py`: decide quanto do resultado de cada ferramenta volta
+  ao modelo (`recibos_para_modelo`).
+- `trabalho_codigo.py`: pendências de uma tarefa de código ("editou e não
+  testou", plano, diff revisado).
+- `llm.py` e `limites_modelos.py`: provedores, rotas e janela de cada modelo.
+  O provedor vem de `EMILY_PROVEDOR_LLM` no `.env`. No Windows ele é o
+  `omniroute`, servido pelo gateway do Kiro em `127.0.0.1:20135`.
+
+### Correções de 09/12/2026
+
+O GPT 6.2 e até o Opus 5.5 entravam em loop ou pausavam no meio das tarefas, o
+que nunca acontecia no Fedora. As causas foram mudanças feitas pelo Codex. Elas
+foram revertidas para o critério do Fedora:
+
+1. **Leitura não é estagnação.** As travas anti-loop de `controle_programacao.py`
+   e `orcamento_agente.py` contavam leitura e investigação como "sem avanço" e,
+   ao retomar, voltavam a tarefa para a fase de recuperação. Teste:
+   `testes/test_pausa_investigacao_windows.py`.
+2. **O contexto não é podado a cada volta.** `compactar_trilha` rodava em toda
+   volta e o histórico era economizado abaixo do limite, então a Emily esquecia
+   o que tinha lido e lia de novo, sem fim. Agora o contexto só é compactado
+   quando a janela enche. `recibos_para_modelo` passou de 1.200 para 8.000
+   tokens, e `TOKENS_SAIDA_CODIGO` de 8.192 para 32.000, o valor do Fedora.
+   Teste: `testes/test_contexto_esquecimento_windows.py`.
+3. **No máximo 3 respostas retidas.** Quando a Emily rodava o teste num comando
+   combinado (`pytest ... | Select-String`), a pendência "editou e não testou"
+   nunca saía. O portão de `modelo.py` retinha a resposta final para sempre, ela
+   escrevia "chegou vazia" e o controle pausava a tarefa. Hoje,
+   `RETENCOES_MAXIMAS_RESPOSTA = 3`: depois de 3 cobranças, a resposta sai e a
+   Emily diz o que faltou. Teste: `testes/test_retencao_resposta_windows.py`.
+
+Ao mexer no laço, desconfie de qualquer trava nova que conte leituras, consultas
+ou respostas como falta de avanço. Foi esse tipo de trava, empilhado, que
+causou os loops.
+
+## Testes
+
+Rode a partir da raiz do projeto:
+
+```powershell
+python testar_windows.py
+python testar_windows.py testes/test_trabalho_codigo.py -q
+```
+
+`testar_windows.py` desliga a leitura do `.env`, porque os testes não aceitam
+o provedor de verdade, e liga o HOME isolado do `testes/conftest.py`, para os
+testes nunca gravarem nos dados reais. Sem argumentos, ele roda os testes do
+laço do agente.
+
+Falhas conhecidas em 10/12/2026, com o conjunto padrão em 101 aprovados e 6
+falhas:
+
+- `test_retomada_acoes.py::test_checagem_de_rumo_nao_finge_ser_o_vitor` e 4
+  testes de `test_retomada_tarefa.py`: também falham no `port-windows` de antes
+  da unificação.
+- `test_orcamento_agente.py::test_novos_ids_da_trilha_nao_disfarcem_releitura_do_mesmo_turno`:
+  cobra a trava de releitura revertida em 09/12.
+- `test_tarefa_continuacao.py`, fora do conjunto padrão, com 17 falhas: os
+  roteiros desses testes acabam antes de o laço atual terminar, porque o laço
+  agora retém uma resposta a mais. É o comportamento da Emily em uso desde
+  09/12.
+
+Um teste que passa a falhar fora dessa lista é uma regressão.
+
+## Compilar
+
+Pré-requisitos, uma vez só:
+
+- Python 3.13 x64, Inno Setup 6.6 ou mais novo, e `ffmpeg` no PATH
+  (`winget install Gyan.FFmpeg.Essentials`).
+- O instalador offline do WebView2 em
+  `windows-build\MicrosoftEdgeWebView2RuntimeInstallerX64.exe`
+  (<https://go.microsoft.com/fwlink/?linkid=2124701>).
+- Um ambiente só para o build:
+
+```powershell
+py -3.13 -m venv .venv-build
+.venv-build\Scripts\python -m pip install -r requirements-windows.txt
+```
+
+Para cada versão, escolha um número maior que o instalado e rode:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows-build\build-local.ps1 -Versao 1.1.72
+```
+
+O script pede a senha mestra, a mesma da tela de entrada da Emily. Ele copia o
+`.env` de `%LOCALAPPDATA%\Emily` para a raiz durante o build e, no fim, apaga o
+`.env` e o `windows-build\acesso-privado.json`, mesmo se o build falhar. A senha
+só cifra o `.env` dentro do pacote e não vai para o disco. O build valida o exe
+(`EMILY_PREFLIGHT`, `--browser-preflight` e `--gateway-preflight`) e gera
+`dist\installer\Emily-Setup-<versão>.exe`. Na primeira vez ele baixa o Chromium
+do Playwright (cerca de 700 MB) e leva de 15 a 25 minutos.
+
+O CI faz o mesmo build a cada push em `port-windows`
+(`.github/workflows/windows.yml`), com a versão `1.1.<número da execução>`, e
+publica uma release. Por isso, um build local não deve usar um número que o CI
+vá gerar depois com outro código.
+
+## Instalar
+
+Feche a Emily, inclusive o ícone da bandeja, e rode o instalador na pasta
+atual da Emily:
+
+```powershell
+dist\installer\Emily-Setup-1.1.72.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="<pasta da Emily instalada>"
+```
+
+O `[InstallDelete]` do `installer\emily.iss` apaga o `_internal` antigo inteiro,
+incluindo qualquer `.emily-python-local`. Os dados em `%LOCALAPPDATA%\Emily`
+ficam intactos. No fim, o instalador abre a Emily e o gateway.
+
+Antes de instalar, guarde uma cópia da pasta da Emily instalada, em outro
+disco se o C: estiver cheio. Para voltar atrás, feche a Emily e copie a cópia
+de volta.
+
+Depois de instalar, confira:
+
+- a versão em `_internal\windows-release.json`;
+- a linha `===== Emily iniciada` e a linha `[UI] interface web de pé` no log;
+- se a interface e o gateway (porta 5000) respondem.
+
+## Mensagens conhecidas no log
+
+Estas aparecem desde antes da 1.1.71 e não indicam problema no código:
+
+- `[SYNC-DESKTOP] ... ConnectTimeout ... emily-hiucksam.duckdns.org`: a ponte do
+  Fedora está fora do ar.
+- `[CODIGO] sincronia adiada: RuntimeError`: a Oracle (`163.176.97.174:22`) não
+  responde. Essa sincronia gravava na pasta `fonte`, que não existe mais.
+- `[GATEWAY] não consegui iniciar o supervisor`: aparece em todo reinício.
+- `[UI] pet não encontrado: ...sprite_flutuante.py`: o pet procura o script
+  dentro de `_internal`, e o build não o coloca lá.
+- `[NOTIF] ... wdm-lock-chromedriver-win64`: trava antiga em
+  `%USERPROFILE%\.wdm`, deixada em 28/09.
+
+Sinais de problema no laço: `Pausei a tarefa`, `Intervenção automática`,
+`ANTI-LOOP`, `recusando repetição`, `Erro inesperado no laço de ferramentas`.
+
+## Publicar
+
+O Vitor testa a versão instalada e só depois pede para publicar. Publicar é um
+push normal em `port-windows`, sem reescrever o histórico. O CI gera a release.
+A Emily, quando termina uma sessão de programação nela mesma, também só publica
+com pedido explícito (`publicar: true` em `programacao_finalizar_emily`).

@@ -1,5 +1,8 @@
 # Emily no Windows 11: build privado e estado real
 
+> Para manter, testar, compilar e instalar a Emily do Windows hoje, use [WINDOWS.md](WINDOWS.md).
+> Este arquivo descreve o build antigo a partir do ZIP do Fedora.
+
 ## O que este projeto prepara
 
 O build Windows usa a raiz atual de `minha-ia/`, gera `Emily.exe` e um
