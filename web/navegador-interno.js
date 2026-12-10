@@ -103,7 +103,7 @@ function montarNavegadorInterno(palco) {
         <img id="ni-imagem" alt="Página atual do navegador da Emily" draggable="false">
         <span class="ni-cursor" id="ni-cursor" aria-hidden="true" hidden><svg viewBox="0 0 24 24"><path d="M2 2v18l5-4 4 6 3-2-4-6 7-1z"/></svg><i>E</i></span>
         <div class="ni-carregando" id="ni-carregando">Preparando navegador…</div>
-        <div class="ni-vazio" id="ni-vazio" hidden><span class="ni-vazio-marca">E</span><strong>Um espaço só nosso para explorar</strong><p>Pesquise, abra um endereço ou peça para eu investigar um site por aqui.</p></div>
+        <div class="ni-vazio" id="ni-vazio" hidden><span class="ni-vazio-marca">E</span><strong>Um espaço só nosso para explorar</strong><p>Pesquise, abra um endereço ou peça para eu investigar um site por aqui.</p><form class="ni-vazio-busca" id="ni-vazio-busca" autocomplete="off"><span aria-hidden="true">⌕</span><input id="ni-vazio-url" aria-label="Pesquisar ou inserir endereço" placeholder="Pesquisar ou inserir endereço" spellcheck="false"></form></div>
       </div></div>
       <footer class="ni-rodape"><span>O cursor E é da Emily. Clique na página para assumir o controle; clique fora para ela continuar.</span><span class="ni-downloads" id="ni-downloads" hidden></span></footer>
     </section>`;
@@ -112,6 +112,21 @@ function montarNavegadorInterno(palco) {
   const imagem = $ni('#ni-imagem');
   const cursor = $ni('#ni-cursor');
   const url = $ni('#ni-url');
+  // Busca da página de nova aba: não deixa os eventos irem para a página remota
+  // e reaproveita o envio da barra de endereço.
+  const buscaVazia = $ni('#ni-vazio-busca');
+  for (const tipo of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click',
+                      'dblclick', 'keydown', 'keyup', 'keypress', 'wheel', 'contextmenu'])
+    buscaVazia.addEventListener(tipo, e => e.stopPropagation());
+  buscaVazia.onsubmit = e => {
+    e.preventDefault();
+    const campo = $ni('#ni-vazio-url');
+    const termo = campo.value.trim();
+    if (!termo) return;
+    url.value = termo;
+    campo.value = '';
+    $ni('#ni-form').requestSubmit();
+  };
   $ni('#ni-fechar').onclick = () => fecharPainelNavegador();
   let ativo = true, consultando = false, movendo = false, ultimoMove = 0, botaoPressionado = null;
   let controleUsuario = false, ultimoCliqueEmily = 0;
@@ -205,11 +220,17 @@ function montarNavegadorInterno(palco) {
     } catch (e) { status(e.message, true); }
     finally { escolhendoArquivo = false; }
   };
+  const estadoRenderAbas = new WeakMap();
   const renderAbas = abas => {
     const barra = $ni('#ni-abas');
     if (!barra) return;
+    const lista = abas || [];
+    const assinatura = JSON.stringify(lista.map(aba => [aba.indice, !!aba.ativa, aba.titulo, aba.url]));
+    // As consultas de estado não precisam recriar os botões se nada mudou.
+    if (estadoRenderAbas.get(barra) === assinatura) return;
+    estadoRenderAbas.set(barra, assinatura);
     barra.replaceChildren();
-    for (const aba of abas || []) {
+    for (const aba of lista) {
       const item = document.createElement('div');
       item.className = 'ni-aba' + (aba.ativa ? ' ativa' : '');
       const abrir = document.createElement('button');

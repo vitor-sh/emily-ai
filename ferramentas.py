@@ -6757,7 +6757,37 @@ def _navegador_interno_ler():
 def _navegador_interno_interagir(acao: str, alvo: str = "", valor: str = "",
                                  x: int = 0, y: int = 0, indice: int = 0):
     import navegador_interno
-    if acao == "clicar_texto" and alvo:
+    if acao == "mapa":
+        resultado = navegador_interno.comando("snapshot")
+        if not resultado.get("ok"):
+            return _navegador_interno_resultado(resultado)
+        linhas = [f"{resultado.get('titulo', '')} | {resultado.get('url', '')}"]
+        for item in resultado.get("elementos", []):
+            partes = [f"[{item['ref']}] {item.get('tag', '')}"]
+            if item.get("tipo"):
+                partes.append(f"({item['tipo']})")
+            if item.get("nome"):
+                partes.append(json.dumps(item["nome"], ensure_ascii=False))
+            if item.get("href"):
+                partes.append(f"-> {item['href']}")
+            if item.get("marcado"):
+                partes.append("[marcado]")
+            if item.get("fora_da_tela"):
+                partes.append("[fora da tela]")
+            linhas.append(" ".join(partes))
+        if len(linhas) == 1:
+            linhas.append("Nenhum elemento interativo visível.")
+        return consulta("\n".join(linhas))
+    if acao in {"clicar_ref", "preencher_ref"}:
+        try:
+            ref = int(str(alvo).strip().strip("[]"))
+        except (TypeError, ValueError):
+            return recusa("Informe em alvo o número da ref obtido com a ação mapa.")
+        if acao == "clicar_ref":
+            resultado = navegador_interno.comando("clicar_ref", ref)
+        else:
+            resultado = navegador_interno.comando("preencher_ref", ref, valor)
+    elif acao == "clicar_texto" and alvo:
         resultado = navegador_interno.comando("clicar_texto", alvo)
     elif acao == "preencher" and alvo:
         resultado = navegador_interno.comando("preencher", alvo, valor)
@@ -6826,8 +6856,12 @@ registrar(Ferramenta(
 ))
 registrar(Ferramenta(
     nome="navegador_interno_interagir", grupo="geral", aviso="lendo_pagina",
-    descricao=("Interage com a página do navegador interno. Prefira clicar_texto "
-               "ou preencher por seletor CSS; clique por x/y só após VER a página. "
+    descricao=("Interage com a página do navegador interno. Caminho mais rápido: "
+               "use mapa para listar os elementos clicáveis com refs numeradas "
+               "([12] button \"Entrar\"), depois clicar_ref ou preencher_ref com "
+               "alvo = número da ref. Refaça o mapa após a página mudar. "
+               "Alternativas: clicar_texto ou preencher por seletor CSS; "
+               "clique por x/y só após VER a página. "
                "Use abas para listar as abas e o índice para trocar_aba ou "
                "fechar_aba. Se o conteúdo ainda estiver carregando, use aguardar "
                "com valor em segundos (máximo 5), depois leia de novo. "
@@ -6836,8 +6870,8 @@ registrar(Ferramenta(
                "opcional = seletor CSS do input file). Downloads vão para a pasta Downloads. "
                "Confirme o resultado após cada ação importante."),
     propriedades={
-        "acao": {"type": "string", "enum": ["clicar_texto", "preencher", "clicar", "rolar", "tecla", "voltar", "avancar", "recarregar", "aguardar", "abas", "trocar_aba", "nova_aba", "fechar_aba", "enviar_arquivo"]},
-        "alvo": {"type": "string", "description": "Texto visível a clicar ou seletor CSS para preencher"},
+        "acao": {"type": "string", "enum": ["mapa", "clicar_ref", "preencher_ref", "clicar_texto", "preencher", "clicar", "rolar", "tecla", "voltar", "avancar", "recarregar", "aguardar", "abas", "trocar_aba", "nova_aba", "fechar_aba", "enviar_arquivo"]},
+        "alvo": {"type": "string", "description": "Número da ref (clicar_ref/preencher_ref), texto visível a clicar ou seletor CSS para preencher"},
         "valor": {"type": "string", "description": "Texto do campo ou nome de tecla Playwright"},
         "x": {"type": "integer", "description": "Coordenada horizontal da área atual do navegador"},
         "y": {"type": "integer", "description": "Coordenada vertical para clique; distância de rolagem para rolar"},

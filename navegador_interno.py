@@ -32,7 +32,37 @@ _encerrando = False
 _falha_inicio = (0.0, "")
 _usuario_ativo = False
 _revisao_usuario = 0
-SOMENTE_LEITURA = {"estado", "ler", "abas", "info"}
+SOMENTE_LEITURA = {"estado", "ler", "abas", "info", "snapshot"}
+
+# Mapa de elementos interativos com referências numeradas (estilo browser-use /
+# Playwright MCP): a IA age por "ref" em vez de coordenada ou texto.
+JS_SNAPSHOT = r"""() => {
+  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,' +
+    '[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],' +
+    '[role=option],[role=combobox],[role=switch],[contenteditable=""],[contenteditable=true],' +
+    '[onclick],[tabindex]:not([tabindex="-1"])';
+  document.querySelectorAll('[data-emily-ref]').forEach(e => e.removeAttribute('data-emily-ref'));
+  const out = []; let n = 0;
+  for (const e of document.querySelectorAll(sel)) {
+    const r = e.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || e.disabled) continue;
+    const st = getComputedStyle(e);
+    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    if (r.bottom < -innerHeight || r.top > innerHeight * 4) continue;
+    n++; e.setAttribute('data-emily-ref', String(n));
+    const nome = (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder ||
+      e.title || e.getAttribute('alt') || e.name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const item = {ref: n, tag: e.tagName.toLowerCase(), nome};
+    const tipo = e.getAttribute('role') || (e.tagName === 'INPUT' ? e.type : '');
+    if (tipo) item.tipo = tipo;
+    if (e.href) item.href = String(e.href).slice(0, 140);
+    if (e.checked) item.marcado = true;
+    if (r.top < 0 || r.bottom > innerHeight) item.fora_da_tela = true;
+    out.push(item);
+    if (n >= 300) break;
+  }
+  return out;
+}"""
 
 # Quadros do painel: o Chromium manda um JPEG por mudança na tela
 # (Page.startScreencast) e o painel busca pelo HTTP local, sem passar
@@ -591,6 +621,30 @@ def _trabalhar() -> None:
                     elif operacao == "preencher":
                         seletor, valor = parametros
                         pagina.locator(seletor).first.fill(valor, timeout=8000)
+                    elif operacao == "snapshot":
+                        mapa_elementos = pagina.evaluate(JS_SNAPSHOT)
+                    elif operacao == "clicar_ref":
+                        alvo = pagina.locator(f'[data-emily-ref="{int(parametros[0])}"]').first
+                        alvo.scroll_into_view_if_needed(timeout=8000)
+                        url_antes = pagina.url
+                        caixa = alvo.bounding_box()
+                        if caixa and origem == "agente":
+                            x = caixa["x"] + caixa["width"] / 2
+                            y = caixa["y"] + caixa["height"] / 2
+                            pagina.mouse.move(x, y)
+                            cursor_emily = {"x": x, "y": y}
+                            sequencia_clique += 1
+                        nova_aba = alvo.evaluate("e => e.closest('a')?.target === '_blank'")
+                        if nova_aba:
+                            with pagina.expect_popup(timeout=8000) as popup:
+                                alvo.click(timeout=8000)
+                            pagina = popup.value
+                        else:
+                            alvo.click(timeout=8000)
+                    elif operacao == "preencher_ref":
+                        ref, valor = parametros
+                        campo = pagina.locator(f'[data-emily-ref="{int(ref)}"]').first
+                        campo.fill(str(valor), timeout=8000)
                     elif operacao == "enviar_arquivos":
                         caminhos = [str(c) for c in parametros[0]]
                         seletor = str(parametros[1]) if len(parametros) > 1 and parametros[1] else ""
@@ -665,6 +719,13 @@ def _trabalhar() -> None:
                             nova_aba or url_antes != pagina.url
                             or assinatura_antes != assinatura_depois
                             or corpo_antes != corpo_depois)
+                    if operacao == "snapshot":
+                        resultado["url"] = pagina.url
+                        resultado["titulo"] = pagina.title()
+                        resultado["elementos"] = mapa_elementos
+                    elif operacao == "clicar_ref":
+                        resultado["ref"] = int(parametros[0])
+                        resultado["mudou"] = bool(nova_aba or url_antes != pagina.url)
                     if operacao in {"estado", "abas", "info"}:
                         resultado["abas"] = [
                             resumo_aba(i, aba) for i, aba in enumerate(
