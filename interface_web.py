@@ -2425,12 +2425,16 @@ class Api:
                  "mexida": c.get("mexida", 0),
                  "fixada": bool(c.get("fixada")),
                  "arquivada": bool(c.get("arquivada")),
+                 "nao_lida": bool(c.get("nao_lida")),
+                 "ordem_fixa": c.get("ordem_fixa", 0),
                  "pendente": c.get("pendente", False) and not modelo.web_turno_ativo(c.get("id"))}
                 for c in conversas.listar()
                 if c.get("quantas", 0) > 0  # só mostra conversas com conteúdo
             ]
-            # Fixadas no topo; o sort é estável e mantém a ordem por 'mexida'.
-            lista.sort(key=lambda c: not c["fixada"])
+            # Fixadas no topo, na ordem que o Vitor arrastou (sem ordem manual,
+            # pela mais recente); o sort é estável e mantém a ordem por 'mexida'.
+            lista.sort(key=lambda c: (not c["fixada"],
+                                      c["ordem_fixa"] or float("inf") if c["fixada"] else 0))
             return lista
         except Exception as e:  # noqa: BLE001
             _log(f"listar_conversas: {e}")
@@ -2640,6 +2644,61 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log(f"arquivar_conversa: {e}")
             return False
+
+    def marcar_nao_lida(self, cid: str, nao_lida: bool = True) -> bool:
+        if self._demo_ativo():
+            return True
+        try:
+            import conversas
+            return bool(conversas.marcar_nao_lida(str(cid or ""), bool(nao_lida)))
+        except Exception as e:  # noqa: BLE001
+            _log(f"marcar_nao_lida: {e}")
+            return False
+
+    def ordenar_fixadas(self, ids: list) -> bool:
+        if self._demo_ativo():
+            return True
+        try:
+            import conversas
+            return bool(conversas.ordenar_fixadas(list(ids or [])))
+        except Exception as e:  # noqa: BLE001
+            _log(f"ordenar_fixadas: {e}")
+            return False
+
+    def ramificar_conversa(self, cid: str, ate_indice=None) -> str:
+        """Chat novo com a conversa até ali; a original fica intacta."""
+        if self._demo_ativo():
+            return ""
+        try:
+            import conversas
+            indice = ate_indice if isinstance(ate_indice, int) and not isinstance(ate_indice, bool) else None
+            return conversas.ramificar(str(cid or ""), indice) or ""
+        except Exception as e:  # noqa: BLE001
+            _log(f"ramificar_conversa: {e}")
+            return ""
+
+    def conversa_markdown(self, cid: str) -> str:
+        """A conversa visível em Markdown, para copiar."""
+        try:
+            import conversas
+            if self._demo_ativo():
+                import modo_demo
+                mensagens, titulo = modo_demo.abrir_conversa(cid), "Conversa"
+            else:
+                mensagens = conversas.abrir(cid)
+                titulo = next((c.get("titulo") for c in conversas.listar() if c.get("id") == cid), "") or "Conversa"
+            partes = [f"# {titulo}"]
+            for m in mensagens:
+                texto = (m.get("texto") or "").strip()
+                papel = m.get("papel") or m.get("role") or "user"
+                if papel != "user":
+                    texto = _texto_visual_sem_tags_de_voz(texto).strip()
+                if texto:
+                    partes.append(f"**{'Você' if papel == 'user' else 'Emily'}:**\n\n{texto}")
+            return "\n\n".join(partes) if len(partes) > 1 else ""
+        except Exception as e:  # noqa: BLE001
+            _log(f"conversa_markdown: {e}")
+            return ""
 
     def buscar_conversas(self, texto: str) -> list:
         """Busca no conteúdo das mensagens (a sidebar já filtra pelo título)."""
@@ -6272,8 +6331,12 @@ class JanelaEmily:
                 bruto = modelo.chamar_llm_simples(
                     "Dê um título curto para esta conversa, como um nome de chat: de 2 a 4 "
                     "palavras, em português, com a primeira letra maiúscula, sem ponto final, "
-                    "sem aspas, sem emojis e sem explicar nada. Se a mensagem só traz "
-                    "anexos, use o assunto dos anexos. Responda só o título.\n\n"
+                    "sem aspas, sem emojis e sem explicar nada. Nomeie o assunto e o objetivo "
+                    "(ex.: \"Erro no login do Discord\", \"Roteiro de viagem a Lisboa\"); "
+                    "prefira substantivos a verbos no imperativo e nunca use títulos genéricos "
+                    "como \"Conversa\", \"Ajuda\" ou \"Pergunta\". Saudação sem assunto vira "
+                    "\"Conversa casual\". Se a mensagem só traz anexos, use o assunto dos "
+                    "anexos. Responda só o título.\n\n"
                     f"{(primeira or primeira_salva)[:500]}",
                     max_tokens=24,
                     rota=modelo.ROTA_TITULO,

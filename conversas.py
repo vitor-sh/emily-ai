@@ -761,6 +761,8 @@ def listar() -> List[dict]:
              "pendente": _pendencia_e_tarefa(c.get("turno_pendente")),
              "fixada": bool(c.get("fixada")),
              "arquivada": bool(c.get("arquivada")),
+             "nao_lida": bool(c.get("nao_lida")),
+             "ordem_fixa": float(c.get("ordem_fixa") or 0),
              "quantas": len(c.get("mensagens", []))}
             for c in _carregar()["conversas"] if c.get("id")
         ]
@@ -1008,10 +1010,73 @@ def _marcar(cid: str, campo: str, valor: bool) -> bool:
         return True
 
 
+def marcar_nao_lida(cid: str, nao_lida: bool = True) -> bool:
+    """Marca de leitura da lista lateral: só a interface do PC usa."""
+    return _marcar(cid, "nao_lida", nao_lida)
+
+
+def ordenar_fixadas(ids: List[str]) -> bool:
+    """Ordem manual das fixadas (arrastar na lista). Não mexe em 'mexida'."""
+    ordem = [str(i) for i in (ids or []) if isinstance(i, str)][:200]
+    if not ordem:
+        return False
+    with _lock, _bloqueio_entre_processos():
+        mudou = False
+        for posicao, cid in enumerate(ordem, start=1):
+            c = _achar(cid)
+            if c is not None and c.get("fixada") and c.get("ordem_fixa") != posicao:
+                c["ordem_fixa"] = posicao
+                mudou = True
+        if mudou:
+            _salvar()
+        return True
+
+
+def ramificar(cid: str, ate_indice: Optional[int] = None) -> Optional[str]:
+    """Cópia da conversa (até a mensagem ate_indice, inclusive) num chat novo.
+
+    Copia só o caminho ativo das mensagens; versões, tarefa pendente e marcas
+    de organização ficam na original."""
+    with _lock, _bloqueio_entre_processos():
+        dados = _carregar()
+        origem = _achar(cid)
+        if origem is None:
+            return None
+        mensagens = list(origem.get("mensagens", []))
+        if isinstance(ate_indice, int) and not isinstance(ate_indice, bool) and ate_indice >= 0:
+            mensagens = mensagens[:ate_indice + 1]
+        if not mensagens:
+            return None
+        copia = []
+        for m in mensagens:
+            item = {k: v for k, v in m.items()
+                    if k in {"papel", "texto", "quando", "fontes", "anexos", "trilha", "cartao"}}
+            if item.get("texto"):
+                copia.append(json.loads(json.dumps(item, ensure_ascii=False)))
+        if not copia:
+            return None
+        novo = uuid.uuid4().hex[:12]
+        agora = time.time()
+        base = re.sub(r"\s+", " ", str(origem.get("titulo") or "Conversa").strip())
+        dados["conversas"].append({
+            "id": novo,
+            "titulo": (f"Ramo · {base}")[:120],
+            "criada": agora,
+            "mexida": agora,
+            "ramo": 0,
+            "ramificada_de": cid,
+            "mensagens": copia,
+        })
+        _salvar()
+        return novo
+
+
 def fixar(cid: str, fixada: bool = True) -> bool:
     """Fixada fica no topo da lista. Fixar tira do arquivo."""
     if fixada:
         _marcar(cid, "arquivada", False)
+    else:
+        _marcar(cid, "ordem_fixa", False)
     return _marcar(cid, "fixada", fixada)
 
 
@@ -1019,6 +1084,7 @@ def arquivar(cid: str, arquivada: bool = True) -> bool:
     """Arquivada sai da lista principal, mas continua guardada e buscável."""
     if arquivada:
         _marcar(cid, "fixada", False)
+        _marcar(cid, "ordem_fixa", False)
     return _marcar(cid, "arquivada", arquivada)
 
 
@@ -1355,7 +1421,7 @@ def _gravar_externa(cid: str, titulo: str, criada: float, mexida: float,
         }
         # Fixar e arquivar são organização local do PC: o celular não manda
         # esses campos, então a sincronização não pode apagá-los.
-        for campo in ("fixada", "arquivada"):
+        for campo in ("fixada", "arquivada", "nao_lida", "ordem_fixa", "ramificada_de"):
             if atual is not None and atual.get(campo):
                 nova[campo] = atual[campo]
         nova["mensagens"] = _normalizar_externas(mensagens, atual)

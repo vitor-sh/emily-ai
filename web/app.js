@@ -68,7 +68,10 @@ function oficina() {
     nova_conversa: () => 'novo',
     ir_tela_inicial: () => true,
     renomear_conversa: () => true, apagar_conversa: () => true,
-    fixar_conversa: () => true, arquivar_conversa: () => true,
+    fixar_conversa: (id, v) => { const c = conversas.find(x => x.id === id); if (c) { c.fixada = !!v; if (v) c.arquivada = false; } return true; },
+    arquivar_conversa: (id, v) => { const c = conversas.find(x => x.id === id); if (c) { c.arquivada = !!v; if (v) c.fixada = false; } return true; },
+    marcar_nao_lida: (id, v) => { const c = conversas.find(x => x.id === id); if (c) c.nao_lida = !!v; return true; },
+    ordenar_fixadas: () => true, ramificar_conversa: () => '', conversa_markdown: () => '# Conversa',
     buscar_conversas: () => [],
     enviar: () => true, regenerar: () => ({ ok: true, mensagens: [] }), copiar: () => true,
     voz_texto_estado: () => false, voz_texto_definir: ativo => ativo,
@@ -3963,6 +3966,17 @@ function quando(ts) {
   return 'Mais antigas';
 }
 
+function _tempoRelativo(ts) {
+  const d = Math.max(0, (Date.now() / 1000) - (Number(ts) || 0));
+  if (d < 60) return 'agora';
+  if (d < 3600) return `${Math.floor(d / 60)} min`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h`;
+  if (d < 604800) return `${Math.floor(d / 86400)} d`;
+  if (d < 2592000) return `${Math.floor(d / 604800)} sem`;
+  const data = new Date((Number(ts) || 0) * 1000);
+  return data.toLocaleDateString('pt-BR', { day: 'numeric', month: 'short' }).replace('.', '');
+}
+
 let _versaoListaNormal = 0;
 let _versaoListaCode = 0;
 const _unicasPorId = lista => {
@@ -4113,10 +4127,29 @@ function desenharConversas() {
       .filter(c => !ids.has(c.id));
     lista = porTitulo.concat(porConteudo);
     if (_buscaConteudo.termo !== f) buscarNoConteudo(f);
+  } else if (ESTADO.verArquivadas) {
+    lista = ESTADO.conversas.filter(c => c.arquivada);
   } else {
     lista = ESTADO.conversas.filter(c => !c.arquivada);
   }
-  const arquivadas = f ? [] : ESTADO.conversas.filter(c => c.arquivada);
+  const arquivadas = f || ESTADO.verArquivadas ? [] : ESTADO.conversas.filter(c => c.arquivada);
+  ESTADO.ordemVisivel = lista.map(c => c.id);
+
+  if (!f && ESTADO.verArquivadas) {
+    const cab = document.createElement('div');
+    cab.className = 'lista-arquivadas-topo';
+    cab.innerHTML = `<button type="button" class="icone-btn mini" data-voltar title="Voltar às conversas" aria-label="Voltar às conversas">${svg(ICO.volta)}</button>` +
+      `<strong>Arquivadas</strong><small>${lista.length}</small>`;
+    $('[data-voltar]', cab).onclick = () => { ESTADO.verArquivadas = false; desenharConversas(); };
+    alvo.appendChild(cab);
+    if (!lista.length) {
+      const vazio = document.createElement('p');
+      vazio.className = 'vazio-lista';
+      vazio.textContent = 'Nada arquivado.';
+      alvo.appendChild(vazio);
+      return;
+    }
+  }
 
   if (!lista.length && !arquivadas.length) {
     alvo.innerHTML = `<p class="vazio-lista">${f
@@ -4127,7 +4160,7 @@ function desenharConversas() {
 
   let grupoAtual = null;
   lista.forEach((c, i) => {
-    const g = f ? null : (c.fixada ? 'Fixadas' : quando(c.mexida));
+    const g = f || ESTADO.verArquivadas ? null : (c.fixada ? 'Fixadas' : quando(c.mexida));
     if (g && g !== grupoAtual) {
       grupoAtual = g;
       const r = document.createElement('div');
@@ -4138,19 +4171,93 @@ function desenharConversas() {
     alvo.appendChild(linhaConversa(c, i));
   });
 
-  // Arquivadas ficam guardadas, recolhidas no fim da lista.
+  // Arquivadas ficam guardadas numa vista própria, como no ChatGPT.
   if (arquivadas.length) {
     const cab = document.createElement('button');
     cab.type = 'button';
     cab.className = 'grupo-rot grupo-arquivadas';
-    cab.setAttribute('aria-expanded', ESTADO.verArquivadas ? 'true' : 'false');
-    cab.textContent = `Arquivadas (${arquivadas.length}) ${ESTADO.verArquivadas ? '▾' : '▸'}`;
-    cab.onclick = () => { ESTADO.verArquivadas = !ESTADO.verArquivadas; desenharConversas(); };
+    cab.setAttribute('aria-expanded', 'false');
+    cab.innerHTML = `${svg(ICO.arquivar)}<span>Arquivadas</span><small>${arquivadas.length}</small>`;
+    cab.onclick = () => { ESTADO.verArquivadas = true; desenharConversas(); $('#conversas')?.scrollTo?.(0, 0); };
     alvo.appendChild(cab);
-    if (ESTADO.verArquivadas) {
-      arquivadas.forEach((c, i) => alvo.appendChild(linhaConversa(c, lista.length + i)));
-    }
   }
+  _ligarArrasteFixadas(alvo);
+}
+
+/* Estado da linha: tarefa rodando, esperando resposta a um cartão,
+   tarefa pausada ou resposta nova ainda não vista. */
+function _estadoConversa(c) {
+  if (c.id === ESTADO.turnoCid) {
+    const pergunta = typeof _perguntasUsuario !== 'undefined'
+      && [..._perguntasUsuario.values()].some(p => p.origem !== 'code' && p.cid === c.id);
+    return pergunta ? { cls: 'precisa', rot: 'Precisa de resposta' } : { cls: 'rodando', rot: 'Trabalhando' };
+  }
+  if (c.pendente) return { cls: 'pausada', rot: 'Pausada' };
+  if (c.nao_lida && c.id !== ESTADO.atual) return { cls: 'nao-lida', rot: 'Não lida' };
+  return null;
+}
+
+function _menuConversa(c, ancora, linha) {
+  const itens = [
+    { rotulo: c.fixada ? 'Desafixar' : 'Fixar', icone: ICO.alfinete, acao: () => linha._acoes.fixar() },
+    { rotulo: 'Renomear', icone: ICO.lapis, acao: () => linha._acoes.renomear() },
+    { rotulo: c.nao_lida ? 'Marcar como lida' : 'Marcar como não lida', icone: ICO.olho,
+      acao: () => linha._acoes.lida() },
+    { rotulo: 'Ramificar chat', sub: 'Cópia para seguir outro caminho', icone: ICO.refazer,
+      acao: () => linha._acoes.ramificar() },
+    { rotulo: 'Copiar como Markdown', icone: ICO.copiar, acao: () => linha._acoes.copiar() },
+    { rotulo: c.arquivada ? 'Restaurar' : 'Arquivar', icone: ICO.arquivar, acao: () => linha._acoes.arquivar() },
+    { rotulo: 'Apagar', icone: ICO.lixo, classe: 'perigo', acao: () => linha._acoes.apagar() },
+  ];
+  return abrirPop(ancora, itens, { classe: 'pop-conversa' });
+}
+
+/* Fixadas podem ser reordenadas arrastando (só elas, só entre elas). */
+function _ligarArrasteFixadas(alvo) {
+  const linhas = $$('.conv.fixada[draggable="true"]', alvo);
+  if (linhas.length < 2) return;
+  let arrastada = null;
+  linhas.forEach(el => {
+    el.addEventListener('dragstart', e => {
+      arrastada = el; el.classList.add('arrastando');
+      try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', el.dataset.cid); } catch (_) {}
+    });
+    el.addEventListener('dragover', e => {
+      if (!arrastada || arrastada === el) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      el.parentNode.insertBefore(arrastada, e.clientY > r.top + r.height / 2 ? el.nextSibling : el);
+    });
+    el.addEventListener('dragend', async () => {
+      if (!arrastada) return;
+      arrastada.classList.remove('arrastando');
+      arrastada = null;
+      const ids = $$('.conv.fixada', alvo).map(x => x.dataset.cid);
+      const ok = await tenta('ordenar_fixadas', ids);
+      if (!ok) toast('Não consegui salvar a ordem', 'erro');
+      ids.forEach((id, i) => { const c = ESTADO.conversas.find(x => x.id === id); if (c) c.ordem_fixa = i + 1; });
+      await recarregarConversas();
+    });
+  });
+}
+
+/* Toast com "Desfazer" (arquivar). O toast comum some em 2,2 s; este fica 5 s. */
+function toastDesfazer(msg, desfazer) {
+  const caixa = $('#toasts');
+  if (!caixa) return;
+  const el = document.createElement('div');
+  el.className = 'toast toast-acao';
+  el.innerHTML = svg(ICO.check) + `<span>${esc(msg)}</span><button type="button">Desfazer</button>`;
+  let feito = false;
+  const sair = () => {
+    if (!el.isConnected) return;
+    el.classList.add('saindo');
+    el.addEventListener('animationend', () => el.remove(), { once: true });
+    setTimeout(() => el.remove(), 400);
+  };
+  el.querySelector('button').onclick = () => { if (feito) return; feito = true; sair(); desfazer(); };
+  caixa.appendChild(el);
+  setTimeout(sair, 5000);
 }
 
 // Busca no conteúdo das mensagens: atrasa um pouco pra não consultar a
@@ -4171,14 +4278,27 @@ function buscarNoConteudo(termo) {
 
 function linhaConversa(c, i) {
   const el = document.createElement('div');
+  const estado = _estadoConversa(c);
   el.className = 'conv' + (c.id === ESTADO.atual ? ' ativa' : '')
-    + (c.id === ESTADO.turnoCid ? ' executando' : '');
+    + (c.id === ESTADO.turnoCid ? ' executando' : '')
+    + (estado ? ` estado-${estado.cls}` : '');
+  el.dataset.cid = c.id;
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
   if (c.id === ESTADO.turnoCid) el.title = 'A Emily está trabalhando nesta conversa';
   el.style.animationDelay = `${Math.min(i, 8) * 10}ms`;
+  const posicao = (ESTADO.ordemVisivel || []).indexOf(c.id);
   el.innerHTML =
     `<span class="conv-titulo">${esc(c.titulo || 'Conversa nova')}</span>` +
-    (c.pendente ? `<span class="conv-pendente" title="Tarefa interrompida; abra para decidir">${svg(ICO.wifi, 'ico')}</span>` : '') + `
+    (c.pendente ? `<span class="conv-pendente" title="Tarefa interrompida; abra para decidir">${svg(ICO.wifi, 'ico')}</span>` : '') +
+    `<span class="conv-meta">` +
+      (estado ? `<span class="conv-estado conv-estado-${estado.cls}" title="${esc(estado.rot)}">` +
+        `<i aria-hidden="true"></i><span>${estado.cls === 'nao-lida' ? '' : esc(estado.rot)}</span></span>` : '') +
+      `<time class="conv-tempo" title="${esc(new Date((c.mexida || 0) * 1000).toLocaleString('pt-BR'))}">${esc(_tempoRelativo(c.mexida))}</time>` +
+      (posicao >= 0 && posicao < 9 ? `<kbd class="conv-atalho" aria-hidden="true">Ctrl ${posicao + 1}</kbd>` : '') +
+    `</span>
      <span class="conv-acoes">
+       <button class="icone-btn mini" data-menu title="Mais opções" aria-label="Mais opções" aria-haspopup="menu">⋯</button>
        <button class="icone-btn mini${c.fixada ? ' ligado' : ''}" data-fix
          title="${c.fixada ? 'Desafixar' : 'Fixar no topo'}" aria-pressed="${c.fixada ? 'true' : 'false'}">${svg(ICO.alfinete)}</button>
        <button class="icone-btn mini" data-arq
@@ -4186,7 +4306,8 @@ function linhaConversa(c, i) {
        <button class="icone-btn mini" data-ren title="Renomear">${svg(ICO.lapis)}</button>
        <button class="icone-btn mini" data-del title="Apagar">${svg(ICO.lixo)}</button>
      </span>`;
-  if (c.fixada) el.classList.add('fixada');
+  if (c.fixada) { el.classList.add('fixada'); if (!ESTADO.filtro) el.draggable = true; }
+  if (estado) el.setAttribute('aria-label', `${c.titulo || 'Conversa nova'}, ${estado.rot}`);
   if (c.trecho) {
     const t = document.createElement('span');
     t.className = 'conv-trecho';
@@ -4196,33 +4317,82 @@ function linhaConversa(c, i) {
   }
 
   const titulo = $('.conv-titulo', el);
-  el.onclick = e => { if (!e.target.closest('.conv-acoes')) abrirConversa(c.id); };
+  el.onclick = e => { if (!e.target.closest('.conv-acoes') && !el.classList.contains('editando')) abrirConversa(c.id); };
+  el.onkeydown = e => {
+    if (e.target !== el) return;
+    if (e.key === 'Enter') { e.preventDefault(); abrirConversa(c.id); }
+    if (e.key === 'F2') { e.preventDefault(); acoes.renomear(); }
+    if (e.key === 'Delete') { e.preventDefault(); acoes.apagar(); }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); _menuConversa(c, $('[data-menu]', el), el); }
+  };
+  el.oncontextmenu = e => {
+    if (el.classList.contains('editando')) return;
+    e.preventDefault();
+    _menuConversa(c, $('[data-menu]', el), el);
+  };
+  titulo.ondblclick = e => { e.stopPropagation(); acoes.renomear(); };
+  $('[data-menu]', el).onclick = e => { e.stopPropagation(); _menuConversa(c, e.currentTarget, el); };
 
-  $('[data-fix]', el).onclick = async () => {
+  const acoes = el._acoes = {};
+  acoes.fixar = async () => {
     const ok = await tenta('fixar_conversa', c.id, !c.fixada);
     if (!ok) return toast('Não consegui fixar', 'erro');
     toast(c.fixada ? 'Desafixada' : 'Fixada no topo');
     await recarregarConversas();
   };
-  $('[data-arq]', el).onclick = async () => {
-    const ok = await tenta('arquivar_conversa', c.id, !c.arquivada);
+  acoes.arquivar = async () => {
+    const arquivar = !c.arquivada;
+    const ok = await tenta('arquivar_conversa', c.id, arquivar);
     if (!ok) return toast('Não consegui arquivar', 'erro');
-    toast(c.arquivada ? 'Voltou pra lista' : 'Arquivada');
+    if (arquivar) {
+      toastDesfazer('Conversa arquivada', async () => {
+        if (await tenta('arquivar_conversa', c.id, false)) await recarregarConversas();
+        else toast('Não consegui desfazer', 'erro');
+      });
+      if (ESTADO.atual === c.id && !ESTADO.turnoId) voltarAoInicio();
+    } else toast('Restaurada');
     await recarregarConversas();
   };
+  acoes.lida = async () => {
+    const ok = await tenta('marcar_nao_lida', c.id, !c.nao_lida);
+    if (!ok) return toast('Não consegui marcar', 'erro');
+    c.nao_lida = !c.nao_lida;
+    await recarregarConversas();
+  };
+  acoes.ramificar = async () => {
+    const novo = await tenta('ramificar_conversa', c.id, null);
+    if (!novo) return toast('Não consegui ramificar este chat', 'erro');
+    await recarregarConversas();
+    toast('Chat ramificado');
+    abrirConversa(novo);
+  };
+  acoes.copiar = async () => {
+    const md = await tenta('conversa_markdown', c.id);
+    if (!md) return toast('Nada para copiar', 'erro');
+    const ok = await tenta('copiar', md);
+    toast(ok ? 'Conversa copiada em Markdown' : 'Não consegui copiar', ok ? 'ok' : 'erro');
+  };
+  $('[data-fix]', el).onclick = acoes.fixar;
+  $('[data-arq]', el).onclick = acoes.arquivar;
 
   /* Renomear é edição no lugar, não caixa de diálogo: renomear é ação
      leve e abrir modal pra isso é mais cliques do que a coisa vale.
      conversas.renomear() já existia no Python e nunca tinha sido ligada. */
-  $('[data-ren]', el).onclick = () => {
+  $('[data-ren]', el).onclick = acoes.renomear = () => {
+    if (el.classList.contains('editando')) return;
     el.classList.add('editando');
+    el.draggable = false;
     titulo.contentEditable = 'true';
     titulo.focus();
     document.getSelection().selectAllChildren(titulo);
 
+    let terminou = false;
     const fim = async salvar => {
+      if (terminou) return;
+      terminou = true;
       titulo.contentEditable = 'false';
       el.classList.remove('editando');
+      if (c.fixada && !ESTADO.filtro) el.draggable = true;
       const novo = titulo.textContent.trim();
       if (salvar && novo && novo !== c.titulo) {
         await tenta('renomear_conversa', c.id, novo);
@@ -4238,7 +4408,7 @@ function linhaConversa(c, i) {
     titulo.onblur = () => fim(true);
   };
 
-  $('[data-del]', el).onclick = async () => {
+  $('[data-del]', el).onclick = acoes.apagar = async () => {
     const r = await modal({
       titulo: 'Apagar esta conversa?',
       texto: `"${c.titulo || 'Conversa nova'}" sai da lista e não volta.`,
@@ -4289,6 +4459,8 @@ async function abrirConversa(cid) {
   if (pedido !== _navegacaoGeracao || msgs?.bloqueada) return;
   if (!Array.isArray(msgs)) return toast('Não consegui carregar o histórico. Tente abrir o chat novamente.', 'erro');
   ESTADO.atual = cid;
+  const lida = (ESTADO.conversas || []).find(c => c.id === cid);
+  if (lida?.nao_lida) { lida.nao_lida = false; tenta('marcar_nao_lida', cid, false); }
   emilyFecha();
   digitando(false);
   ESTADO.progresso = null;
@@ -5142,6 +5314,12 @@ function atualizarPerguntasUsuario() {
   if (ESTADO.tela === 'code') _codeAtualizarExecucao();
 }
 
+// A linha do chat mostra "Precisa de resposta" enquanto o cartão está aberto.
+function _repintarListaPorPergunta() {
+  if (typeof desenharConversas !== 'function' || typeof _naTelaCode === 'undefined' || _naTelaCode) return;
+  try { desenharConversas(); } catch (_) { /* lista é enfeite aqui */ }
+}
+
 function fecharPerguntaUsuario(id) {
   const p = _perguntasUsuario.get(id);
   if (!p) return;
@@ -5150,6 +5328,7 @@ function fecharPerguntaUsuario(id) {
   p.el.remove();
   _perguntasUsuario.delete(id);
   atualizarPerguntasUsuario();
+  _repintarListaPorPergunta();
   if (focoDentro && perguntaNestaConversa(p)) $(p.origem === 'code' ? '#code-campo' : '#entrada')?.focus();
 }
 
@@ -5288,6 +5467,7 @@ function mostrarPerguntaUsuario(d) {
   const p = { ...d, cid: d.cid || '', origem, el, painel: cartao, atalho, minimizada: false,
     pagina: 0, escolhas: {}, estruturada };
   _perguntasUsuario.set(d.id, p);
+  _repintarListaPorPergunta();
   if (perguntaNestaConversa(p) && !perguntaNoComposer(origem)) _perguntaExpandida = d.id;
   el.append(cartao, atalho);
   area.appendChild(el);
@@ -5625,6 +5805,7 @@ window.Emily = {
             mostrarContinuarTurnoParado(d.cid);
           } else if (!eraAqui && !d.parado && !d.sincronizado) {
             toast('A Emily terminou a tarefa da outra conversa.', 'ok');
+            if (d.cid) tenta('marcar_nao_lida', d.cid, true);
           }
           // Helpers vivem perto do progresso e do composer; o evento pode
           // rodar isolado (testes de restauração) sem eles.
@@ -8361,6 +8542,18 @@ document.addEventListener('drop', async e => {
   if(!adicionarAnexos(resolvidos))toast('Não consegui ler o arquivo arrastado; use o botão de anexos','erro');
 });
 
+/* Segurar Ctrl mostra o número de cada chat (Ctrl+1..9), como no ChatGPT. */
+let _timerAtalhosLista = null;
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Control' || e.repeat) return;
+  clearTimeout(_timerAtalhosLista);
+  _timerAtalhosLista = setTimeout(() => document.body.classList.add('atalhos-visiveis'), 450);
+});
+const _esconderAtalhosLista = () => { clearTimeout(_timerAtalhosLista); document.body.classList.remove('atalhos-visiveis'); };
+document.addEventListener('keyup', e => { if (e.key === 'Control') _esconderAtalhosLista(); });
+window.addEventListener('blur', _esconderAtalhosLista);
+document.addEventListener('keydown', e => { if (e.key !== 'Control') _esconderAtalhosLista(); }, true);
+
 /* Atalhos. Nenhum deles existia na interface antiga. */
 document.addEventListener('keydown', e => {
   if (!$('#modal-player')?.hidden) return;
@@ -8372,6 +8565,13 @@ document.addEventListener('keydown', e => {
     || document.activeElement?.isContentEditable;
 
   if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); novaConversa(); return; }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); novaConversa(); return; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && !_naTelaCode
+      && !['config', 'cloud'].includes(ESTADO.tela)) {
+    const cid = (ESTADO.ordemVisivel || [])[Number(e.key) - 1];
+    if (cid) { e.preventDefault(); abrirConversa(cid); }
+    return;
+  }
   if (e.ctrlKey && e.key.toLowerCase() === 'h' && e.shiftKey) { e.preventDefault(); voltarAoInicio(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === 'b') {
     e.preventDefault();
