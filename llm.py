@@ -1310,6 +1310,7 @@ class FluxoTextoRecuperavel:
                     raise ErroTransporte("episódio de reconexão esgotado") from e
                 self._aguardando_retorno = True
                 continue
+            self._recuperacao.renovar()
             if self._aguardando_retorno:
                 self._aguardando_retorno = False
                 if self._avisar:
@@ -1490,6 +1491,8 @@ class FluxoComFerramentas:
                     self._stream.fechar()
                     raise ErroTransporte("prazo da geração do modelo esgotado")
                 pedaco = self._stream.proximo(timeout=min(restante, self._timeout_leitura))
+                if self._recuperacao is not None:
+                    self._recuperacao.renovar()
                 if self._aguardando_retorno:
                     self._aguardando_retorno = False
                     if self._avisar_reconexao:

@@ -6780,10 +6780,10 @@ def conversar_com_ferramentas(
         if isinstance(erro, contexto_chat.ContextoCheio):
             mensagem = (str(erro) + " O pedido e o histórico continuam disponíveis no chat.")
             aguardando_resposta = False
-            if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
-                _avisar_progresso(on_progresso, "tarefa_pausada")
             historico.append({"role": "assistant", "content": mensagem})
             _avisar_progresso(on_progresso, "erro_modelo", mensagem=mensagem)
+            if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
+                _avisar_progresso(on_progresso, "tarefa_pausada", motivo=mensagem)
             acumulador.descartar()
             if fila_frases:
                 fila_frases.put(mensagem)
@@ -6791,8 +6791,7 @@ def conversar_com_ferramentas(
             return mensagem
         if isinstance(erro, llm.ErroOrcamentoTokens):
             aguardando_resposta = False
-            if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
-                _avisar_progresso(on_progresso, "tarefa_pausada")
+            pausou = bool(_checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior)
             plano = _meta_retomada(motor).get("plano", [])
             feitos = [p.get("passo", "") for p in plano if p.get("estado") == "concluido"]
             pendentes = [p.get("passo", "") for p in plano if p.get("estado") != "concluido"]
@@ -6808,18 +6807,20 @@ def conversar_com_ferramentas(
             acumulador.descartar()
             _avisar_progresso(on_progresso, "descartar_rascunho")
             _avisar_progresso(on_progresso, "erro_modelo", mensagem=resposta)
+            if pausou:
+                _avisar_progresso(on_progresso, "tarefa_pausada", motivo=resposta)
             if fila_frases:
                 fila_frases.put(resposta)
                 fila_frases.put(None)
             return resposta
         print(f"[MODELO] Falha no laço de ferramentas: {erro}")
         aguardando_resposta = False
-        if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
-            _avisar_progresso(on_progresso, "tarefa_pausada")
         conexao = isinstance(erro, (llm.ErroTransporte, llm.ErroLimiteTaxa))
         _avisar_progresso(on_progresso,
                           "erro_conexao" if conexao else "erro_modelo",
                           mensagem=llm.descrever_erro(erro))
+        if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
+            _avisar_progresso(on_progresso, "tarefa_pausada", motivo=llm.descrever_erro(erro))
         parcial = "".join(texto_emitido).strip()
         resposta_erro = (
             (parcial + "\n\n" if parcial else "")
@@ -6839,10 +6840,11 @@ def conversar_com_ferramentas(
             return _encerrar_por_cancelamento(motor, chave_tarefa, turno, ancora_tarefa)
         print(f"[MODELO] Erro inesperado no laço de ferramentas: {type(erro).__name__}: {erro}")
         aguardando_resposta = False
-        if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
-            _avisar_progresso(on_progresso, "tarefa_pausada")
         _avisar_progresso(on_progresso, "erro_modelo",
                           mensagem="A tarefa foi interrompida por um erro interno.")
+        if _checkpoint_da_falha(chave_tarefa, ancora_tarefa, turno, motor) or pendente_anterior:
+            _avisar_progresso(on_progresso, "tarefa_pausada",
+                              motivo="A tarefa foi interrompida por um erro interno.")
         resposta_erro = (
             "A tarefa foi interrompida por um erro interno. "
             + ("Preciso conferir o estado antes de repetir as ações. "

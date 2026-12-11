@@ -31,6 +31,16 @@ class RecuperacaoRede:
         self.tentativas += 1
         return True
 
+    def renovar(self) -> None:
+        """Chegou dado do modelo: a conexão está viva e o prazo recomeça.
+
+        O prazo mede quanto tempo a Emily fica SEM resposta tentando reconectar.
+        Uma geração longa e saudável (respostas de 5 min com contexto grande)
+        não pode gastar esse prazo; antes, aos 300 s, o stream era cortado no
+        meio com "stream ficou 1s sem entregar dados" e a tarefa parava.
+        As tentativas já gastas continuam contando."""
+        self.comeco = self.clock()
+
     def restante(self) -> float:
         return max(0.0, self.segundos - (self.clock() - self.comeco))
 

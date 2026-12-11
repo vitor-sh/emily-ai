@@ -1,0 +1,138 @@
+"""Geração longa e saudável não estoura o prazo de reconexão; falha aparece no chat.
+
+Regressão de 11/12: com contexto grande o modelo levava 2 a 5 min por volta.
+O prazo de 300 s de reconexão contava desde o início da chamada, mesmo com o
+stream entregando dados, e cortava a geração com "stream ficou 1s sem entregar
+dados". A tarefa parava com o botão Continuar e sem erro visível no chat.
+"""
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+import llm
+from recuperacao_rede import RecuperacaoRede
+
+
+class Relogio:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def _pedaco(texto):
+    return SimpleNamespace(choices=[SimpleNamespace(
+        delta=SimpleNamespace(content=texto, tool_calls=None), finish_reason=None)])
+
+
+def test_renovar_recomeca_o_prazo_sem_devolver_tentativas():
+    relogio = Relogio()
+    rec = RecuperacaoRede(10, clock=relogio, max_tentativas=3)
+    assert rec.reservar_tentativa()
+    relogio.t = 9
+    assert rec.restante() == pytest.approx(1)
+    rec.renovar()
+    assert rec.restante() == pytest.approx(10)
+    assert rec.tentativas == 1
+
+
+def test_stream_com_ferramentas_mais_longo_que_o_prazo_termina(monkeypatch):
+    relogio = Relogio()
+    rec = RecuperacaoRede(10, clock=relogio)
+
+    def lento():
+        # 6 pedaços, 4 s entre cada um: 24 s no total, mais que o prazo de 10 s.
+        for i in range(6):
+            relogio.t += 4
+            yield _pedaco(f"parte{i} ")
+
+    fluxo = llm.FluxoComFerramentas(lento())
+    fluxo.configurar_reconexao(lambda: (_ for _ in ()).throw(AssertionError("não deveria reabrir")),
+                               recuperacao=rec, timeout_leitura=60)
+    assert fluxo.quer_ferramenta() is False
+    assert fluxo.texto_integral() == "".join(f"parte{i} " for i in range(6))
+
+
+def test_stream_de_texto_mais_longo_que_o_prazo_termina(monkeypatch):
+    relogio = Relogio()
+    rec = RecuperacaoRede(10, clock=relogio)
+
+    def lento():
+        for i in range(5):
+            relogio.t += 4
+            yield f"t{i}"
+
+    fluxo = llm.FluxoTextoRecuperavel(lento(), lambda: iter([]), rec, timeout_leitura=60)
+    assert "".join(fluxo) == "t0t1t2t3t4"
+
+
+def test_stream_parado_de_verdade_ainda_desiste(monkeypatch):
+    """Sem dados chegando, o prazo continua valendo e a reconexão tem limite."""
+    rec = RecuperacaoRede(0.3)
+    trava = threading.Event()
+
+    def mudo():
+        yield _pedaco("")
+        trava.wait(5)
+        yield _pedaco("tarde demais")
+
+    monkeypatch.setattr(llm, "fechar_pools_http", lambda: None)
+    monkeypatch.setattr(llm, "_espera_backoff", lambda _i: 0)
+    fluxo = llm.FluxoComFerramentas(mudo())
+    fluxo.configurar_reconexao(lambda: (_ for _ in ()).throw(llm.ErroTransporte("fora")),
+                               recuperacao=rec, timeout_leitura=0.2)
+    try:
+        with pytest.raises(llm.ErroTransporte):
+            fluxo.quer_ferramenta()
+            fluxo.texto_integral()
+    finally:
+        trava.set()
+
+
+def test_falha_avisa_o_erro_antes_de_pausar(monkeypatch):
+    import ferramentas
+    import modelo
+
+    monkeypatch.setattr(llm, "chamar_com_ferramentas",
+                        lambda *_a, **_k: (_ for _ in ()).throw(
+                            llm.ErroTransporte("stream interrompido: stream ficou 1s sem entregar dados")))
+    monkeypatch.setattr(ferramentas, "esquemas_com_dominios", lambda *_a, **_k: [])
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda _extra="", **_kw: [])
+    monkeypatch.setattr(modelo, "_promessa_pendente_consumir", lambda: "")
+    monkeypatch.setattr(modelo, "_checkpoint_da_falha", lambda *_a, **_k: True)
+    eventos = []
+    anterior = list(modelo.historico)
+    try:
+        modelo.historico.clear()
+        modelo.conversar_com_ferramentas(
+            "Continua a tarefa", on_progresso=lambda fase, dados: eventos.append((fase, dados)))
+    finally:
+        modelo.historico[:] = anterior
+    fases = [f for f, _ in eventos]
+    assert "erro_conexao" in fases and "tarefa_pausada" in fases
+    assert fases.index("erro_conexao") < fases.index("tarefa_pausada")
+    motivo = dict(eventos)["tarefa_pausada"].get("motivo", "")
+    assert "não voltou" in motivo
+
+
+def test_interface_mostra_o_erro_e_o_motivo_da_pausa(monkeypatch):
+    import conversas
+    import interface_web
+
+    monkeypatch.setattr(conversas, "atualizar_turno_pendente", lambda *_a, **_k: None)
+    janela = interface_web.JanelaEmily.__new__(interface_web.JanelaEmily)
+    janela._cid = "chat-x"
+    janela._turno_cid = "chat-x"
+    janela._turno_lock = threading.Lock()
+    janela._filtro_tags_stream = interface_web._FiltroStreamingTagsDeVoz()
+    enviados = []
+    janela._push = lambda evento, dados: enviados.append((evento, dados))
+    janela.progresso_evento("erro_conexao", {"mensagem": "A conexão caiu"})
+    janela.progresso_evento("tarefa_pausada", {"motivo": "A conexão caiu"})
+    fases = [d["fase"] for e, d in enviados if e == "progresso"]
+    assert fases == ["erro_conexao", "tarefa_pausada"]
+    assert janela._turno_parado is True
