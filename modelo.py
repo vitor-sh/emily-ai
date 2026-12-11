@@ -5337,14 +5337,36 @@ def _turno_editou_codigo(motor) -> bool:
 _FERRAMENTAS_DE_CODIGO = frozenset({"ler_arquivo", "ler_arquivos", "editar_arquivo", "processo_ler",
                                     "aplicar_patch", "revisar_mudancas", "atualizar_plano"})
 _ORDEM_RACIOCINIO = ("desligado", "minimo", "normal", "baixo", "medio", "alto", "extra_alto", "maximo")
+# Passos que só olham o código. Depois deles o modelo escolhe a próxima
+# leitura ou o próximo comando, o que não pede raciocínio alto. Em 11/12, com
+# alto, cada um desses passos pensava 2 a 5 mil tokens (1 a 4 min no Kiro).
+_FERRAMENTAS_DE_EXPLORACAO = frozenset({
+    "ler_arquivo", "ler_arquivos", "buscar_no_projeto", "procurar_no_pc", "processo_ler",
+    "contexto_recuperar", "contexto_ler_mensagem", "executar_terminal",
+    "programacao_status", "programacao_ler", "programacao_buscar", "programacao_listar",
+    "programacao_arquivos", "programacao_diff", "programacao_historico",
+    "programacao_diario", "programacao_executar",
+})
+_CODIGO_DE_SAIDA = re.compile(r"Código de saída: (-?\d+)")
 
 
-def _raciocinio_para_codigo(execucoes, rota_nome: str, forcar_acao: bool = False) -> dict:
+def _passo_de_exploracao(e) -> bool:
+    """Leitura, busca ou comando que terminou bem; falha pede diagnóstico."""
+    if e.nome not in _FERRAMENTAS_DE_EXPLORACAO or not e.resultado.ok:
+        return False
+    codigo = _CODIGO_DE_SAIDA.match(e.resultado.texto or "")
+    return codigo is None or codigo.group(1) == "0"
+
+
+def _raciocinio_para_codigo(execucoes, rota_nome: str, forcar_acao: bool = False,
+                            rodada=None) -> dict:
     """
     Mantém o nível escolhido no Codex local e a promoção legada nas outras rotas.
 
     Nas rotas legadas, a primeira leitura/edição ou ferramenta de programação
-    ainda promove o esforço para alto, respeitando níveis superiores.
+    ainda promove o esforço para alto, respeitando níveis superiores. Quando a
+    última rodada (`rodada`) só explorou, o passo seguinte usa médio no lugar
+    de alto. Extra alto e máximo continuam valendo em todos os passos.
 
     Exceção estrita de recuperação: se a revisão pediu continuação ou uma
     tarefa foi retomada, o Kimi recebe 'baixo' temporariamente para mudar de
@@ -5363,12 +5385,16 @@ def _raciocinio_para_codigo(execucoes, rota_nome: str, forcar_acao: bool = False
     if getattr(cfg, "provedor", "") == "openai" and llm._modelo_codex_local(modelo):
         # O nível explícito cobre tanto buscas simples como refatorações longas.
         return {}
+    nivel = _ORDEM_RACIOCINIO.index(atual) if atual in _ORDEM_RACIOCINIO else -1
+    if nivel > _ORDEM_RACIOCINIO.index("alto"):
+        return {}
+    ultimos = [e for e in rodada or () if not e.escalonou]
+    if ultimos and all(_passo_de_exploracao(e) for e in ultimos):
+        return {"raciocinio": "medio"} if atual == "alto" else {}
     if not any(e.nome in _FERRAMENTAS_DE_CODIGO or e.nome.startswith("programacao_")
                for e in execucoes or () if not e.escalonou):
         return {}
-    if atual in _ORDEM_RACIOCINIO and _ORDEM_RACIOCINIO.index(atual) >= _ORDEM_RACIOCINIO.index("alto"):
-        return {}
-    return {"raciocinio": "alto"}
+    return {} if atual == "alto" else {"raciocinio": "alto"}
 
 
 def _filtrar_bloqueios_temporarios(catalogo, nomes):
@@ -5838,6 +5864,7 @@ def conversar_com_ferramentas(
         abertas_no_foco = set()
         arquivos_do_turno = {arquivo_do_checkpoint} if arquivo_do_checkpoint else set()
         arquivos_relidos = set()
+        ultima_rodada = None
 
         def arquivar_evidencia(mensagens):
             arquivo = contexto_chat.arquivar_verificado(mensagens)
@@ -6103,7 +6130,7 @@ def conversar_com_ferramentas(
             _avisar_progresso(on_progresso, "contexto", **contexto_estado)
             parametros_raciocinio = _raciocinio_para_codigo(
                 motor.execucoes, rota_nome,
-                forcar_acao=bool(forcadas or acao_pendente))
+                forcar_acao=bool(forcadas or acao_pendente), rodada=ultima_rodada)
             if (forcadas or acao_pendente) and parametros_raciocinio.get("raciocinio") == "baixo":
                 print("[MODELO] continuação Kimi: raciocínio baixo temporário para transformar a revisão em ação")
             if sinal_geracao.is_set():
@@ -6582,6 +6609,7 @@ def conversar_com_ferramentas(
             revisao_antes = trabalho_codigo.turno(ident_trabalho).revisao_local
             execucoes = motor.executar(chamadas, antes=_antes, depois=_depois,
                                        parar=turno_cancelado, reavaliar=instrucao_nova)
+            ultima_rodada = execucoes
             bloqueadas = motor.atualizar_bloqueios_temporarios(
                 execucoes, trabalho_local=contexto_de_acao)
             print(f"[TEMPO] volta {volta + 1}: ferramentas rodaram em "

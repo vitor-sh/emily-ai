@@ -210,3 +210,36 @@ def test_raciocinio_sobe_so_quando_vira_codigo(monkeypatch):
     assert m._raciocinio_para_codigo([e('programacao_editar')], 'conversa') == {'raciocinio': 'alto'}
     monkeypatch.setattr(llm, 'rota', lambda nome: N(raciocinio='maximo'))
     assert m._raciocinio_para_codigo([e('editar_arquivo')], 'conversa') == {}  # nunca desce
+
+
+def test_raciocinio_medio_depois_de_so_explorar(monkeypatch):
+    import modelo as m, llm
+    from types import SimpleNamespace as N
+    from ferramentas import ResultadoFerramenta as R
+    def e(nome, texto='ok', ok=True, escalonou=False):
+        return N(nome=nome, escalonou=escalonou, resultado=R(texto=texto, ok=ok, mudou=False))
+    leu = [e('ler_arquivo')]
+    terminal_ok = e('executar_terminal', 'Código de saída: 0\nTempo: 1 s')
+    terminal_falhou = e('executar_terminal', 'Código de saída: 1\nTraceback')
+    editou = e('editar_arquivo')
+
+    monkeypatch.setattr(llm, 'rota', lambda nome: N(raciocinio='alto'))
+    assert m._raciocinio_para_codigo(leu, 'conversa') == {}  # primeira volta
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=leu) == {'raciocinio': 'medio'}
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[terminal_ok]) == {'raciocinio': 'medio'}
+    # Falha pede diagnóstico; edição e mistura com edição voltam ao alto.
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[terminal_falhou]) == {}
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[editou]) == {}
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[terminal_ok, editou]) == {}
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[e('ler_arquivo', ok=False)]) == {}
+    # Turno só de terminal também explora; abrir o catálogo não conta como passo.
+    assert m._raciocinio_para_codigo([terminal_ok], 'conversa', rodada=[terminal_ok]) == {'raciocinio': 'medio'}
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[e('buscar_ferramentas', escalonou=True)]) == {}
+
+    monkeypatch.setattr(llm, 'rota', lambda nome: N(raciocinio='medio'))
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=leu) == {}  # fica no médio
+    assert m._raciocinio_para_codigo(leu, 'conversa', rodada=[editou]) == {'raciocinio': 'alto'}
+
+    for nivel in ('extra_alto', 'maximo'):  # escolha explícita acima de alto vale sempre
+        monkeypatch.setattr(llm, 'rota', lambda nome, n=nivel: N(raciocinio=n))
+        assert m._raciocinio_para_codigo(leu, 'conversa', rodada=leu) == {}
