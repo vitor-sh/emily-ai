@@ -4212,7 +4212,9 @@ function desenharHistorico(msgs) {
         }
         return;
       }
-      const el = autor === 'user' && m.anexos?.length
+      const el = autor === 'user' && m.cartao?.perguntas?.length
+        ? cartaoRespondidoNoChat(m.cartao, { indice: m.indice })
+        : autor === 'user' && m.anexos?.length
         ? mensagemComAnexos(m.texto || '', m.anexos, { indice: m.indice })
         : novaMsg(autor, markdown(texto), { indice: m.indice });
       if (autor === 'emily') {
@@ -4771,13 +4773,28 @@ function atualizarPerguntasUsuario() {
     p.atalho.querySelector('small').textContent = !aqui ? 'Voltar à conversa da tarefa'
       : p.responderNoChat ? 'Enviar no chat responde à pergunta' : 'Abrir cartão';
   }
+  // No chat, o cartão aberto toma o lugar da caixa de texto (como no Codex):
+  // a conversa acima continua visível e não há dois campos competindo.
+  const composer = document.getElementById('composer');
+  const caixa = document.getElementById('composer-caixa');
+  let noComposer = false;
+  for (const p of _perguntasUsuario.values()) {
+    const vai = !!(composer && caixa && p.origem === 'chat' && !p.painel.hidden && perguntaNestaConversa(p));
+    if (vai) {
+      if (p.painel.parentNode !== composer) composer.insertBefore(p.painel, caixa);
+      noComposer = true;
+    } else if (p.painel.parentNode !== p.el) p.el.prepend(p.painel);
+    p.painel.classList.toggle('no-composer', vai);
+  }
+  composer?.classList.toggle('com-pergunta', noComposer);
   if (ESTADO.tela === 'code') _codeAtualizarExecucao();
 }
 
 function fecharPerguntaUsuario(id) {
   const p = _perguntasUsuario.get(id);
   if (!p) return;
-  const focoDentro = p.el.contains(document.activeElement);
+  const focoDentro = p.el.contains(document.activeElement) || p.painel.contains(document.activeElement);
+  p.painel.remove();
   p.el.remove();
   _perguntasUsuario.delete(id);
   atualizarPerguntasUsuario();
@@ -4787,7 +4804,7 @@ function fecharPerguntaUsuario(id) {
 async function enviarRespostaPergunta(p, resposta) {
   if (p.enviando || !_perguntasUsuario.has(p.id)) return false;
   p.enviando = true;
-  const controles = [...p.el.querySelectorAll('button, textarea')];
+  const controles = [...p.el.querySelectorAll('button, textarea, input'), ...p.painel.querySelectorAll('button, textarea, input')];
   controles.forEach(el => { el.disabled = true; });
   try {
     const ok = await tenta('responder_pergunta_usuario', p.id, resposta, p.origem, p.cid);
@@ -4818,6 +4835,43 @@ async function responderPerguntaNoComposer(origem, campo, texto) {
   return true;
 }
 
+// Perguntas do cartão: o formato novo (1 a 3, opções com descrição) e o
+// antigo (uma pergunta, opções em texto) viram a mesma lista.
+function _perguntasDoCartao(d) {
+  const opcao = o => typeof o === 'string' ? { rotulo: o, descricao: '' }
+    : { rotulo: String(o?.rotulo || ''), descricao: String(o?.descricao || '') };
+  if (Array.isArray(d.perguntas) && d.perguntas.length) {
+    return d.perguntas.slice(0, 3).map((q, i) => ({
+      id: String(q?.id || `p${i + 1}`), titulo: String(q?.titulo || ''),
+      pergunta: String(q?.pergunta || ''), secreta: !!q?.secreta,
+      opcoes: (Array.isArray(q?.opcoes) ? q.opcoes : []).slice(0, 4).map(opcao).filter(o => o.rotulo),
+      recomendar: !!q?.recomendar_primeira,
+    }));
+  }
+  return [{ id: 'p1', titulo: '', pergunta: String(d.pergunta || ''), secreta: false,
+    opcoes: (Array.isArray(d.opcoes) ? d.opcoes : []).slice(0, 4).map(opcao).filter(o => o.rotulo),
+    recomendar: !!d.recomendar_primeira }];
+}
+
+// Cartão já respondido, no histórico: uma linha que abre as perguntas e respostas.
+function htmlCartaoRespondido(c) {
+  const lista = Array.isArray(c?.perguntas) ? c.perguntas : [];
+  const n = lista.length;
+  const titulo = c?.pulada ? (n > 1 ? `Pulou ${n} perguntas` : 'Pulou a pergunta')
+    : c?.tipo === 'login' ? 'Pediu sua ajuda no navegador'
+    : n > 1 ? `Perguntou ${n} coisas` : 'Perguntou 1 coisa';
+  const itens = lista.map(q => `<li><span class="cr-pergunta">${q.titulo ? `<b>${esc(q.titulo)}</b>` : ''}${esc(q.pergunta || '')}</span>
+    <span class="cr-resposta${q.resposta ? '' : ' vazia'}">${esc(q.resposta || 'Sem resposta')}</span></li>`).join('');
+  return `<details class="cartao-respondido"><summary>${svg(ICO.chat)}<span>${esc(titulo)}</span>${svg(ICO.seta, 'cr-seta')}</summary>
+    <ul>${itens}</ul>${c?.livre ? `<p class="cr-livre">${esc(c.livre)}</p>` : ''}</details>`;
+}
+
+function cartaoRespondidoNoChat(cartao, opcoes) {
+  const el = novaMsg('user', htmlCartaoRespondido(cartao), opcoes);
+  el?.classList.add('msg-cartao');
+  return el;
+}
+
 function mostrarPerguntaUsuario(d) {
   if (!d?.id || _perguntasUsuario.has(d.id)) return;
   const area = $('#perguntas-usuario') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'perguntas-usuario' }));
@@ -4831,39 +4885,92 @@ function mostrarPerguntaUsuario(d) {
   cartao.setAttribute('aria-labelledby', `pergunta-titulo-${d.id}`);
   const login = d.tipo === 'login';
   const origem = d.origem === 'code' ? 'code' : 'chat';
-  const opcoes = Array.isArray(d.opcoes) ? d.opcoes.slice(0, 4) : [];
+  const perguntas = _perguntasDoCartao(d);
+  const estruturada = Array.isArray(d.perguntas) && d.perguntas.length > 0;
+  const n = perguntas.length;
+  const idc = esc(d.id);
+  const subtitulo = (origem === 'code' ? 'Emily Code · ' : '') + 'Tarefa aguardando' + (n > 1 ? ` · ${n} perguntas` : '');
   cartao.innerHTML = `
     <header class="pergunta-usuario-topo">
-      <span class="pergunta-usuario-icone" aria-hidden="true">${svg(ICO.chat)}</span>
-      <div><strong id="pergunta-titulo-${esc(d.id)}">${login ? 'Preciso que você faça login' : 'Preciso da sua resposta'}</strong>
-        <small>${origem === 'code' ? 'Emily Code · ' : ''}Tarefa aguardando</small></div>
+      <span class="pergunta-usuario-icone" aria-hidden="true">${svg(login ? ICO.globo : ICO.chat)}</span>
+      <div><strong id="pergunta-titulo-${idc}">${login ? 'Preciso que você faça login' : 'Preciso da sua resposta'}</strong>
+        <small>${esc(subtitulo)}</small></div>
+      <div class="pergunta-pager"${n > 1 ? '' : ' hidden'}>
+        <button type="button" class="pergunta-ant" aria-label="Pergunta anterior">‹</button>
+        <span class="pergunta-pos" aria-live="polite">1 de ${n}</span>
+        <button type="button" class="pergunta-prox" aria-label="Próxima pergunta">›</button>
+      </div>
       <button type="button" class="pergunta-minimizar" title="Minimizar pergunta" aria-label="Minimizar pergunta">−</button>
     </header>
     <div class="pergunta-corpo" tabindex="0" aria-label="Pergunta e opções">
-      <div class="pergunta-texto">${esc(d.pergunta || 'Como devo continuar?')}</div>
-      ${login ? '<p>Faça o login no navegador. Não envie senha ou código por aqui.</p>' : ''}
-      ${opcoes.length ? `<div class="pergunta-opcoes" role="group" aria-label="Respostas sugeridas">${opcoes.map((o, i) =>
-        `<button type="button" data-opcao="${i}" class="pergunta-opcao">${esc(o)}${i === 0 && d.recomendar_primeira ? '<small>Recomendada</small>' : ''}</button>`).join('')}</div>` : ''}
+      ${perguntas.map((q, i) => `
+      <section class="pergunta-pagina" data-pagina="${i}"${i ? ' hidden' : ''}>
+        ${q.titulo ? `<span class="pergunta-chip">${esc(q.titulo)}</span>` : ''}
+        <div class="pergunta-texto">${esc(q.pergunta || 'Como devo continuar?')}</div>
+        ${login && i === 0 ? '<p>Faça o login no navegador interno. Não envie senha ou código por aqui.</p>' : ''}
+        ${q.opcoes.length ? `<div class="pergunta-opcoes" role="group" aria-label="Respostas sugeridas">${q.opcoes.map((o, j) =>
+          `<button type="button" data-opcao="${j}" class="pergunta-opcao" style="--i:${j}" aria-pressed="false"><span class="pergunta-num" aria-hidden="true">${j + 1}</span><span class="pergunta-rotulo">${esc(o.rotulo)}${j === 0 && q.recomendar ? '<small>Recomendada</small>' : ''}${o.descricao ? `<span class="pergunta-desc"> ${esc(o.descricao)}</span>` : ''}</span></button>`).join('')}</div>` : ''}
+      </section>`).join('')}
     </div>
     <form class="pergunta-rodape">
-      <label for="pergunta-resposta-${esc(d.id)}">${opcoes.length ? 'Ou escreva sua resposta' : 'Sua resposta'}</label>
-      <textarea id="pergunta-resposta-${esc(d.id)}" rows="2" maxlength="2000" placeholder="Digite aqui…" required></textarea>
+      ${perguntas.map((q, i) => `
+      <div class="pergunta-outra" data-pagina="${i}"${i ? ' hidden' : ''}>
+        <label for="pergunta-resposta-${idc}-${i}">${q.opcoes.length ? 'Outra resposta' : login ? 'Algo que eu precise saber? (opcional)' : 'Sua resposta'}</label>
+        ${q.secreta
+          ? `<input type="password" id="pergunta-resposta-${idc}-${i}" maxlength="2000" autocomplete="off" placeholder="Fica escondida no histórico">`
+          : `<textarea id="pergunta-resposta-${idc}-${i}" rows="2" maxlength="2000" placeholder="${q.opcoes.length ? 'Escreva se nenhuma opção servir…' : 'Digite aqui…'}"></textarea>`}
+      </div>`).join('')}
       <div class="pergunta-usuario-acoes">
-        ${login ? '<button type="button" class="pergunta-ver-nav">Ver navegador</button>' : ''}
+        ${login ? '<button type="button" class="pergunta-ver-nav">Assumir o navegador</button>' : ''}
         <button type="button" class="pergunta-chat">Responder no chat</button>
-        <button type="submit" class="pergunta-enviar">Enviar resposta</button>
+        <span class="pergunta-espaco"></span>
+        ${estruturada ? '<button type="button" class="pergunta-pular" title="A Emily segue com o melhor julgamento dela">Pular</button>' : ''}
+        <button type="button" class="pergunta-voltar" hidden>Voltar</button>
+        <button type="submit" class="pergunta-enviar">${login ? 'Pronto, pode continuar' : n > 1 ? 'Continuar' : 'Enviar resposta'}</button>
       </div>
     </form>`;
   const atalho = document.createElement('button');
   atalho.type = 'button';
   atalho.className = 'pergunta-atalho';
   atalho.innerHTML = `${svg(ICO.chat)}<span><strong>Retomar pergunta</strong><small></small></span>`;
-  const p = { ...d, cid: d.cid || '', origem, el, painel: cartao, atalho, minimizada: false };
+  const p = { ...d, cid: d.cid || '', origem, el, painel: cartao, atalho, minimizada: false,
+    pagina: 0, escolhas: {}, estruturada };
   _perguntasUsuario.set(d.id, p);
   if (perguntaNestaConversa(p) && !perguntaNoComposer(origem)) _perguntaExpandida = d.id;
   el.append(cartao, atalho);
   area.appendChild(el);
-  const campo = cartao.querySelector('textarea');
+  const form = cartao.querySelector('form');
+  const enviarBtn = cartao.querySelector('.pergunta-enviar');
+  const voltarBtn = cartao.querySelector('.pergunta-voltar');
+  const campoDa = i => cartao.querySelector(`.pergunta-outra[data-pagina="${i}"] textarea, .pergunta-outra[data-pagina="${i}"] input`);
+  const paginaEl = i => cartao.querySelector(`.pergunta-pagina[data-pagina="${i}"]`);
+  const irPagina = i => {
+    p.pagina = Math.max(0, Math.min(n - 1, i));
+    cartao.querySelectorAll('[data-pagina]').forEach(x => { x.hidden = Number(x.dataset.pagina) !== p.pagina; });
+    cartao.querySelector('.pergunta-pos').textContent = `${p.pagina + 1} de ${n}`;
+    const ultima = p.pagina === n - 1;
+    if (!login) enviarBtn.textContent = n === 1 ? 'Enviar resposta' : ultima ? 'Enviar respostas' : 'Continuar';
+    voltarBtn.hidden = p.pagina === 0;
+    const escolhida = paginaEl(p.pagina)?.querySelector('[aria-pressed="true"]');
+    (escolhida || paginaEl(p.pagina)?.querySelector('[data-opcao]') || campoDa(p.pagina))?.focus({ preventScroll: true });
+  };
+  const respostaDaPagina = i => {
+    const q = perguntas[i];
+    const livre = campoDa(i)?.value.trim() || '';
+    if (livre) return { resposta: livre, opcao: null };
+    const j = p.escolhas[q.id];
+    return Number.isInteger(j) ? { resposta: q.opcoes[j].rotulo, opcao: j } : null;
+  };
+  const enviarTudo = () => {
+    const respostas = {};
+    perguntas.forEach((q, i) => { const r = respostaDaPagina(i); if (r) respostas[q.id] = r; });
+    if (!Object.keys(respostas).length) {
+      if (!login) { campoDa(p.pagina)?.focus(); return; }
+      respostas[perguntas[0].id] = { resposta: 'Pronto, fiz o que você pediu no navegador.', opcao: null };
+    }
+    if (!estruturada) return enviarRespostaPergunta(p, respostas[perguntas[0].id].resposta);
+    return enviarRespostaPergunta(p, { respostas });
+  };
   const minimizar = (responderNoChat = false) => {
     for (const outra of _perguntasUsuario.values()) {
       if (outra.origem === p.origem && outra.cid === p.cid) {
@@ -4896,24 +5003,68 @@ function mostrarPerguntaUsuario(d) {
   };
   cartao.querySelector('.pergunta-minimizar').onclick = () => minimizar();
   cartao.querySelector('.pergunta-chat').onclick = () => minimizar(true);
-  cartao.querySelectorAll('[data-opcao]').forEach(btn => {
-    btn.onclick = () => enviarRespostaPergunta(p, opcoes[Number(btn.dataset.opcao)]);
+  cartao.querySelector('.pergunta-ant').onclick = () => irPagina(p.pagina - 1);
+  cartao.querySelector('.pergunta-prox').onclick = () => irPagina(p.pagina + 1);
+  voltarBtn.onclick = () => irPagina(p.pagina - 1);
+  cartao.querySelector('.pergunta-pular')?.addEventListener('click', () => enviarRespostaPergunta(p, { pulada: true }));
+  cartao.querySelectorAll('.pergunta-pagina').forEach(pag => {
+    const i = Number(pag.dataset.pagina);
+    const q = perguntas[i];
+    pag.querySelectorAll('[data-opcao]').forEach(btn => {
+      btn.onclick = () => {
+        const j = Number(btn.dataset.opcao);
+        p.escolhas[q.id] = j;
+        pag.querySelectorAll('[data-opcao]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+        const campo = campoDa(i);
+        if (campo) campo.value = '';
+        // Uma pergunta só: a escolha já é a resposta. Com várias, avança
+        // sozinho para a próxima e, na última, deixa o envio a um Enter.
+        if (n === 1) enviarTudo();
+        else if (i < n - 1) setTimeout(() => { if (p.pagina === i) irPagina(i + 1); }, 180);
+        else enviarBtn.focus();
+      };
+    });
   });
-  const form = cartao.querySelector('form');
   form.onsubmit = e => {
     e.preventDefault();
-    if (campo.value.trim()) enviarRespostaPergunta(p, campo.value.trim());
-    else campo.focus();
+    if (p.pagina < n - 1) irPagina(p.pagina + 1);
+    else enviarTudo();
   };
-  cartao.querySelector('.pergunta-ver-nav')?.addEventListener('click', () => abrirPainelNavegador());
+  cartao.querySelector('.pergunta-ver-nav')?.addEventListener('click', () => {
+    // Abre o painel e entrega o controle: o foco na página liga o modo
+    // "Vitor no comando" do navegador interno, e a Emily espera.
+    abrirPainelNavegador();
+    setTimeout(() => document.getElementById('ni-viewport')?.focus(), 60);
+  });
   cartao.onkeydown = e => {
     if (e.isComposing) return;
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); minimizar(); }
-    if (e.target === campo && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault(); form.requestSubmit();
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); minimizar(); return; }
+    if (e.target.matches?.('textarea, input')) {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const opcoes = [...(paginaEl(p.pagina)?.querySelectorAll('[data-opcao]') || [])];
+    if (/^[1-9]$/.test(e.key)) {
+      const btn = opcoes[Number(e.key) - 1];
+      if (btn) { e.preventDefault(); btn.click(); }
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && opcoes.length) {
+      e.preventDefault();
+      const atual = opcoes.indexOf(document.activeElement);
+      const prox = e.key === 'ArrowDown' ? (atual + 1) % opcoes.length
+        : (atual <= 0 ? opcoes.length - 1 : atual - 1);
+      opcoes[prox].focus();
+    } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && n > 1) {
+      e.preventDefault();
+      irPagina(p.pagina + (e.key === 'ArrowRight' ? 1 : -1));
     }
   };
+  const focoLivre = !document.activeElement || document.activeElement === document.body
+    || document.activeElement?.id === 'entrada';
   atualizarPerguntasUsuario();
+  if (focoLivre && !cartao.hidden && cartao.classList.contains('no-composer')) {
+    (cartao.querySelector('[data-opcao]') || campoDa(0))?.focus({ preventScroll: true });
+  }
 }
 
 function emilyCodeEvento(d) {
@@ -5138,7 +5289,8 @@ window.Emily = {
               if (existente) { existente.dataset.indice = String(d.indice); break; }
             }
             const opcoes = { complemento: true, indice: d.indice };
-            if (d.anexos?.length) mensagemComAnexos(d.texto || '', d.anexos, opcoes);
+            if (d.cartao?.perguntas?.length) cartaoRespondidoNoChat(d.cartao, opcoes);
+            else if (d.anexos?.length) mensagemComAnexos(d.texto || '', d.anexos, opcoes);
             else novaMsg(autor, markdown(d.texto), opcoes);
             break;
           }

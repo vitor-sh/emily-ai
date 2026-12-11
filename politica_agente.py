@@ -70,7 +70,9 @@ a frase humana que exige essa ação. Preparação sozinha não é uma conclusã
 aguardando_usuario exige dependencia_humana=true e motivo_parada explicando a decisão
 indispensável, seus efeitos e por que não há parte independente viável. Inclua
 pergunta_ao_usuario com uma pergunta direta para o cartão e, só se houver escolhas reais,
-opcoes_pergunta com até quatro opções. Nunca peça senhas ou códigos. Pedir reconfirmação
+opcoes_pergunta com até três opções curtas, a recomendada primeiro. Nunca peça senhas ou códigos.
+Quando o Vitor puder destravar o impedimento (login, decisão, informação ou ação dele),
+prefira aguardando_usuario com a pergunta a bloqueado. Pedir reconfirmação
 para ações autorizadas ou preferência rotineira não satisfaz esse critério: use continuar.
 bloqueado exige alternativas_esgotadas=true e motivo_parada com impedimento real observado,
 não só uma tentativa que falhou. Se ainda há recuperação viável, use continuar.

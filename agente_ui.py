@@ -2001,9 +2001,18 @@ class SessaoAgenteUI:
                     ok = bool(m.abertas) or "disponíveis" in texto
             elif nome in {"perguntar_usuario_tarefa", "code_perguntar"}:
                 pergunta = str(argumentos.get("pergunta") or "").strip()
+                opcoes = argumentos.get("opcoes")
+                if not pergunta and argumentos.get("perguntas"):
+                    # Formato de várias perguntas: o agente visual mostra a
+                    # primeira com as opções dela (o celular só tem uma).
+                    import perguntas_cartao
+                    lista = perguntas_cartao.normalizar(perguntas=argumentos.get("perguntas"))
+                    if lista:
+                        pergunta = perguntas_cartao.texto_para_celular(lista)
+                        if len(lista) == 1:
+                            opcoes = [o["rotulo"] for o in lista[0]["opcoes"]]
                 if not pergunta:
                     return False, "Pergunta vazia"
-                opcoes = argumentos.get("opcoes")
                 extras = {"opcoes": opcoes, "recomendar_primeira": bool(argumentos.get("recomendar_primeira"))} if opcoes else {}
                 ok, texto = self._perguntar_vitor(pergunta, str(argumentos.get("tipo") or "duvida"), **extras)
                 texto = "Resposta do usuário: " + texto if ok else texto

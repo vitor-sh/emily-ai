@@ -825,6 +825,8 @@ def _executar_estruturado(nome: str, argumentos: dict,
                     except Exception:  # noqa: BLE001
                         aprovar = None
                 exec_args["aprovar"] = aprovar
+            if nome == "perguntar_usuario_tarefa":
+                exec_args["_turno_id"] = str(contexto.get("turno_id") or "")
             if nome == "processo_ler" and callable(instrucao_nova):
                 exec_args["interromper_espera"] = instrucao_nova
             if nome in _ACOES_SESSAO_PROGRAMACAO:
@@ -6773,33 +6775,76 @@ except Exception as e:
 
 # Chromium exclusivo da Emily: funciona sem extensão, sem mover o ponteiro do PC.
 # As mesmas ações aparecem no painel lateral do chat para o usuário acompanhar.
-def _perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", opcoes=None,
-                             recomendar_primeira=False):
+def _perguntar_usuario_tarefa(pergunta: str = "", tipo: str = "duvida", opcoes=None,
+                             recomendar_primeira=False, perguntas=None, _turno_id: str = ""):
     import interface_web
-    extras = {"opcoes": opcoes, "recomendar_primeira": recomendar_primeira} if opcoes else {}
-    resposta = interface_web.perguntar_usuario_tarefa(pergunta, tipo, **extras)
-    if resposta.startswith("Não consegui abrir a pergunta"):
-        return recusa(resposta)
-    return consulta("Resposta do Vitor: " + resposta)
+    import perguntas_cartao
+    tipo = tipo if tipo in {"duvida", "login", "problema"} else "duvida"
+    lista = perguntas_cartao.normalizar(pergunta, opcoes, recomendar_primeira, perguntas)
+    if not lista:
+        return recusa("Escreva a pergunta em 'pergunta' ou em 'perguntas'.")
+    if motivo := perguntas_cartao.avaliar(_turno_id, lista, tipo):
+        return ResultadoFerramenta(texto=motivo, ok=False, mudou=False, erro="pergunta_repetida")
+    extras = {"perguntas": lista} if perguntas else (
+        {"opcoes": opcoes, "recomendar_primeira": recomendar_primeira} if opcoes else {})
+    r = interface_web.perguntar_usuario_tarefa(
+        lista[0]["pergunta"] if not perguntas else "", tipo, detalhado=True, **extras)
+    if not isinstance(r, dict):
+        # Substituto antigo (testes, extensões): só o texto da resposta.
+        r = {"situacao": "respondida", "texto": str(r), "perguntas": lista,
+             "respostas": {}, "livre": str(r)}
+    situacao = r.get("situacao")
+    if situacao == "indisponivel" or str(r.get("texto", "")).startswith("Não consegui abrir a pergunta"):
+        return recusa(r.get("texto") or "Não consegui abrir a pergunta na interface.")
+    if situacao in {"cancelada", "nova_mensagem"}:
+        return consulta(r.get("texto") or "Pergunta cancelada")
+    respostas = r.get("respostas") or {}
+    pulada = situacao == "pulada"
+    perguntas_cartao.registrar(_turno_id, lista, tipo, respostas, pulada=pulada)
+    if pulada:
+        return consulta(perguntas_cartao.TEXTO_PULADA)
+    return consulta(perguntas_cartao.texto_para_o_modelo(
+        lista, respostas, tipo=tipo, livre=r.get("livre") or r.get("texto") or ""))
 
 
 registrar(Ferramenta(
     nome="perguntar_usuario_tarefa", grupo="geral", aviso="perguntar_usuario",
-    descricao=("Pausa a tarefa e abre um cartão de pergunta no chat para o Vitor. "
-               "Use quando faltar uma informação necessária, surgir login, CAPTCHA, "
-               "permissão ou erro que só ele possa resolver. Navegue até o login no painel interno, "
-               "explique o que ele precisa fazer ali e aguarde. Depois da resposta, "
-               "continue do passo em que parou; não presuma que ele resolveu. "
-               "Ofereça opções concretas quando houver escolhas reais; deixe sem opções quando bastar uma resposta livre. "
-               "Nunca peça senhas ou códigos no chat."),
+    descricao=("Pausa a tarefa e abre o cartão de perguntas no chat para o Vitor. Prefira "
+               "perguntar a pausar ou desistir quando uma resposta dele destrava o trabalho: "
+               "decisão real entre caminhos, informação que só ele tem, login, CAPTCHA, QR code "
+               "ou algo que ele precise fazer. Para login, deixe a página aberta no navegador "
+               "interno e use tipo login, dizendo o passo exato; o cartão oferece a ele assumir "
+               "o navegador. Junte no mesmo cartão até 3 perguntas curtas e independentes, cada "
+               "uma com 2 ou 3 opções concretas (rótulo de 1 a 5 palavras e uma frase sobre o "
+               "efeito), a recomendada primeiro com recomendada=true. O cartão sempre aceita uma "
+               "resposta livre. Não use para pedir permissão (as ações já passam pelo cartão de "
+               "aprovação), nem para reconfirmar o que foi pedido, nem para preferências menores: "
+               "nesses casos assuma o mais razoável e diga a suposição. Não repita uma pergunta já "
+               "respondida ou pulada. Se ele pular, siga com o melhor julgamento. Depois da "
+               "resposta, continue do passo em que parou. Nunca peça senhas ou códigos."),
     propriedades={
-        "pergunta": {"type": "string", "description": "O que o Vitor precisa responder ou fazer"},
+        "pergunta": {"type": "string", "description": "Pergunta única (formato simples)"},
         "tipo": {"type": "string", "enum": ["duvida", "login", "problema"]},
         "opcoes": {"type": "array", "items": {"type": "string"},
-                   "description": "Até 4 respostas curtas e distintas (opcional)"},
-        "recomendar_primeira": {"type": "boolean", "description": "Destaca a primeira resposta, sem selecionar por padrão"},
+                   "description": "Formato simples: até 4 respostas curtas e distintas"},
+        "recomendar_primeira": {"type": "boolean", "description": "Formato simples: destaca a primeira resposta"},
+        "perguntas": {
+            "type": "array", "maxItems": 3,
+            "description": "Formato preferido: 1 a 3 perguntas no mesmo cartão",
+            "items": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "Identificador curto, sem espaços"},
+                "titulo": {"type": "string", "description": "Rótulo de até 12 caracteres, ex.: Banco, Login"},
+                "pergunta": {"type": "string", "description": "Uma frase só"},
+                "opcoes": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
+                    "rotulo": {"type": "string", "description": "1 a 5 palavras"},
+                    "descricao": {"type": "string", "description": "Uma frase com o efeito ou a troca"},
+                    "recomendada": {"type": "boolean"},
+                }, "required": ["rotulo"]}},
+                "secreta": {"type": "boolean", "description": "Esconde a resposta no histórico"},
+            }, "required": ["pergunta"]},
+        },
     },
-    obrigatorios=["pergunta"], executar=_perguntar_usuario_tarefa,
+    obrigatorios=[], executar=_perguntar_usuario_tarefa,
 ))
 
 

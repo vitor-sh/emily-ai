@@ -434,7 +434,7 @@ def _fontes_validas(fontes) -> List[dict]:
 def acrescentar(cid: str, papel: str, texto: str, fontes=None,
                requisicao_id: str = "", anexos=None,
                durante_tarefa: bool = False, trilha=None,
-               manter_pendente: bool = False) -> Optional[int]:
+               manter_pendente: bool = False, cartao=None) -> Optional[int]:
     """Guarda uma mensagem. papel = 'user' ou 'emily'.
 
     durante_tarefa: fala do Vitor no meio de uma tarefa (mensagem nova ou
@@ -457,6 +457,10 @@ def acrescentar(cid: str, papel: str, texto: str, fontes=None,
             mensagem["requisicao_id"] = str(requisicao_id)[:80]
         if papel == "user" and durante_tarefa:
             mensagem["durante_tarefa"] = True
+        if papel == "user" and isinstance(cartao, dict) and cartao.get("perguntas"):
+            # Resposta a um cartão de perguntas: a tela redesenha o cartão
+            # respondido ("Perguntou N coisas") quando a conversa reabre.
+            mensagem["cartao"] = cartao
         fontes_ok = _fontes_validas(fontes) if papel == "emily" else []
         if fontes_ok:
             mensagem["fontes"] = fontes_ok

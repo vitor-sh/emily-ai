@@ -3722,6 +3722,49 @@ body.modo-config .config .mem-abas { flex-wrap: wrap; }
   .pergunta-usuario-acoes button {flex:1 0 auto}
 }
 @media(prefers-reduced-motion:reduce){.pergunta-usuario,.pergunta-usuario button,.pergunta-atalho{animation:none;transition:none}}
+/* Cartão de perguntas no lugar da caixa de texto (chat). A conversa acima
+   continua visível; o cartão cresce de baixo para cima, como o composer. */
+.composer.com-pergunta > #composer-caixa,.composer.com-pergunta > .composer-dica,.composer.com-pergunta > #anexos {display:none}
+.pergunta-usuario.no-composer {position:static;inset:auto;transform:none;width:100%;max-height:min(62vh,560px);max-height:min(62dvh,560px);border-radius:var(--raio-g);box-shadow:0 10px 36px #0005;animation:entra-pergunta 220ms ease-out}
+.pergunta-usuario-topo > div:nth-child(2) {min-width:0;flex:1}
+.pergunta-pager {display:flex;align-items:center;gap:2px;color:var(--txt-2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pergunta-pager[hidden] {display:none}
+.pergunta-usuario .pergunta-pager button {min-height:28px;width:28px;padding:0;border-color:transparent;background:none;font-size:17px;line-height:1}
+.pergunta-usuario .pergunta-pager button:hover {background:var(--bg-hover)}
+.pergunta-usuario .pergunta-minimizar {margin-left:0}
+.pergunta-usuario-topo .pergunta-pager + .pergunta-minimizar,.pergunta-usuario-topo .pergunta-pager[hidden] + .pergunta-minimizar {margin-left:4px}
+.pergunta-chip {display:inline-block;margin-bottom:6px;padding:1px 8px;border-radius:999px;background:var(--bg-hover);color:var(--txt-2);font-size:11px;font-weight:650;letter-spacing:.02em;text-transform:uppercase}
+.pergunta-pagina[hidden],.pergunta-outra[hidden] {display:none}
+.pergunta-pagina {animation:entra-pergunta 200ms ease-out}
+.pergunta-texto {font-size:15px;font-weight:550}
+.pergunta-usuario .pergunta-opcao {justify-content:flex-start;flex-wrap:nowrap;align-items:flex-start;padding:9px 12px;animation:entra-opcao 300ms ease-out both;animation-delay:calc(var(--i,0) * 50ms)}
+.pergunta-num {display:grid;place-items:center;flex:none;width:22px;height:22px;margin-top:1px;border-radius:6px;background:var(--bg-hover);color:var(--txt-2);font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
+.pergunta-rotulo {min-width:0;font-weight:600}
+.pergunta-rotulo small {margin-left:8px;vertical-align:1px}
+.pergunta-desc {display:block;margin-top:1px;color:var(--txt-2);font-weight:400;font-size:13px}
+.pergunta-usuario .pergunta-opcao[aria-pressed="true"] {border-color:var(--acento);background:var(--acento-fu)}
+.pergunta-opcao[aria-pressed="true"] .pergunta-num {background:var(--acento);color:var(--bg)}
+.pergunta-usuario input[type="password"] {display:block;box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid var(--line-forte);border-radius:9px;background:var(--bg);color:var(--txt);font:inherit}
+.pergunta-espaco {flex:1}
+.pergunta-usuario .pergunta-pular,.pergunta-usuario .pergunta-chat {border-color:transparent;background:none;color:var(--txt-2)}
+.pergunta-usuario .pergunta-ver-nav {border-color:var(--acento);color:var(--acento)}
+@keyframes entra-opcao {from {opacity:0;translate:0 4px}to {opacity:1;translate:0 0}}
+/* Cartão já respondido, no histórico: uma linha discreta que se abre. */
+.msg-cartao .cartao-respondido {display:inline-block;max-width:100%;text-align:left}
+.cartao-respondido summary {display:inline-flex;align-items:center;gap:7px;cursor:pointer;list-style:none;color:var(--txt-2);font-size:13px;user-select:none}
+.cartao-respondido summary::-webkit-details-marker {display:none}
+.cartao-respondido summary:hover {color:var(--txt)}
+.cartao-respondido summary svg {width:14px;height:14px;flex:none}
+.cartao-respondido .cr-seta {transition:rotate 160ms}
+.cartao-respondido[open] .cr-seta {rotate:90deg}
+.cartao-respondido ul {margin:8px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+.cartao-respondido li {display:grid;gap:2px}
+.cr-pergunta {color:var(--txt-2);font-size:13px}
+.cr-pergunta b {margin-right:6px;color:var(--txt)}
+.cr-resposta {font-size:14px}
+.cr-resposta.vazia {color:var(--txt-3,var(--txt-2));font-style:italic}
+.cr-livre {margin:8px 0 0;font-size:14px;white-space:pre-wrap}
+@media(prefers-reduced-motion:reduce){.pergunta-usuario .pergunta-opcao,.pergunta-pagina{animation:none}}
 
 /* Anexos agrupados: prévia compacta e ampliação sem ocupar o fluxo. */
 .chat-anexos { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px; }

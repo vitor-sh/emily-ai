@@ -200,66 +200,83 @@ def respostas_cartao_desde(instante: float) -> list[dict]:
 
 
 def _opcoes_pergunta(opcoes) -> list[str]:
-    unicas = {}
-    for opcao in opcoes if isinstance(opcoes, (list, tuple)) else ():
-        if isinstance(opcao, str) and (texto := opcao.strip()[:240]):
-            unicas.setdefault(texto.casefold(), texto)
-            if len(unicas) == 4:
-                break
-    return list(unicas.values())
+    import perguntas_cartao
+    return perguntas_cartao.opcoes_simples(opcoes)
 
 
-def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
+def perguntar_usuario_tarefa(pergunta: str = "", tipo: str = "duvida", *,
                             cancelar=None, resposta_externa=None, opcoes=None,
-                            recomendar_primeira=False, cid_code=None) -> str:
-    """Pausa o passo atual até a resposta ao ticket da conversa de origem."""
+                            recomendar_primeira=False, cid_code=None,
+                            perguntas=None, detalhado=False):
+    """Pausa o passo atual até a resposta ao ticket da conversa de origem.
+
+    Sem `detalhado`, devolve o texto da resposta (formato antigo). Com ele,
+    devolve um dict com situacao (respondida, pulada, cancelada, nova_mensagem,
+    indisponivel), as perguntas normalizadas e as respostas por pergunta.
+    """
+    import perguntas_cartao
+    lista = perguntas_cartao.normalizar(pergunta, opcoes, recomendar_primeira, perguntas)
+
+    def saida(situacao, texto):
+        if not detalhado:
+            return texto
+        return {"situacao": situacao, "texto": texto, "perguntas": lista,
+                "respostas": pendente.get("respostas", {}) if pendente else {},
+                "livre": pendente.get("livre", "") if pendente else ""}
+
+    pendente = None
     api = _api_ativa()
     janela = getattr(api, "_j", None) if api else None
-    if janela is None or not getattr(janela, "_janela", None):
-        return "Não consegui abrir a pergunta na interface."
+    if janela is None or not getattr(janela, "_janela", None) or not lista:
+        return saida("indisponivel", "Não consegui abrir a pergunta na interface.")
     ticket = uuid.uuid4().hex
     origem = "code" if cid_code is not None else "chat"
     cid = cid_code if origem == "code" else (
         getattr(janela, "_turno_ao_vivo_cid", lambda: None)() or janela._cid or "")
     import modelo
     dono = f"code:{cid}" if origem == "code" else cid
-    pergunta = str(pergunta)[:12000]
-    opcoes = _opcoes_pergunta(opcoes)
-    pendente = {"evento": threading.Event(), "resposta": "", "pergunta": pergunta,
-                "origem": origem, "cid": cid, "janela": janela,
-                "turno_id": modelo.web_turno_id(dono)}
+    texto_cartao = perguntas_cartao.texto_para_celular(lista)
+    simples = [o["rotulo"] for o in lista[0]["opcoes"]] if len(lista) == 1 else []
+    tipo = tipo if tipo in {"duvida", "login", "problema"} else "duvida"
+    pendente = {"evento": threading.Event(), "resposta": "", "pergunta": texto_cartao,
+                "origem": origem, "cid": cid, "janela": janela, "perguntas": lista,
+                "tipo": tipo, "turno_id": modelo.web_turno_id(dono)}
     with _perguntas_tarefa_lock:
         _perguntas_tarefa[ticket] = pendente
-    tipo = tipo if tipo in {"duvida", "login", "problema"} else "duvida"
+    nova = "Chegou uma nova mensagem no chat. Reavalie a pergunta com a nova instrução."
     try:
         if not getattr(janela, "_visivel", True):
             janela._tray_mostrar()
         janela._push("pergunta_usuario", {
-            "id": ticket, "pergunta": pergunta, "tipo": tipo,
-            "origem": origem, "cid": cid, "opcoes": opcoes,
-            "recomendar_primeira": bool(recomendar_primeira),
+            "id": ticket, "pergunta": texto_cartao, "tipo": tipo,
+            "origem": origem, "cid": cid, "opcoes": simples,
+            "recomendar_primeira": bool(len(lista) == 1 and lista[0]["recomendar_primeira"]),
+            "perguntas": [{k: v for k, v in p.items()} for p in lista],
         })
-        _chamado_abrir(ticket, pergunta, tipo=tipo, **({"opcoes": opcoes} if opcoes else {}))
+        _chamado_abrir(ticket, texto_cartao, tipo=tipo, **({"opcoes": simples} if simples else {}))
         # Sem prazo: a tarefa fica pausada aqui até o Vitor responder, cancelar
         # ou apertar parar. Ele pode ter ido dormir; isso não encerra o trabalho.
         while not pendente["evento"].wait(timeout=.1):
             if cancelar is not None and cancelar.is_set():
-                return "Pergunta cancelada"
+                return saida("cancelada", "Pergunta cancelada")
             if modelo.web_turno_pendente(dono):
-                return "Chegou uma nova mensagem no chat. Reavalie a pergunta com a nova instrução."
+                return saida("nova_mensagem", nova)
             if resposta_externa is not None:
                 resposta = resposta_externa()
                 if resposta is not None:
                     if _receber_resposta_pergunta(janela, ticket, resposta, externa=True):
-                        return pendente["resposta"]
+                        break
             do_celular = _chamado_resposta(ticket)
             if do_celular is not None and _receber_resposta_pergunta(janela, ticket, do_celular):
-                return pendente["resposta"]
+                break
         if cancelar is not None and cancelar.is_set():
-            return "Pergunta cancelada"
-        if modelo.web_turno_pendente(dono):
-            return "Chegou uma nova mensagem no chat. Reavalie a pergunta com a nova instrução."
-        return pendente["resposta"] or "O Vitor não conseguiu concluir a intervenção."
+            return saida("cancelada", "Pergunta cancelada")
+        if not pendente.get("respondida") and modelo.web_turno_pendente(dono):
+            return saida("nova_mensagem", nova)
+        if pendente.get("pulada"):
+            return saida("pulada", pendente["resposta"] or "O Vitor não conseguiu concluir a intervenção.")
+        return saida("respondida" if pendente["resposta"] else "pulada",
+                     pendente["resposta"] or "O Vitor não conseguiu concluir a intervenção.")
     finally:
         _chamado_fechar(ticket)
         with _perguntas_tarefa_lock:
@@ -269,24 +286,59 @@ def perguntar_usuario_tarefa(pergunta: str, tipo: str = "duvida", *,
 
 def _receber_resposta_pergunta(janela, ticket, resposta, *, origem=None, cid=None,
                               externa=False) -> bool:
-    texto = str(resposta or "").strip()[:2000]
-    if not texto and not externa:
-        return False
+    """Texto (formato antigo, celular, agente visual) ou dict do cartão novo:
+    {"respostas": {id: {"resposta", "opcao"}}, "livre": str, "pulada": bool}."""
+    import perguntas_cartao
+    estruturada = isinstance(resposta, dict)
+    respostas, livre, pulada = {}, "", False
+    if estruturada:
+        livre = str(resposta.get("livre") or "").strip()[:2000]
+        pulada = resposta.get("pulada") is True
+        texto = ""
+    else:
+        texto = str(resposta or "").strip()[:2000]
+        if not texto and not externa:
+            return False
     with _perguntas_tarefa_lock:
         p = _perguntas_tarefa.get(str(ticket))
         if not p or p.get("respondida") or p["janela"] is not janela:
             return False
         if origem is not None and (origem != p["origem"] or cid != p["cid"]):
             return False
+        lista = p.get("perguntas") or []
+        if estruturada:
+            respostas = {} if pulada else perguntas_cartao.normalizar_respostas(
+                lista, resposta.get("respostas"))
+            if not pulada and not respostas and not livre:
+                return False
+            texto = perguntas_cartao.resumo(lista, respostas, visivel=False) or livre
         if turno := p.get("turno_id"):
             import modelo
             dono = f"code:{p['cid']}" if p["origem"] == "code" else p["cid"]
             if modelo.web_turno_id(dono) != turno or modelo.web_turno_pendente(dono):
                 return False
-        p.update(respondida=True, resposta=texto)
+        p.update(respondida=True, resposta=texto, respostas=respostas, livre=livre, pulada=pulada)
     try:
-        _registrar_resposta_cartao(p["pergunta"], texto)
-        if texto and not externa:
+        visivel = texto
+        if estruturada:
+            visivel = (perguntas_cartao.resumo(lista, respostas) or livre) if not pulada else ""
+        if visivel:
+            _registrar_resposta_cartao(p["pergunta"], visivel)
+        if estruturada and not externa:
+            cartao = dict(perguntas_cartao.cartao_para_historico(lista, respostas),
+                          tipo=p.get("tipo", "duvida"), pulada=pulada,
+                          **({"livre": livre} if livre and not respostas else {}))
+            fala = visivel or "Pulei a pergunta; siga como achar melhor."
+            if p["origem"] == "code":
+                import emily_code
+                if p["cid"]:
+                    emily_code.code_acrescentar(p["cid"], "user", fala)
+                janela._push("emily_code", {"tipo": "resposta_pergunta", "cid": p["cid"],
+                                            "texto": fala, "cartao": cartao})
+            else:
+                janela._registrar_na_conversa("user", fala, durante_tarefa=True,
+                                              cid_destino=p["cid"], cartao=cartao)
+        elif texto and not externa:
             if p["origem"] == "code":
                 import emily_code
                 if p["cid"]:
@@ -934,6 +986,7 @@ class Api:
             janela._push("conversa_sincronizada", {"cid": cid, "mensagens": [
                 {"papel": m.get("papel"), "texto": m.get("texto"),
                  "fontes": m.get("fontes") or [], "trilha": m.get("trilha") or [], "indice": i,
+                 **({"cartao": m["cartao"]} if isinstance(m.get("cartao"), dict) else {}),
                  "anexos": [Api._descrever(a) for a in m.get("anexos", []) if Path(a).is_file()]}
                 for i, m in enumerate(mensagens)]})
         except Exception as e:  # noqa: BLE001
@@ -2421,6 +2474,7 @@ class Api:
                     saida.append({"papel": papel,
                                   "texto": texto, "fontes": m.get("fontes") or [],
                                   "trilha": m.get("trilha") or [],
+                                  **({"cartao": m["cartao"]} if isinstance(m.get("cartao"), dict) else {}),
                                   "indice": i, "anexos": [self._descrever(a) for a in m.get("anexos", []) if Path(a).is_file()]})
                     # A resposta logo depois de um pedido com várias versões
                     # ganha o seletor < 1/2 >.
@@ -6129,7 +6183,7 @@ class JanelaEmily:
     def _registrar_na_conversa(self, papel: str, texto: str,
                               fontes: list = None, requisicao_id: str = "", anexos: list = None,
                               durante_tarefa: bool = False, cid_destino: str = "",
-                              origem_voz: bool = False) -> None:
+                              origem_voz: bool = False, cartao: dict = None) -> None:
         if getattr(self, "sem_registro_remoto", False):
             return   # turno remoto: a conversa é do dispositivo que digitou
         try:
@@ -6156,6 +6210,8 @@ class JanelaEmily:
                     self._cid = conversas.criar(texto if papel == "user" else "")
                 alvo = self._cid
             extra = {"durante_tarefa": True} if durante_tarefa and papel == "user" else {}
+            if cartao and papel == "user":
+                extra["cartao"] = cartao
             trilha = self._trilha_do_turno(alvo) if papel == "emily" else []
             if trilha:
                 extra["trilha"] = trilha
@@ -6176,6 +6232,7 @@ class JanelaEmily:
                                   "indice": indice, "complemento": True,
                                   "origem_voz": origem_voz, "novo_chat": False,
                                   "requisicao_id": requisicao_id,
+                                  **({"cartao": cartao} if cartao else {}),
                                   "anexos": [d for a in (anexos or []) if (d := Api._descrever(a))]})
         except Exception as e:  # noqa: BLE001
             _log(f"registrar na conversa: {e}")
