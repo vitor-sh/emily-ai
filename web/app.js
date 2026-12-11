@@ -2315,7 +2315,7 @@ function rolarSePerto() {
 
 let _avatarEmily = '';
 
-function novaMsg(autor, html, { escrevendo = false, indice = null, complemento = false, requisicaoId = '' } = {}) {
+function novaMsg(autor, html, { escrevendo = false, indice = null, complemento = false, requisicaoId = '', entrega = false } = {}) {
   if (ESTADO.tela !== 'chat') irPara('chat');
   const alvo = $('#fluxo-in');
   if (!alvo) return null;
@@ -2342,6 +2342,8 @@ function novaMsg(autor, html, { escrevendo = false, indice = null, complemento =
       }
       const digitando = $('#digitando');
       if (digitando?.parentNode === alvo) alvo.insertBefore(el, digitando);
+      // Selo discreto (CSS) até o modelo ler a mensagem: enviada → recebida.
+      if (entrega) el.dataset.entrega = 'enviada';
     } else {
       ESTADO.emilyBolhaDoTurno = null; ESTADO.respostaFinalTexto = '';
     }
@@ -2982,6 +2984,196 @@ function _tempoProgresso(inicio) {
   return `${Math.floor(segundos / 60)} min ${segundos % 60} s`;
 }
 
+/* Duração compacta para o relógio do turno e o resumo final: 8s, 1m 20s, 1h 5m. */
+function _duracaoCurta(ms) {
+  const s = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${s % 60 ? ` ${s % 60}s` : ''}`;
+  const m = Math.floor((s % 3600) / 60);
+  return `${Math.floor(s / 3600)}h${m ? ` ${m}m` : ''}`;
+}
+
+/* Etapas de código e pesquisa ganham rótulo "verbo + alvo": presente
+   enquanto rodam ("Lendo app.js"), passado quando terminam ("Leu app.js").
+   As demais ferramentas mantêm o nome amigável de _nomeBonito. */
+const _PASSOS_DE_CODIGO = {
+  ler_arquivo:          { v: ['Lendo', 'Leu'], alvo: 'arquivo', conta: 'arquivo', explora: true, padrao: 'um arquivo' },
+  ler_arquivos:         { v: ['Lendo', 'Leu'], alvo: 'arquivo', conta: 'arquivo', explora: true, padrao: 'arquivos' },
+  programacao_ler:      { v: ['Lendo', 'Leu'], alvo: 'arquivo', conta: 'arquivo', explora: true, padrao: 'código' },
+  code_ler_arquivo:     { v: ['Lendo', 'Leu'], alvo: 'arquivo', conta: 'arquivo', explora: true, padrao: 'um arquivo' },
+  github_ler_arquivo:   { v: ['Lendo', 'Leu'], alvo: 'arquivo', conta: 'arquivo', padrao: 'um arquivo do GitHub' },
+  buscar_no_projeto:    { v: ['Buscando', 'Buscou'], alvo: 'busca', conta: 'busca', explora: true, padrao: 'no projeto' },
+  programacao_buscar:   { v: ['Buscando', 'Buscou'], alvo: 'busca', conta: 'busca', explora: true, padrao: 'no projeto' },
+  code_buscar:          { v: ['Buscando', 'Buscou'], alvo: 'busca', conta: 'busca', explora: true, padrao: 'no projeto' },
+  inspecionar_projeto:  { v: ['Explorando', 'Explorou'], alvo: 'pasta', conta: 'pasta', explora: true, padrao: 'o projeto' },
+  programacao_arquivos: { v: ['Listando', 'Listou'], alvo: 'pasta', conta: 'pasta', explora: true, padrao: 'os arquivos do projeto' },
+  editar_arquivo:       { v: ['Editando', 'Editou'], alvo: 'arquivo', conta: 'edicao', padrao: 'um arquivo' },
+  programacao_editar:   { v: ['Editando', 'Editou'], alvo: 'arquivo', conta: 'edicao', padrao: 'código' },
+  code_editar_arquivo:  { v: ['Editando', 'Editou'], alvo: 'arquivo', conta: 'edicao', padrao: 'um arquivo' },
+  aplicar_patch:        { v: ['Editando', 'Editou'], alvo: 'patch', conta: 'edicao', padrao: 'arquivos' },
+  programacao_criar:    { v: ['Criando', 'Criou'], alvo: 'arquivo', conta: 'edicao', padrao: 'um arquivo' },
+  code_criar_arquivo:   { v: ['Criando', 'Criou'], alvo: 'arquivo', conta: 'edicao', padrao: 'um arquivo' },
+  executar_terminal:    { v: ['Rodando', 'Rodou'], alvo: 'comando', conta: 'comando', padrao: 'um comando' },
+  programacao_executar: { v: ['Rodando', 'Rodou'], alvo: 'comando', conta: 'comando', padrao: 'um comando' },
+  code_executar_terminal: { v: ['Rodando', 'Rodou'], alvo: 'comando', conta: 'comando', padrao: 'um comando' },
+  processo_ler:         { v: ['Acompanhando', 'Acompanhou'], conta: 'comando', padrao: 'o comando' },
+  programacao_testar_mudanca: { v: ['Testando', 'Testou'], alvo: 'arquivo', padrao: 'a mudança' },
+  revisar_mudancas:     { v: ['Revisando', 'Revisou'], padrao: 'as alterações' },
+  programacao_diff:     { v: ['Revisando', 'Revisou'], padrao: 'as alterações' },
+  code_git_diff:        { v: ['Revisando', 'Revisou'], padrao: 'as alterações' },
+  pesquisar_internet:   { v: ['Pesquisando', 'Pesquisou'], alvo: 'busca', simples: true, padrao: 'na internet' },
+  buscar_na_web:        { v: ['Pesquisando', 'Pesquisou'], alvo: 'busca', simples: true, padrao: 'na internet' },
+  navegador_interno_abrir: { v: ['Abrindo', 'Abriu'], alvo: 'site', simples: true, padrao: 'uma página' },
+  navegador_interno_ler:   { v: ['Lendo', 'Leu'], padrao: 'a página' },
+};
+
+function _nomeCurtoArquivo(caminho) {
+  const limpo = String(caminho || '').trim().replace(/[\\/]+$/, '');
+  return limpo.split(/[\\/]/).pop() || limpo;
+}
+
+function _alvoDeArquivos(lista) {
+  const todos = [...new Set(lista.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()))];
+  if (!todos.length) return null;
+  return { alvo: _nomeCurtoArquivo(todos[0]) + (todos.length > 1 ? ` +${todos.length - 1}` : ''),
+           titulo: todos.join('\n'), chaves: todos };
+}
+
+function _alvoPasso(nome, args) {
+  const def = _PASSOS_DE_CODIGO[nome];
+  const a = args && typeof args === 'object' ? args : {};
+  if (!def?.alvo) return null;
+  const texto = (...valores) => valores.find(v => typeof v === 'string' && v.trim())?.replace(/\s+/g, ' ').trim() || '';
+  if (def.alvo === 'arquivo') {
+    const unico = texto(a.caminho, a.arquivo);
+    if (unico) return _alvoDeArquivos([unico]);
+    if (Array.isArray(a.trechos)) return _alvoDeArquivos(a.trechos.map(t => t?.caminho));
+    if (Array.isArray(a.arquivos)) return _alvoDeArquivos(a.arquivos);
+    return null;
+  }
+  if (def.alvo === 'patch') {
+    const nomes = [...String(a.patch || '').matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$|^\+\+\+ (?:b\/)?(.+)$/gm)]
+      .map(m => (m[1] || m[2] || '').trim()).filter(n => n && n !== '/dev/null');
+    return _alvoDeArquivos(nomes);
+  }
+  if (def.alvo === 'busca') {
+    const t = texto(a.texto, a.padrao, a.consulta, a.termo, a.query);
+    return t ? { alvo: t.length > 60 ? `${t.slice(0, 59)}…` : t, titulo: t, chaves: [t] } : null;
+  }
+  if (def.alvo === 'comando') {
+    const c = texto(a.comando);
+    return c ? { alvo: c.length > 70 ? `${c.slice(0, 69)}…` : c, titulo: c } : null;
+  }
+  if (def.alvo === 'pasta') {
+    const p = texto(a.caminho, a.pasta);
+    return p ? { alvo: _nomeCurtoArquivo(p), titulo: p, chaves: [p] } : null;
+  }
+  if (def.alvo === 'site') {
+    const endereco = texto(a.endereco, a.url);
+    if (!endereco) return null;
+    try { return { alvo: new URL(endereco).hostname.replace(/^www\./, ''), titulo: endereco }; }
+    catch { return { alvo: endereco.slice(0, 60), titulo: endereco }; }
+  }
+  return null;
+}
+
+function _rotuloPasso(nome, args, estado) {
+  const def = _PASSOS_DE_CODIGO[nome];
+  if (!def) {
+    const base = estado === 'feito' ? (_ACAO_CONCLUIDA[nome] || _nomeBonito(nome).rotulo) : _nomeBonito(nome).rotulo;
+    const ctx = _contextoFerramenta(args);
+    const texto = base + (ctx ? ` · ${ctx}` : '');
+    return { html: esc(texto), texto };
+  }
+  const verbo = def.v[estado === 'feito' ? 1 : 0];
+  const alvo = _alvoPasso(nome, args);
+  const html = `<b class="passo-verbo">${esc(verbo)}</b> ` + (alvo
+    ? (def.simples ? `<span class="passo-alvo">${esc(alvo.alvo)}</span>` : `<code class="passo-alvo">${esc(alvo.alvo)}</code>`)
+    : esc(def.padrao));
+  return { html, texto: `${verbo} ${alvo ? alvo.alvo : def.padrao}`, titulo: alvo?.titulo || '' };
+}
+
+function _pintarRotuloPasso(el) {
+  const rot = el?.querySelector?.('.passo-rot');
+  if (!rot || !el.dataset?.nome) return;
+  if (!rot.classList || el.classList?.contains?.('fala')) return;
+  const estado = el.classList.contains('trabalhando') ? 'rodando'
+    : el.dataset.interrompido === '1' ? 'interrompido' : 'feito';
+  const r = _rotuloPasso(el.dataset.nome, el._args, estado);
+  rot.innerHTML = r.html;
+  rot.title = r.titulo || r.texto;
+}
+
+/* Comando e alterações aparecem como código ao abrir a etapa; o resto
+   continua na lista de parâmetros. */
+function _htmlDiff(linhas) {
+  const limite = 80;
+  const corpo = linhas.slice(0, limite).map(l => {
+    const tipo = /^\+(?!\+\+ )/.test(l) ? 'add' : /^-(?!-- )/.test(l) ? 'del' : /^(@@|\*\*\*|\+\+\+ |--- )/.test(l) ? 'meta' : '';
+    return `<span${tipo ? ` class="d-${tipo}"` : ''}>${esc(l)}</span>`;
+  }).join('\n');
+  const resto = linhas.length > limite ? `\n<span class="d-meta">… mais ${linhas.length - limite} linhas</span>` : '';
+  return `<pre class="passo-codigo passo-diff">${corpo}${resto}</pre>`;
+}
+
+function _detalheRicoPasso(nome, args) {
+  if (!args || typeof args !== 'object') return '';
+  const def = _PASSOS_DE_CODIGO[nome];
+  if (def?.alvo === 'comando' && typeof args.comando === 'string' && args.comando.trim()) {
+    return `<div class="passo-detalhe-bloco passo-entrada"><span class="passo-det-tit">Comando</span>` +
+      `<pre class="passo-codigo">$ ${esc(args.comando.trim().slice(0, 4000))}</pre></div>`;
+  }
+  let linhas = null;
+  if (nome === 'aplicar_patch' && typeof args.patch === 'string' && args.patch.trim()) {
+    linhas = args.patch.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n')
+      .filter(l => !/^\*\*\* (Begin|End) Patch/.test(l));
+  } else if (nome === 'editar_arquivo' && typeof args.buscar === 'string') {
+    const tira = t => String(t || '').replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+    linhas = [`*** ${String(args.caminho || '')}`.trim(), ...tira(args.buscar).map(l => `-${l}`),
+      ...(String(args.substituir || '') ? tira(args.substituir).map(l => `+${l}`) : [])];
+  }
+  if (!linhas?.length) return '';
+  return `<div class="passo-detalhe-bloco passo-entrada"><span class="passo-det-tit">Alterações</span>${_htmlDiff(linhas)}</div>`;
+}
+
+function _htmlResultadoPasso(nome, resultado) {
+  const res = String(resultado || '').slice(0, 500);
+  if (!res) return '';
+  const codigo = _PASSOS_DE_CODIGO[nome]?.conta === 'comando' ? ' passo-res-codigo' : '';
+  return `<div class="passo-detalhe-bloco passo-resultado"><span class="passo-det-tit">${codigo ? 'Saída' : 'Resultado'}</span>` +
+    `<div class="passo-res${codigo}">${esc(res)}</div></div>`;
+}
+
+/* Linha recolhida de um grupo: contagem real do que foi feito, sem expor
+   comandos (eles ficam no detalhe da etapa). */
+function _resumoGrupo(etapas) {
+  const unicos = {}, soltos = {};
+  let segundos = 0;
+  for (const e of etapas) {
+    const tipo = _PASSOS_DE_CODIGO[e.dataset.nome]?.conta;
+    if (!tipo) continue;
+    const chaves = String(e.dataset.chaves || '').split('\n').filter(Boolean);
+    if (chaves.length) chaves.forEach(c => (unicos[tipo] ||= new Set()).add(c));
+    else soltos[tipo] = (soltos[tipo] || 0) + 1;
+    if (tipo === 'comando' && Number(e.dataset.duracao) > 0) segundos += Number(e.dataset.duracao);
+  }
+  const n = tipo => (unicos[tipo]?.size || 0) + (soltos[tipo] || 0);
+  const plural = (q, um, varios) => `${q} ${q === 1 ? um : varios}`;
+  const partes = [];
+  if (n('edicao')) {
+    const nomes = [...(unicos.edicao || [])].map(_nomeCurtoArquivo);
+    partes.push(!soltos.edicao && nomes.length <= 2 ? nomes.join(', ')
+      : plural(n('edicao'), unicos.edicao ? 'arquivo' : 'edição', unicos.edicao ? 'arquivos' : 'edições'));
+  }
+  if (n('arquivo')) partes.push(plural(n('arquivo'), 'arquivo', 'arquivos'));
+  if (n('pasta')) partes.push(plural(n('pasta'), 'pasta', 'pastas'));
+  if (n('busca')) partes.push(plural(n('busca'), 'busca', 'buscas'));
+  if (n('comando')) partes.push(plural(n('comando'), 'comando', 'comandos') +
+    (segundos >= 1 ? ` · ${_duracaoCurta(segundos * 1000)}` : ''));
+  if (!partes.length && etapas.length > 1) partes.push(`${etapas.length} ações`);
+  return partes.join(' · ');
+}
+
 function _atualizarResumoProgresso(p) {
   if (!p) return;
   _atualizarGruposProgresso(p);
@@ -3090,7 +3282,7 @@ const _ROTULOS_PROGRESSO = {
   tela: ['Conferindo a tela', 'Conferiu a tela'],
   edicao: ['Editando arquivos', 'Editou arquivos'],
   terminal: ['Executando comandos', 'Executou comandos'],
-  leitura: ['Lendo arquivos', 'Leu arquivos'],
+  leitura: ['Explorando', 'Explorou'],
   revisao: ['Revisando alterações', 'Revisou alterações'],
   testes: ['Rodando testes', 'Rodou testes'],
   contexto: ['Consultando contexto', 'Consultou contexto'],
@@ -3134,7 +3326,7 @@ function _grupoProgresso(passos, nome) {
   if (!grupo) {
     grupo = document.createElement('section'); grupo.className = 'grupo-ferramentas';
     grupo.dataset.categoria = categoria;
-    grupo.innerHTML = `<button class="grupo-linha" type="button" aria-expanded="false"><span class="progresso-icone-simbolo" aria-hidden="true"></span><span class="progresso-rot"></span><span class="grupo-seta" aria-hidden="true">⌄</span></button><div class="grupo-detalhes" hidden></div>`;
+    grupo.innerHTML = `<button class="grupo-linha" type="button" aria-expanded="false"><span class="progresso-icone-simbolo" aria-hidden="true"></span><span class="progresso-rot"></span><span class="grupo-resumo"></span><span class="grupo-seta" aria-hidden="true">⌄</span></button><div class="grupo-detalhes" hidden></div>`;
     grupo.querySelector('button').onclick = () => {
       const detalhe = grupo.querySelector('.grupo-detalhes'); detalhe.hidden = !detalhe.hidden;
       grupo.querySelector('button').setAttribute('aria-expanded', String(!detalhe.hidden));
@@ -3157,9 +3349,15 @@ function _atualizarGruposProgresso(painel) {
     const falhou = ultima.classList.contains('falhou');
     const texto = (par?.[ativa || falhou ? 0 : 1] || bonito.rotulo)
       + (falhou ? ' · com atenção' : !ativa && !par ? ' · concluído' : '');
-    grupo.querySelector('.progresso-rot').textContent = texto;
+    // Verbo em negrito, como nas linhas de etapa; o texto continua o mesmo.
+    const [verbo, ...resto] = texto.split(' ');
+    grupo.querySelector('.progresso-rot').innerHTML =
+      `<b>${esc(verbo)}</b>${resto.length ? ` ${esc(resto.join(' '))}` : ''}`;
+    const resumo = _resumoGrupo(etapas);
+    const resumoEl = grupo.querySelector('.grupo-resumo');
+    if (resumoEl) resumoEl.textContent = resumo;
     grupo.querySelector('.grupo-linha').setAttribute('aria-label',
-      `${texto}. ${etapas.length} ${etapas.length === 1 ? 'ação' : 'ações'}.`);
+      `${texto}${resumo ? `, ${resumo}` : ''}. ${etapas.length} ${etapas.length === 1 ? 'ação' : 'ações'}.`);
     grupo.querySelector('.progresso-icone-simbolo').innerHTML = svg(bonito.ico,'ico');
   });
 }
@@ -3197,7 +3395,8 @@ function _criarProgresso() {
         <svg class="progresso-seta" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 9l6 6 6-6"/></svg>
       </button>
     </div>
-    <div class="progresso-corpo"><div class="progresso-passos"></div></div>`;
+    <div class="progresso-corpo"><div class="progresso-passos"></div></div>
+    <div class="progresso-relogio" aria-hidden="true"><span class="progresso-relogio-rot">Trabalhando</span> <span class="progresso-relogio-tempo"></span></div>`;
   p.querySelector('.progresso-historico').onclick = () => {
     const aberto = p.classList.toggle('aberto');
     p.querySelector('.progresso-historico').setAttribute('aria-expanded', String(aberto));
@@ -3205,10 +3404,38 @@ function _criarProgresso() {
   };
   alvo.appendChild(p);
   ESTADO.progresso = p;
+  _ligarRelogioProgresso(p);
   // Novo turno, novo processo. Um trecho novo depois de uma fala do Vitor
   // continua o mesmo turno: os comentários anteriores seguem fora da bolha.
   if (!(ESTADO.trechosAtividade || []).length) ESTADO.falasProcesso = [];
   return p;
+}
+
+function _limparEntregas() {
+  $$('#fluxo-in .de-user[data-entrega]').forEach(m => { delete m.dataset.entrega; });
+}
+
+/* Relógio do turno ("Trabalhando há 1m 20s"). Conta desde o início do
+   turno, não do trecho, para não zerar quando o Vitor fala no meio. */
+function _pintarRelogioProgresso(p) {
+  const relogio = p?.querySelector?.('.progresso-relogio');
+  if (!relogio) return false;
+  const ativo = p.isConnected && p.classList.contains('trabalhando');
+  const inicio = Number(ESTADO.inicioTurno || p.dataset.inicio || Date.now());
+  const tempo = _duracaoCurta(Date.now() - inicio);
+  relogio.classList.toggle('ativo', ativo);
+  relogio.querySelector('.progresso-relogio-rot').textContent = ativo ? 'Trabalhando há' : 'Trabalhou por';
+  relogio.querySelector('.progresso-relogio-tempo').textContent = tempo;
+  relogio.hidden = !ativo || p !== ESTADO.progresso;
+  return ativo;
+}
+
+function _ligarRelogioProgresso(p) {
+  if (!_pintarRelogioProgresso(p) || typeof setInterval !== 'function') return;
+  clearInterval(p._relogio);
+  p._relogio = setInterval(() => {
+    if (!_pintarRelogioProgresso(p)) { clearInterval(p._relogio); p._relogio = null; }
+  }, 1000);
 }
 
 function _recolherAtividade() {
@@ -3252,10 +3479,9 @@ function _concluirPassoEmTrechoAnterior(el, dono, dados) {
   const duracao = Number.isFinite(Number(dados.duracao))
     ? Number(dados.duracao) : (performance.now() - (el._inicioFerramenta || performance.now())) / 1000;
   if (tempo) tempo.textContent = duracao < 1 ? `${Math.max(1, Math.round(duracao * 1000))}ms` : `${duracao.toFixed(1)}s`;
-  const res = String(dados.resultado || '').slice(0, 300);
-  _trocarDetalhePasso(el, 'passo-resultado', res
-    ? `<div class="passo-detalhe-bloco passo-resultado"><span class="passo-det-tit">Resultado</span>` +
-      `<div class="passo-res">${esc(res)}</div></div>` : '');
+  el.dataset.duracao = String(Math.max(0, duracao));
+  _pintarRotuloPasso(el);
+  _trocarDetalhePasso(el, 'passo-resultado', _htmlResultadoPasso(el.dataset.nome, dados.resultado));
   if (!$$('.passo.trabalhando:not(.fala)', dono).length) _finalizarProgresso(dono);
   else _atualizarResumoProgresso(dono);
 }
@@ -3273,6 +3499,8 @@ function _finalizarProgresso(p) {
     el.classList.add(falhasDoPasso ? 'falhou' : mudancasDoPasso ? 'mudou' : 'ok');
     el.dataset.falhas = String(falhasDoPasso);
     el.dataset.pendentes = '0';
+    if (pendentes) el.dataset.interrompido = '1';
+    _pintarRotuloPasso(el);
     const status = $('.passo-status', el);
     if (status) status.textContent = pendentes ? 'Interrompido antes do resultado'
       : falhasDoPasso ? 'Concluído com atenção'
@@ -3286,6 +3514,8 @@ function _finalizarProgresso(p) {
   p.dataset.concluidas = String(ferramentas);
   p.classList.remove('trabalhando');
   p.classList.add(Number(p.dataset.falhas) ? 'com-falha' : mudancas ? 'com-mudanca' : 'concluido');
+  if (p._relogio) { clearInterval(p._relogio); p._relogio = null; }
+  if (typeof _pintarRelogioProgresso === 'function') _pintarRelogioProgresso(p);
   _atualizarResumoProgresso(p);
 }
 
@@ -3311,6 +3541,8 @@ function progresso(fase, dados = {}) {
       ESTADO.progresso = null;
     }
     definirOcupada(true);
+    ESTADO.inicioTurno = Date.now();
+    ESTADO.duracaoTurnoMs = 0;
     ESTADO.acoesFimTarefa = [];
     ESTADO.sessaoTesteFocado = '';
     ESTADO.respostaFinalTexto = '';
@@ -3320,8 +3552,18 @@ function progresso(fase, dados = {}) {
     digitando(true);
     return;
   }
+  if (fase === 'instrucao') {
+    // O motor leu uma mensagem enviada no meio da tarefa.
+    const esperando = $$('#fluxo-in .de-user[data-entrega="enviada"]');
+    const alvoTexto = String(dados.texto || '').trim().slice(0, 40);
+    const lida = esperando.find(m => alvoTexto && (m.querySelector('.msg-corpo')?.textContent || '').trim().startsWith(alvoTexto))
+      || esperando[0];
+    if (lida) lida.dataset.entrega = 'recebida';
+    return;
+  }
   if (fase === 'parada') {
     digitando(false);
+    _limparEntregas();
     const paineis = [...(ESTADO.trechosAtividade || []), ESTADO.progresso].filter(p => p?.isConnected);
     paineis.forEach(p => {
       if (p.dataset.parado === '1') return;
@@ -3334,6 +3576,10 @@ function progresso(fase, dados = {}) {
   }
   if (fase === 'fim') {
     digitando(false);
+    _limparEntregas();
+    // Duração do turno vira o título do histórico recolhido na resposta.
+    if (ESTADO.inicioTurno && (ESTADO.progresso || (ESTADO.trechosAtividade || []).length))
+      ESTADO.duracaoTurnoMs = Date.now() - ESTADO.inicioTurno;
     if (ESTADO.progresso) _finalizarProgresso(ESTADO.progresso);
     // Trechos acima de uma fala do Vitor também somem no fim, mesmo quando
     // não sobrou painel atual (ex.: a última etapa acabou num trecho anterior).
@@ -3417,6 +3663,9 @@ function progresso(fase, dados = {}) {
     el.dataset.falhas = '0';
     el.dataset.mudancas = '0';
     el._inicioFerramenta = performance.now();
+    el._args = dados.args && typeof dados.args === 'object' ? dados.args : {};
+    const alvoPasso = _alvoPasso(nome, el._args);
+    if (alvoPasso?.chaves?.length) el.dataset.chaves = alvoPasso.chaves.join('\n');
     el.innerHTML =
       `<button class="passo-linha" type="button" aria-expanded="false">` +
         `<span class="passo-ico">${svg(bonito.ico, 'ico')}<i class="passo-ativo"></i></span>` +
@@ -3431,13 +3680,16 @@ function progresso(fase, dados = {}) {
       const aberto = el.classList.toggle('aberto');
       e.currentTarget.setAttribute('aria-expanded', String(aberto));
     };
+    _pintarRotuloPasso(el);
     _grupoProgresso(passos, nome).querySelector('.grupo-detalhes').appendChild(el);
     painel.dataset.total = String(Number(painel.dataset.total || 0) + 1);
     painel.dataset.ultimaFase = 'ferramenta';
-    const args = dados.args && Object.keys(dados.args).length
+    // Comando e alterações aparecem como código; o resto, como parâmetros.
+    const rico = _detalheRicoPasso(nome, dados.args);
+    const args = !rico && dados.args && Object.keys(dados.args).length
       ? _detalheArgumentos(dados.args) : '';
-    _trocarDetalhePasso(el, 'passo-entrada', args
-      ? `<div class="passo-detalhe-bloco passo-entrada"><span class="passo-det-tit">Parâmetros</span>${args}</div>` : '');
+    _trocarDetalhePasso(el, 'passo-entrada', rico || (args
+      ? `<div class="passo-detalhe-bloco passo-entrada"><span class="passo-det-tit">Parâmetros</span>${args}</div>` : ''));
     _atualizarResumoProgresso(painel);
     _rolarProgressoPara(passos, el);
   } else if (fase === 'resultado') {
@@ -3479,10 +3731,9 @@ function progresso(fase, dados = {}) {
       const duracao = Number.isFinite(Number(dados.duracao))
         ? Number(dados.duracao) : (performance.now() - el._inicioFerramenta) / 1000;
       if (tempo) tempo.textContent = duracao < 1 ? `${Math.max(1, Math.round(duracao * 1000))}ms` : `${duracao.toFixed(1)}s`;
-      const res = String(dados.resultado || '').slice(0, 300);
-      _trocarDetalhePasso(el, 'passo-resultado', res
-        ? `<div class="passo-detalhe-bloco passo-resultado"><span class="passo-det-tit">Resultado</span>` +
-          `<div class="passo-res">${esc(res)}</div></div>` : '');
+      el.dataset.duracao = String(Math.max(0, duracao));
+      _pintarRotuloPasso(el);
+      _trocarDetalhePasso(el, 'passo-resultado', _htmlResultadoPasso(el.dataset.nome, dados.resultado));
       if (['programacao_aplicar', 'programacao_finalizar_emily'].includes(dados.nome) && ok && el.dataset.programmingSession) {
         try {
           const result = dados.programacao || JSON.parse(dados.resultado || '{}');
@@ -4196,6 +4447,8 @@ function seletorVersoes(el, v) {
 }
 
 function desenharHistorico(msgs) {
+  // A fila do composer é por chat: ao trocar de conversa, mostra a desta.
+  if (typeof desenharFilaMensagens === 'function') desenharFilaMensagens();
   const alvo = $('#fluxo-in');
   if (alvo) {
     alvo.innerHTML = '';
@@ -4238,7 +4491,8 @@ function desenharTrilhaSalva(el, trilha, trechosAtivos) {
   if (historico) {
     historico.className = 'historico-tarefa';
     const titulo = document.createElement('summary');
-    titulo.textContent = 'Histórico da tarefa';
+    const duracao = Number(el.dataset.duracaoTurno || 0);
+    titulo.textContent = duracao >= 1000 ? `Trabalhou por ${_duracaoCurta(duracao)}` : 'Histórico da tarefa';
     historico.appendChild(titulo);
   }
   let trecho = [];
@@ -4261,7 +4515,9 @@ function desenharTrilhaSalva(el, trilha, trechosAtivos) {
     trecho = [];
   }
   if (trecho.length) (historico || el).appendChild(_painelTrilhaSalva(trecho));
-  if (historico?.childElementCount > 1) el.appendChild(historico);
+  // Como no Codex: o trabalho recolhido fica acima da resposta final.
+  const corpo = el.querySelector(':scope > .msg-corpo');
+  if (historico?.childElementCount > 1) corpo ? corpo.before(historico) : el.appendChild(historico);
 }
 
 function _painelTrilhaSalva(trecho) {
@@ -4350,8 +4606,16 @@ function _atualizarBotaoEnviar() {
   if (b.dataset.modo !== (parar ? 'parar' : 'enviar')) {
     b.dataset.modo = parar ? 'parar' : 'enviar';
     b.innerHTML = parar ? _ICO_PARAR : _ICO_ENVIAR;
-    b.title = parar ? 'Parar (Esc)' : 'Enviar (Enter)';
+    b.title = parar ? 'Parar (Esc duas vezes)' : 'Enviar (Enter)';
     b.setAttribute('aria-label', parar ? 'Parar a Emily' : 'Enviar mensagem');
+  }
+  const dica = typeof document !== 'undefined' ? document.querySelector?.('#composer .composer-dica') : null;
+  if (dica) {
+    dica.dataset.padrao ||= dica.textContent;
+    const ocupadaAqui = (ESTADO.ocupada || nesteChat) && !ESTADO.remoto;
+    dica.textContent = ocupadaAqui
+      ? 'Enter manda agora · Ctrl+Enter deixa na fila · Esc duas vezes para'
+      : dica.dataset.padrao;
   }
   b.disabled = ESTADO.parando || (!parar && !temTexto);
 }
@@ -4409,6 +4673,94 @@ async function pararEmily() {
   }
   if (rascunho?.isConnected && !rascunho.dataset.indice) rascunho.remove();
   if (!r.turno) { progresso('parada'); definirOcupada(false); }
+}
+
+/* Fila do composer (Ctrl+Enter durante uma tarefa): a mensagem espera o
+   turno acabar e então sai sozinha. Fica só nesta janela e neste chat. */
+function _emTarefaAqui() {
+  return !ESTADO.remoto && (ESTADO.ocupada ||
+    (ESTADO.turnoId && ESTADO.turnoCid === ESTADO.atual && ESTADO.tela === 'chat'));
+}
+
+function enfileirarMensagem(texto) {
+  texto = String(texto || '').trim();
+  if (!texto) return false;
+  (ESTADO.filaMensagens ||= []).push({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, cid: ESTADO.atual || '', texto,
+  });
+  desenharFilaMensagens();
+  return true;
+}
+
+function _enviarTextoDaFila(texto) {
+  const t = $('#entrada');
+  if (!t || ESTADO.parando) return false;
+  // enviar() lê a caixa e os anexos antes do primeiro await; o rascunho
+  // do Vitor volta logo depois, intacto.
+  const rascunho = t.value, anexos = ESTADO.anexos;
+  t.value = texto; ESTADO.anexos = [];
+  const envio = enviar();
+  ESTADO.anexos = anexos;
+  if (!t.value) t.value = rascunho;
+  ajustarEntrada();
+  return envio;
+}
+
+function enviarDaFila(id) {
+  const fila = ESTADO.filaMensagens || [];
+  const item = fila.find(i => i.id === id);
+  if (!item || item.cid !== (ESTADO.atual || '') || ESTADO.tela !== 'chat') return false;
+  ESTADO.filaMensagens = fila.filter(i => i !== item);
+  desenharFilaMensagens();
+  return _enviarTextoDaFila(item.texto);
+}
+
+function _seguirFilaMensagens(cid) {
+  const proxima = (ESTADO.filaMensagens || []).find(i => i.cid === cid);
+  if (!proxima) return;
+  setTimeout(() => {
+    if (ESTADO.ocupada || ESTADO.turnoId || ESTADO.atual !== cid || ESTADO.tela !== 'chat') return;
+    enviarDaFila(proxima.id);
+  }, 500);
+}
+
+function desenharFilaMensagens() {
+  const caixa = $('#composer-caixa');
+  if (!caixa) return;
+  let lista = $('#fila-mensagens');
+  const itens = (ESTADO.filaMensagens || []).filter(i => i.cid === (ESTADO.atual || ''));
+  if (!itens.length) { if (lista) lista.hidden = true; return; }
+  if (!lista) {
+    lista = document.createElement('div');
+    lista.id = 'fila-mensagens';
+    lista.className = 'fila-mensagens';
+    lista.setAttribute('role', 'list');
+    lista.setAttribute('aria-label', 'Mensagens na fila');
+    caixa.before(lista);
+  }
+  lista.hidden = false;
+  lista.innerHTML = itens.map(i =>
+    `<div class="fila-item" role="listitem" data-id="${esc(i.id)}">` +
+      `<span class="fila-marca" aria-hidden="true">↳</span>` +
+      `<span class="fila-texto" title="${esc(i.texto)}">${esc(i.texto)}</span>` +
+      `<button type="button" class="fila-btn fila-agora" data-acao="agora" title="Enviar agora">Enviar agora</button>` +
+      `<button type="button" class="fila-btn" data-acao="editar" title="Editar">Editar</button>` +
+      `<button type="button" class="fila-btn fila-tirar" data-acao="tirar" title="Tirar da fila" aria-label="Tirar da fila">×</button>` +
+    `</div>`).join('');
+  lista.querySelectorAll('.fila-item').forEach(linha => {
+    const id = linha.dataset.id;
+    linha.querySelectorAll('.fila-btn').forEach(btn => { btn.onclick = () => {
+      const acao = btn.dataset.acao;
+      if (acao === 'agora') { enviarDaFila(id); return; }
+      const item = (ESTADO.filaMensagens || []).find(i => i.id === id);
+      ESTADO.filaMensagens = (ESTADO.filaMensagens || []).filter(i => i.id !== id);
+      if (acao === 'editar' && item) {
+        const t = $('#entrada');
+        if (t) { t.value = t.value.trim() ? `${item.texto}\n${t.value}` : item.texto; ajustarEntrada(); t.focus(); }
+      }
+      desenharFilaMensagens();
+    }; });
+  });
 }
 
 
@@ -4618,7 +4970,7 @@ async function enviar() {
   if (anexos.length) {
     if (ESTADO.enviandoAnexos) return;
     if (!complemento) ESTADO.ultimoPedido = texto;
-    const bolha = mensagemComAnexos(texto, anexos, { complemento, requisicaoId });
+    const bolha = mensagemComAnexos(texto, anexos, { complemento, requisicaoId, entrega: complemento });
     const geracao = _navegacaoGeracao;
     if (!complemento) digitando(true);
     ESTADO.enviandoAnexos = true;
@@ -4650,7 +5002,7 @@ async function enviar() {
 
   if (texto) {
     if (!complemento) ESTADO.ultimoPedido = texto;
-    const bolha = novaMsg('user', markdown(texto), { complemento, requisicaoId });
+    const bolha = novaMsg('user', markdown(texto), { complemento, requisicaoId, entrega: complemento && !ESTADO.remoto });
     const geracao = _navegacaoGeracao;
     t.value = ''; ajustarEntrada();
     if (ESTADO.remoto) {
@@ -5274,6 +5626,10 @@ window.Emily = {
           } else if (!eraAqui && !d.parado && !d.sincronizado) {
             toast('A Emily terminou a tarefa da outra conversa.', 'ok');
           }
+          // Helpers vivem perto do progresso e do composer; o evento pode
+          // rodar isolado (testes de restauração) sem eles.
+          if (typeof _limparEntregas === 'function') _limparEntregas();
+          if (eraAqui && !d.parado && typeof _seguirFilaMensagens === 'function') _seguirFilaMensagens(d.cid);
           recarregarConversas();
           break;
         }
@@ -5288,7 +5644,7 @@ window.Emily = {
                 el.dataset.indice === String(d.indice) || (d.requisicao_id && el.dataset.requisicao === d.requisicao_id));
               if (existente) { existente.dataset.indice = String(d.indice); break; }
             }
-            const opcoes = { complemento: true, indice: d.indice };
+            const opcoes = { complemento: true, indice: d.indice, entrega: true };
             if (d.cartao?.perguntas?.length) cartaoRespondidoNoChat(d.cartao, opcoes);
             else if (d.anexos?.length) mensagemComAnexos(d.texto || '', d.anexos, opcoes);
             else novaMsg(autor, markdown(d.texto), opcoes);
@@ -5320,6 +5676,7 @@ window.Emily = {
           const mensagem = pendentes[pendentes.length - 1];
           if (mensagem && Number.isInteger(d.indice)) {
             mensagem.dataset.indice = String(d.indice);
+            if (ESTADO.duracaoTurnoMs) { mensagem.dataset.duracaoTurno = String(ESTADO.duracaoTurnoMs); ESTADO.duracaoTurnoMs = 0; }
             desenharTrilhaSalva(mensagem, d.trilha);
           }
           break;
@@ -7744,8 +8101,18 @@ function ligarTudo() {
   const t = $('#entrada');
   t.oninput = ajustarEntrada;
   t.onkeydown = e => {
+    if (e.key === 'Enter' && e.ctrlKey && !e.shiftKey && _emTarefaAqui() && !ESTADO.anexos.length && t.value.trim()) {
+      e.preventDefault();
+      if (enfileirarMensagem(t.value)) { t.value = ''; ajustarEntrada(); _atualizarBotaoEnviar(); }
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviar(); }
-    if (e.key === 'Escape' && ESTADO.ocupada && !$('#entrada').value.trim()) { e.preventDefault(); pararEmily(); }
+    // Esc duas vezes para: um toque solto não derruba a tarefa por engano.
+    if (e.key === 'Escape' && ESTADO.ocupada && !$('#entrada').value.trim()) {
+      e.preventDefault();
+      if (Date.now() - (ESTADO.escParar || 0) < 1500) { ESTADO.escParar = 0; pararEmily(); }
+      else { ESTADO.escParar = Date.now(); toast('Aperte Esc de novo para parar a Emily.'); }
+    }
   };
   $('#btn-enviar').onclick = () => ($('#btn-enviar').dataset.modo === 'parar' ? pararEmily() : enviar());
   $('#btn-parar-tarefa').onclick = pararEmily;

@@ -127,7 +127,7 @@ jobs:
           npm ci --prefix $destino --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:NODE_PATH = Join-Path $destino 'node_modules'
-          foreach ($nome in @('test_progress_sequence','test_progress_ui','test_ordem_fala_durante_tarefa','test_turno_segundo_plano_ui','test_chat_retorno_ui','test_code_ui','test_velocidade_codex_ui','test_ptt_ui','test_cartao_perguntas_ui')) {
+          foreach ($nome in @('test_progress_sequence','test_progress_ui','test_ordem_fala_durante_tarefa','test_turno_segundo_plano_ui','test_chat_retorno_ui','test_code_ui','test_velocidade_codex_ui','test_ptt_ui','test_cartao_perguntas_ui','test_chat_tarefa_ui')) {
             node "testes/$nome.js"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

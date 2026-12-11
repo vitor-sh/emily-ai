@@ -3879,6 +3879,67 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 .task-result-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 @media(prefers-reduced-motion:reduce) { .grupo-ferramentas.trabalhando > .grupo-linha .progresso-rot { animation:none; background:none; color:var(--txt-2); } }
 
+/* Chat durante a tarefa (2026-12-11): verbo em negrito + alvo em código,
+   resumo do grupo, relógio do turno, saída e diff ao abrir a etapa,
+   selo de entrega das mensagens enviadas no meio e fila do composer. */
+.grupo-linha .progresso-rot b, .passo-verbo { font-weight:650; color:var(--txt); }
+.grupo-resumo {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--txt-3); font-size:13px;
+}
+.grupo-resumo:empty { display:none; }
+.passo-rot .passo-alvo { color:var(--txt-2); }
+.passo-rot code.passo-alvo {
+  padding:0 4px; border-radius:4px; background:var(--bg-hover);
+  font:.92em var(--mono);
+}
+.progresso-relogio {
+  display:flex; align-items:baseline; gap:5px; margin:6px 0 2px;
+  color:var(--txt-3); font-size:13px;
+}
+.progresso-relogio[hidden] { display:none; }
+.progresso-relogio-tempo { font-variant-numeric:tabular-nums; }
+.progresso-relogio.ativo .progresso-relogio-rot {
+  background:linear-gradient(100deg,var(--txt-3) 38%,var(--txt) 50%,var(--txt-3) 62%);
+  background-size:240% 100%; -webkit-background-clip:text; background-clip:text; color:transparent;
+  animation:progresso-brilho 2.5s ease-in-out infinite;
+}
+.passo-codigo {
+  margin:0; padding:7px 9px; border-radius:6px; background:var(--bg-raise);
+  color:var(--txt-2); font:11px/1.5 var(--mono); white-space:pre-wrap; word-break:break-word;
+  max-height:240px; overflow:auto;
+}
+.passo-diff .d-add { color:var(--ok); }
+.passo-diff .d-del { color:var(--erro); }
+.passo-diff .d-meta { color:var(--txt-3); }
+.passo-res.passo-res-codigo {
+  padding:7px 9px; border-radius:6px; background:var(--bg-raise); font:11px/1.5 var(--mono);
+}
+.msg.de-user[data-entrega]::after {
+  display:block; margin-top:4px; text-align:right;
+  color:var(--txt-3); font-size:11px;
+}
+.msg.de-user[data-entrega="enviada"]::after { content:"Enviada · a Emily lê na próxima ação"; }
+.msg.de-user[data-entrega="recebida"]::after { content:"Recebida"; }
+.fila-mensagens { display:flex; flex-direction:column; gap:4px; margin:0 0 6px; }
+.fila-mensagens[hidden] { display:none; }
+.fila-item {
+  display:flex; align-items:center; gap:8px; min-height:34px; padding:4px 6px 4px 10px;
+  border-radius:8px; background:var(--bg-raise); color:var(--txt-2); font-size:13px;
+}
+.fila-marca { color:var(--txt-3); }
+.fila-texto { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fila-btn {
+  flex:0 0 auto; padding:3px 8px; border-radius:6px; color:var(--txt-3); font-size:12px;
+}
+.fila-btn:hover { background:var(--bg-hover); color:var(--txt); }
+.fila-btn:focus-visible { outline:1px solid var(--acento); }
+.fila-btn.fila-agora { color:var(--txt-2); }
+.fila-btn.fila-tirar { font-size:16px; line-height:1; padding:2px 7px; }
+@media(prefers-reduced-motion:reduce) {
+  .progresso-relogio.ativo .progresso-relogio-rot { animation:none; background:none; color:var(--txt-3); }
+}
+
 /* ════════════════════════════════════════════════════════════════
    CONFIGURAÇÕES — visual reformulado (2026-10-11)
    Mesma paleta quente; cada página ganha um tom próprio dentro dela
