@@ -833,6 +833,11 @@ class Api:
         "emily_atualizacao_estado": {"em_pacote": False, "demo": True,
                                       "erro": "Atualização bloqueada durante o Modo Demo."},
         "emily_atualizacao_inicio": {"verificar": False, "demo": True},
+        "app_ajuste_definir": {"ok": False, "demo": True, "mensagem": "Ajustes bloqueados durante o Modo Demo."},
+        "dados_apagar_arquivadas": {"ok": False, "mensagem": "Bloqueado durante o Modo Demo."},
+        "dados_apagar_memoria": {"ok": False, "mensagem": "Bloqueado durante o Modo Demo."},
+        "dados_limpar_parciais": {"ok": False, "mensagem": "Bloqueado durante o Modo Demo."},
+        "navegador_interno_limpar": {"ok": False, "erro": "Bloqueado durante o Modo Demo."},
         "emily_atualizar_aplicar": "Bloqueado durante o Modo Demo.",
         "emily_atualizacao_escolher_origem": "Bloqueado durante o Modo Demo.",
         "emily_atualizar_desfazer": "Bloqueado durante o Modo Demo.",
@@ -2408,6 +2413,13 @@ class Api:
         try:
             import conversas
             import modelo
+            try:
+                # "Arquivar conversas paradas" (Configurações > Geral). No
+                # máximo a cada 6 h; a conversa aberta e as fixadas ficam.
+                import config_app
+                config_app.arquivar_inativas(cid_aberto=getattr(self._j, "_cid", None) or "")
+            except Exception as e:  # noqa: BLE001
+                _log(f"arquivar paradas: {e}")
             # Uma resposta defeituosa do modelo de títulos podia salvar o ID
             # do próprio modelo. Recupera só esse caso inequívoco.
             for item in conversas.listar():
@@ -4235,6 +4247,112 @@ class Api:
             _log(f"tema_definir: {e}")
             return False
 
+    # ── Ajustes do aplicativo (config_app.py) ─────────────────────
+    # Aparência, caixa de texto, notificações, abrir com o Windows, dados e
+    # uso de tokens. Tudo salva na hora; a tela aplica o visual sozinha.
+
+    def app_ajustes_estado(self) -> dict:
+        try:
+            import config_app
+            return {"ok": True, **config_app.estado()}
+        except Exception as e:  # noqa: BLE001
+            _log(f"app_ajustes_estado: {e}")
+            return {"ok": False}
+
+    def app_ajuste_definir(self, chave: str, valor) -> dict:
+        try:
+            import config_app
+            return config_app.definir(str(chave), valor)
+        except Exception as e:  # noqa: BLE001
+            _log(f"app_ajuste_definir {chave}: {e}")
+            return {"ok": False, "mensagem": "Não consegui salvar esse ajuste."}
+
+    def notificar_windows(self, tipo: str, titulo: str, texto: str) -> bool:
+        """A tela chama isto quando a janela está sem foco (ela sabe disso)."""
+        if self._demo_ativo():
+            return False
+        try:
+            import config_app
+            return config_app.notificar(str(tipo), str(titulo)[:100], str(texto)[:300],
+                                        forcar=(tipo == "teste"))
+        except Exception as e:  # noqa: BLE001
+            _log(f"notificar_windows: {e}")
+            return False
+
+    def dados_estado(self) -> dict:
+        try:
+            import config_app
+            return {"ok": True, **config_app.dados_estado()}
+        except Exception as e:  # noqa: BLE001
+            _log(f"dados_estado: {e}")
+            return {"ok": False}
+
+    def dados_abrir_pasta(self) -> bool:
+        try:
+            import config_app
+            return config_app.abrir_pasta_dados()
+        except Exception as e:  # noqa: BLE001
+            _log(f"dados_abrir_pasta: {e}")
+            return False
+
+    def dados_apagar_arquivadas(self) -> dict:
+        try:
+            import conversas
+            import modelo
+            apagadas = 0
+            for c in conversas.listar():
+                if not c.get("arquivada") or modelo.web_turno_ativo(c.get("id")):
+                    continue
+                if self._j._cid == c.get("id"):
+                    self._j._cid = None
+                if conversas.apagar(c["id"]):
+                    apagadas += 1
+            self._j._push("conversas", {})
+            return {"ok": True, "apagadas": apagadas}
+        except Exception as e:  # noqa: BLE001
+            _log(f"dados_apagar_arquivadas: {e}")
+            return {"ok": False, "mensagem": "Não consegui apagar as arquivadas."}
+
+    def dados_apagar_memoria(self) -> dict:
+        try:
+            import config_app
+            return {"ok": True, "apagados": config_app.apagar_memoria_fatos()}
+        except Exception as e:  # noqa: BLE001
+            _log(f"dados_apagar_memoria: {e}")
+            return {"ok": False, "mensagem": "Não consegui apagar a memória."}
+
+    def dados_limpar_parciais(self) -> dict:
+        try:
+            import config_app
+            return {"ok": True, "removidos": config_app.limpar_downloads_parciais()}
+        except Exception as e:  # noqa: BLE001
+            _log(f"dados_limpar_parciais: {e}")
+            return {"ok": False, "mensagem": "Não consegui limpar os downloads parados."}
+
+    def uso_tokens(self, periodo: str = "7d") -> dict:
+        try:
+            import config_app
+            return {"ok": True, **config_app.uso_tokens(str(periodo))}
+        except Exception as e:  # noqa: BLE001
+            _log(f"uso_tokens: {e}")
+            return {"ok": False, "modelos": [], "total": {}}
+
+    def navegador_interno_dados(self) -> dict:
+        try:
+            import navegador_interno
+            return navegador_interno.dados_estado()
+        except Exception as e:  # noqa: BLE001
+            _log(f"navegador_interno_dados: {e}")
+            return {"ok": False, "tamanhos": {}}
+
+    def navegador_interno_limpar(self, grupos: list) -> dict:
+        try:
+            import navegador_interno
+            return navegador_interno.limpar_dados(list(grupos or []))
+        except Exception as e:  # noqa: BLE001
+            _log(f"navegador_interno_limpar: {e}")
+            return {"ok": False, "erro": "Não consegui limpar o navegador."}
+
     # A janela roda com private_mode=True, então o localStorage some ao fechar.
     # Volume e mudo da música do tema ficam nas preferências locais deste PC.
     def tema_musica_estado(self) -> dict:
@@ -5340,7 +5458,8 @@ class JanelaEmily:
         self._sair_de_verdade = False
         self._tray = None
         self._iniciar_oculta = os.getenv("EMILY_INICIAR_OCULTA",
-                                         "").strip() == "1"
+                                         "").strip() == "1" or (
+            "--oculta" in sys.argv and os.getenv("EMILY_INICIAR_OCULTA", "").strip() != "0")
         self._visivel = not self._iniciar_oculta
 
         self._ouvinte_agente_ui = self._publicar_estado_agente_ui

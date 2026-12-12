@@ -50,6 +50,29 @@ function oficina() {
     tema_definir: () => true,
     tema_musica_estado: () => ({ volume: 0.35, mudo: false }),
     tema_musica_definir: () => true,
+    app_ajustes_estado: () => ({ ok: true, ...(window._ajustesOficina ||= {
+      ui_fonte_chat_px: 16, ui_fonte_codigo_px: 12.5, ui_fonte_chat: 'padrao', ui_acento: '',
+      ui_reduzir_animacoes: false, composer_enviar: 'enter', composer_corretor: false,
+      composer_durante_tarefa: 'complemento', notificar_fim_tarefa: true, notificar_aprovacao: true,
+      iniciar_oculta: false, arquivar_inativas_dias: 0, atalhos: {},
+      inicio_windows: { disponivel: false, ativo: false, motivo: 'Prévia no navegador.' } }) }),
+    app_ajuste_definir: (chave, valor) => {
+      window._ajustesOficina ||= {};
+      window._ajustesOficina[chave] = valor;
+      return { ok: true, estado: window._ajustesOficina };
+    },
+    notificar_windows: () => false,
+    dados_estado: () => ({ ok: true, pasta: 'C:\\Users\\voce\\AppData\\Local\\Emily', conversas: 42, arquivadas: 5,
+      itens: [{ id: 'conversas', nome: 'Conversas', bytes: 18300000, existe: true },
+              { id: 'memoria', nome: 'Memória de fatos', bytes: 41000, existe: true },
+              { id: 'navegador', nome: 'Navegador interno (cookies, cache e histórico)', bytes: 286000000, existe: true }] }),
+    dados_abrir_pasta: () => false,
+    uso_tokens: () => ({ ok: true, periodo: '7d', registro_desde: Date.now() / 1000 - 9 * 86400,
+      modelos: [{ modelo: 'claude-sonnet-5.5', provedor: 'omniroute', chamadas: 318, entrada: 9120000, saida: 402000, cache: 6100000 },
+                { modelo: 'kimi-k3.1-pro', provedor: 'kimi', chamadas: 41, entrada: 610000, saida: 38000, cache: 0 }],
+      total: { chamadas: 359, entrada: 9730000, saida: 440000, cache: 6100000 } }),
+    navegador_interno_dados: () => ({ ok: true, aberto: false,
+      tamanhos: { historico: 3200000, cookies: 21000000, cache: 260000000, senhas: 180000 } }),
     estado_demo: () => ({ ativo: demoOficina, nome: demoOficina ? 'Visitante' : '', turnos_ativos: 0 }),
     iniciar_demo: () => ({ ok: true, ativo: (demoOficina = true), nome: 'Visitante' }),
     encerrar_demo: () => ({ ok: true, ativo: (demoOficina = false) }),
@@ -390,7 +413,7 @@ const ESTADO = {
   anexos: [],
   ultimoPedido: '',
   vozTexto: false,
-  cfgPagina: 'automacao',
+  cfgPagina: 'geral',
   emilyAberta: null,
   emilyBolhaDoTurno: null,
   ditoNoCartao: '',
@@ -4791,11 +4814,14 @@ function _atualizarBotaoEnviar() {
   }
   const dica = typeof document !== 'undefined' ? document.querySelector?.('#composer .composer-dica') : null;
   if (dica) {
-    dica.dataset.padrao ||= dica.textContent;
+    const ctrl = ESTADO.app?.composer_enviar === 'ctrl_enter';
+    const fila = ESTADO.app?.composer_durante_tarefa === 'fila';
     const ocupadaAqui = (ESTADO.ocupada || nesteChat) && !ESTADO.remoto;
+    const env = ctrl ? 'Ctrl+Enter' : 'Enter';
     dica.textContent = ocupadaAqui
-      ? 'Enter manda agora · Ctrl+Enter deixa na fila · Esc duas vezes para'
-      : dica.dataset.padrao;
+      ? (fila ? `${env} deixa na fila · Alt+${env} manda agora · Esc duas vezes para`
+              : `${env} manda agora · ${ctrl ? 'Ctrl+Shift+Enter' : 'Ctrl+Enter'} deixa na fila · Esc duas vezes para`)
+      : `${env} envia · ${ctrl ? 'Enter' : 'Shift+Enter'} quebra linha · Ctrl+V cola texto, imagens e arquivos`;
   }
   b.disabled = ESTADO.parando || (!parar && !temTexto);
 }
@@ -5846,7 +5872,10 @@ window.Emily = {
           novaMsg(autor, markdown(texto), { complemento: !!d.complemento });
           break;
         }
-        case 'resposta':  if (!ESTADO.parando) emilyRespostaFinal(d.texto, d.fontes); break;
+        case 'resposta':
+          if (!ESTADO.parando) emilyRespostaFinal(d.texto, d.fontes);
+          avisarSemFoco('fim_tarefa', 'A Emily respondeu', d.texto);
+          break;
         case 'imagem':    imagemNoChat(d.url, d.autor || 'user'); break;
         case 'salvar':    ofertaSalvar(d.caminho, d.url); break;
         case 'progresso': progresso(d.fase, d.dados || {}); break;
@@ -5893,8 +5922,14 @@ window.Emily = {
         case 'player_comando': playerComando(d.acao, d.dados || {}); break;
         // Emily Code: pergunta ou pedido de permissão (modal bonito).
         case 'emily_code': emilyCodeEvento(d); break;
-        case 'pergunta_usuario': mostrarPerguntaUsuario(d); break;
-        case 'aprovacao': mostrarAprovacao(d); break;
+        case 'pergunta_usuario':
+          mostrarPerguntaUsuario(d);
+          avisarSemFoco('aprovacao', 'A Emily tem uma pergunta', d.perguntas?.[0]?.pergunta || d.pergunta || '');
+          break;
+        case 'aprovacao':
+          mostrarAprovacao(d);
+          avisarSemFoco('aprovacao', 'A Emily pede permissão', d.titulo || '');
+          break;
         case 'aprovacao_fim': {
           const cartao = document.getElementById('aprovacao-emily');
           if (cartao?.dataset.ticket === d.id) cartao.remove();
@@ -5918,28 +5953,38 @@ window.Emily = {
    ════════════════════════════════════════════════════════════════ */
 
 const CONFIG_GRUPOS = [
-  { nome: 'Emily', paginas: [
-    { id: 'aparencia', titulo: 'Aparência', ico: 'olho', tom: 'rosa', sobre: 'Tema e cores da interface', busca: 'tema cores visual ronova laranja vermelho escuro' },
-    { id: 'automacao', titulo: 'Automação', ico: 'faisca', tom: 'ambar', sobre: 'O que ela faz sozinha', busca: 'discord autonomia espiadinha voz muda' },
+  { nome: 'Aplicativo', paginas: [
+    { id: 'geral', titulo: 'Geral', ico: 'engrenagem', tom: 'oliva', sobre: 'Inicialização, janela e conversas paradas', busca: 'windows iniciar abrir inicialização bandeja arquivar fechar' },
+    { id: 'personalizacao', titulo: 'Personalização', ico: 'pessoa', tom: 'rosa', sobre: 'Seu nome, sua foto e o jeito dela', busca: 'perfil nome foto avatar personalidade instruções estilo' },
+    { id: 'aparencia', titulo: 'Aparência', ico: 'paleta', tom: 'rosa', sobre: 'Tema, cor de destaque e tamanho do texto', busca: 'tema cores visual ronova laranja fonte letra tamanho animações destaque' },
+    { id: 'caixa', titulo: 'Caixa de texto', ico: 'lapis', tom: 'areia', sobre: 'Como enviar e o que acontece durante uma tarefa', busca: 'enter ctrl enviar fila corretor ortográfico contexto composer' },
+    { id: 'notificacoes', titulo: 'Notificações', ico: 'sino', tom: 'ambar', sobre: 'Avisos do Windows quando ela precisa de você', busca: 'aviso notificação windows toast terminou aprovação' },
+    { id: 'atalhos', titulo: 'Atalhos de teclado', ico: 'tecla', tom: 'coral', sobre: 'Todas as combinações, com troca e restauração', busca: 'teclado tecla combinação ctrl' },
+    { id: 'voz', titulo: 'Voz e áudio', ico: 'ondas', tom: 'coral', sobre: 'Fala, microfone e limpeza do áudio', busca: 'volume microfone ruído silero delegação muda' },
+  ] },
+  { nome: 'Agente', paginas: [
+    { id: 'comportamento', titulo: 'Iniciativa', ico: 'faisca', tom: 'ambar', sobre: 'O que ela faz sem você pedir', busca: 'autonomia espiadinha sozinha iniciativa' },
     { id: 'permissoes', titulo: 'Permissões', ico: 'escudo', tom: 'oliva', sobre: 'Quando ela pergunta antes de agir', busca: 'sandbox terminal aprovação irrestrito perguntar pastas regras tomada segurança' },
-    { id: 'voz', titulo: 'Voz e áudio', ico: 'ondas', tom: 'coral', sobre: 'Fala, microfone e limpeza do áudio', busca: 'volume microfone ruído silero delegação' },
     { id: 'visual', titulo: 'Agente visual', ico: 'cursor', tom: 'areia', sobre: 'Modelo que vê e controla a tela', busca: 'modelo thinking raciocínio tela teclado' },
-    { id: 'discord', titulo: 'Modelo do Discord', ico: 'robo', tom: 'rosa', sobre: 'Quem responde no servidor', busca: 'respostas cérebro modelo' },
+    { id: 'discord', titulo: 'Discord', ico: 'robo', tom: 'rosa', sobre: 'Servidor, call e o modelo das respostas', busca: 'respostas cérebro modelo acompanhar call servidor' },
   ] },
   { nome: 'Conexão', paginas: [
     { id: 'provedor', titulo: 'Conexão de IA', ico: 'cerebro', tom: 'coral', sobre: 'Kimi gratuito, OmniRoute e seus modelos', busca: 'kimi moonshot gratuito omniroute api endpoint provedor modelos chave openai kiro' },
+    { id: 'extensao', titulo: 'Extensão do navegador', ico: 'cubo', tom: 'oliva', sobre: 'Conexão local com Chrome e Brave', busca: 'parear token aba integração' },
   ] },
   { nome: 'Dados', paginas: [
     { id: 'memoria', titulo: 'Memória', ico: 'cerebro', tom: 'coral', sobre: 'O que ela lembra de você e dos outros', busca: 'você pessoas discord unificada fatos' },
+    { id: 'dados', titulo: 'Dados e armazenamento', ico: 'disco', tom: 'areia', sobre: 'Espaço usado, arquivadas e limpeza', busca: 'disco espaço pasta arquivadas apagar limpar backup downloads' },
+    { id: 'uso', titulo: 'Uso de tokens', ico: 'nivel', tom: 'oliva', sobre: 'Quanto cada modelo gastou', busca: 'tokens gasto consumo modelo entrada saída cache' },
+    { id: 'navegador', titulo: 'Navegador interno', ico: 'globo', tom: 'coral', sobre: 'Histórico, cookies, cache e senhas', busca: 'limpar histórico cookies cache senhas login navegador' },
   ] },
   { nome: 'Dispositivos', paginas: [
-    { id: 'casa', titulo: 'Casa', ico: 'lampada', tom: 'ambar', sobre: 'Lâmpada e tomada inteligentes', busca: 'luz lampada cor brilho tomada energia tuya smart life' },
     { id: 'tv', titulo: 'TV', ico: 'tv', tom: 'areia', sobre: 'Android TV pela rede de casa', busca: 'parear conectar dispositivo' },
-    { id: 'gateway', titulo: 'Conexão do celular', ico: 'celular', tom: 'ambar', sobre: 'Ponte entre o PC e o Android', busca: 'gateway ngrok endpoint android url túnel' },
     { id: 'sistema', titulo: 'Este computador', ico: 'chip', tom: 'oliva', sobre: 'Uso do processador e da memória', busca: 'processador memória uso sistema' },
+    { id: 'casa', titulo: 'Casa', ico: 'lampada', tom: 'ambar', sobre: 'Lâmpada e tomada inteligentes', busca: 'luz lampada cor brilho tomada energia tuya smart life', desativada: true },
+    { id: 'gateway', titulo: 'Conexão do celular', ico: 'celular', tom: 'ambar', sobre: 'Ponte entre o PC e o Android', busca: 'gateway ngrok endpoint android url túnel', desativada: true },
   ] },
-  { nome: 'Aplicativo', paginas: [
-    { id: 'extensao', titulo: 'Extensão do navegador', ico: 'globo', tom: 'oliva', sobre: 'Conexão local com Chrome e Brave', busca: 'parear token aba' },
+  { nome: 'Sobre', paginas: [
     { id: 'atualizacao', titulo: 'Atualização', ico: 'baixar', tom: 'oliva', sobre: 'Versão e atualizações da Emily', busca: 'versão instalar recursos' },
   ] },
 ];
@@ -6013,17 +6058,22 @@ function selecionarConfig(id, { rolar = true } = {}) {
   const trilha = $('#cfg-trilha');
   if (trilha) trilha.textContent = CONFIG_GRUPOS.find(g => g.paginas.includes(pagina))?.nome || 'Emily';
   if (rolar) $('.config')?.scrollTo({ top: 0, behavior: 'auto' });
+  // Dados, uso e navegador medem disco: só quando a página abre.
+  CARREGAR_PAGINA_CFG[pagina.id]?.();
 }
 
+const _normCfg = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/* A busca olha o nome da página, as palavras-chave E o texto de todos os
+   ajustes dela (ESTADO.cfgTextos, montado no fim do montarConfig). */
 function filtrarNavegacaoConfig() {
-  const termo = ($('#cfg-busca')?.value || '').normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const termo = _normCfg($('#cfg-busca')?.value).trim();
   let encontrados = 0;
   $$('.cfg-nav-grupo').forEach(grupo => {
     let visiveis = 0;
     $$('.cfg-nav-item', grupo).forEach(b => {
-      const texto = b.dataset.cfgBusca || '';
-      b.hidden = !!termo && !texto.includes(termo);
+      const texto = `${b.dataset.cfgBusca || ''} ${ESTADO.cfgTextos?.[b.dataset.cfgAbrir] || ''}`;
+      b.hidden = b.dataset.oculta === '1' || (!!termo && !texto.includes(termo));
       if (!b.hidden) visiveis++;
     });
     grupo.hidden = visiveis === 0;
@@ -6031,6 +6081,13 @@ function filtrarNavegacaoConfig() {
   });
   const vazio = $('#cfg-nav-vazio');
   if (vazio) vazio.hidden = encontrados > 0;
+  marcarAchadosConfig(termo);
+}
+
+function marcarAchadosConfig(termo) {
+  const alvos = '.config .secao[data-cfg-secao] :is(.item, .campo, .cfg-perm-modo, .tema-opcao)';
+  $$(alvos).forEach(el => el.classList.toggle('cfg-achado',
+    termo.length >= 2 && _normCfg(el.textContent).includes(termo)));
 }
 
 function montarNavegacaoConfig() {
@@ -6039,11 +6096,11 @@ function montarNavegacaoConfig() {
   nav.innerHTML = CONFIG_GRUPOS.map(grupo => `
     <div class="cfg-nav-grupo">
       <p class="cfg-nav-grupo-titulo">${esc(grupo.nome)}</p>
-      ${grupo.paginas.map(p => `<button class="cfg-nav-item" type="button" data-tom="${p.tom || 'coral'}"
+      ${grupo.paginas.map(p => `<button class="cfg-nav-item${p.desativada ? ' desativada' : ''}" type="button" data-tom="${p.tom || 'coral'}"
         data-cfg-abrir="${p.id}" data-cfg-busca="${esc((p.titulo + ' ' + p.busca)
           .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())}">
         <span class="cfg-nav-tile" aria-hidden="true">${svg(ICO[p.ico], 'cfg-nav-ico')}</span>
-        <span class="cfg-nav-txt">${esc(p.titulo)}</span></button>`).join('')}
+        <span class="cfg-nav-txt">${esc(p.titulo)}</span>${p.desativada ? '<span class="cfg-nav-tag">Off</span>' : ''}</button>`).join('')}
     </div>`).join('');
   $$('.cfg-nav-item', nav).forEach(b => b.onclick = () => selecionarConfig(b.dataset.cfgAbrir));
   const busca = $('#cfg-busca');
@@ -6053,7 +6110,10 @@ function montarNavegacaoConfig() {
     busca.onkeydown = e => {
       if (e.key === 'Enter') {
         const primeiro = $('.cfg-nav-item:not([hidden])', nav);
-        if (primeiro) { e.preventDefault(); primeiro.click(); busca.blur(); }
+        if (primeiro) {
+          e.preventDefault(); primeiro.click(); busca.blur();
+          $('.config .secao:not([hidden]) .cfg-achado')?.scrollIntoView({ block: 'center' });
+        }
       }
     };
   }
@@ -6275,10 +6335,13 @@ function ligarPersonalizacaoPublica(estado) {
   for (const [id, chave] of [['memoria', 'memoria_ativa'], ['iniciativa', 'autonomia_experimental'], ['tela', 'permitir_tela'], ['programas', 'permitir_programas'], ['arquivos', 'permitir_arquivos']]) {
     const botao = $(`#cfg-exp-${id}`);
     botao.setAttribute('aria-checked', String(escolhas[chave] ?? (id === 'memoria')));
-    botao.onclick = () => botao.setAttribute('aria-checked', String(botao.getAttribute('aria-checked') !== 'true'));
+    botao.onclick = () => { botao.setAttribute('aria-checked', String(botao.getAttribute('aria-checked') !== 'true')); salvar(); };
   }
-  $('#cfg-exp-salvar').onclick = async () => {
-    const botao = $('#cfg-exp-salvar'); botao.disabled = true;
+  estilo.onchange = () => salvar();
+  tamanho.onchange = () => salvar();
+  $('#cfg-exp-instrucoes').onchange = () => salvar();
+  // Salva na hora: cada mudança grava tudo de uma vez.
+  async function salvar() {
     const dados = { estilo: estilo.value, tamanho_respostas: tamanho.value,
       instrucoes: $('#cfg-exp-instrucoes').value };
     for (const [id, chave] of [['memoria', 'memoria_ativa'], ['iniciativa', 'autonomia_experimental'], ['tela', 'permitir_tela'], ['programas', 'permitir_programas'], ['arquivos', 'permitir_arquivos']]) {
@@ -6288,8 +6351,7 @@ function ligarPersonalizacaoPublica(estado) {
     const aviso = $('#cfg-exp-status'); aviso.textContent = r?.mensagem || 'Não consegui salvar.';
     aviso.style.color = r?.ok ? 'var(--ok)' : 'var(--erro)';
     if (r?.ok) { Object.assign(escolhas, r.experiencia); estado.experiencia = r.experiencia; }
-    botao.disabled = false;
-  };
+  }
 }
 
 function ligarProvedorPublico(estado) {
@@ -6391,6 +6453,446 @@ function ligarProvedorPublico(estado) {
   desenharModelos(); atualizar();
 }
 
+/* ── Ajustes do aplicativo (config_app.py) ────────────────────────
+   Tudo salva na hora: cada controle chama app_ajuste_definir e a tela
+   repinta com o estado que o backend devolveu. */
+
+const ACENTOS_COR = {
+  '': ['Laranja', '#c96442', '#d9795a', 'rgba(201,100,66,.14)'],
+  rosa: ['Rosa', '#d4699a', '#e083ad', 'rgba(212,105,154,.14)'],
+  vermelho: ['Vermelho', '#d0524a', '#dc6c64', 'rgba(208,82,74,.14)'],
+  roxo: ['Roxo', '#9a7ad8', '#ae93e2', 'rgba(154,122,216,.14)'],
+  azul: ['Azul', '#5b9bd5', '#78afe0', 'rgba(91,155,213,.14)'],
+  verde: ['Verde', '#6fae7a', '#88c092', 'rgba(111,174,122,.14)'],
+  ambar: ['Âmbar', '#d3a35c', '#ddb578', 'rgba(211,163,92,.14)'],
+};
+
+function aplicarAjustesApp() {
+  const ap = ESTADO.app || {};
+  const raiz = document.documentElement;
+  raiz.style.setProperty('--fonte-chat-px', `${Number(ap.ui_fonte_chat_px) || 16}px`);
+  raiz.style.setProperty('--fonte-codigo-px', `${Number(ap.ui_fonte_codigo_px) || 12.5}px`);
+  if (ap.ui_acento) raiz.dataset.acento = ap.ui_acento; else delete raiz.dataset.acento;
+  if (ap.ui_fonte_chat && ap.ui_fonte_chat !== 'padrao') raiz.dataset.fonteChat = ap.ui_fonte_chat;
+  else delete raiz.dataset.fonteChat;
+  raiz.classList.toggle('reduzir-animacoes', !!ap.ui_reduzir_animacoes);
+  const entrada = $('#entrada');
+  if (entrada) entrada.spellcheck = !!ap.composer_corretor;
+  try { _atualizarBotaoEnviar(); } catch (_) { /* composer ainda não existe */ }
+}
+
+/* Aviso do Windows só quando a janela não está em foco; o backend confere
+   se o tipo de aviso está ligado. */
+let _ultimoAvisoSemFoco = 0;
+function avisarSemFoco(tipo, titulo, texto) {
+  if (document.hasFocus() || ESTADO.demo) return;
+  const agora = Date.now();
+  if (tipo === 'fim_tarefa' && agora - _ultimoAvisoSemFoco < 4000) return;
+  _ultimoAvisoSemFoco = agora;
+  const limpo = String(texto || '').replace(/```[\s\S]*?```/g, ' [código] ')
+    .replace(/[*_`#>\[\]]/g, '').replace(/\s+/g, ' ').trim();
+  tenta('notificar_windows', tipo, titulo, limpo.slice(0, 220));
+}
+
+/* ── Atalhos trocáveis ── */
+const ATALHOS = [
+  { id: 'nova_conversa', nome: 'Nova conversa', padrao: 'Ctrl+N', fazer: () => novaConversa() },
+  { id: 'inicio', nome: 'Voltar ao início', padrao: 'Ctrl+Shift+H', fazer: () => voltarAoInicio() },
+  { id: 'barra_lateral', nome: 'Recolher a barra lateral', padrao: 'Ctrl+B',
+    fazer: () => { if (ESTADO.tela !== 'config') $('#btn-sidebar')?.click(); } },
+  { id: 'buscar', nome: 'Buscar conversas (ou ajustes)', padrao: 'Ctrl+K',
+    fazer: () => $(ESTADO.tela === 'config' ? '#cfg-busca' : '#busca')?.focus() },
+  { id: 'code', nome: 'Abrir o Emily Code', padrao: 'Ctrl+Shift+K', fazer: () => irPara('code', { forcar: true }) },
+  { id: 'config', nome: 'Abrir as configurações', padrao: 'Ctrl+,', fazer: () => irPara('config') },
+  { id: 'cloud', nome: 'Abrir a nuvem', padrao: 'Ctrl+Shift+D', fazer: () => irPara('cloud', { forcar: true }) },
+  { id: 'musica_play', nome: 'Música: tocar ou pausar', padrao: 'Ctrl+Alt+Espaço', fazer: () => Player.playPause() },
+  { id: 'musica_proxima', nome: 'Música: próxima', padrao: 'Ctrl+Alt+ArrowRight', fazer: () => Player.proxima({ manual: true }) },
+  { id: 'musica_anterior', nome: 'Música: anterior', padrao: 'Ctrl+Alt+ArrowLeft', fazer: () => Player.anterior(true) },
+];
+const ATALHOS_FIXOS = [
+  ['Ctrl+Shift+O', 'Nova conversa (alternativo)'], ['Ctrl+1 … Ctrl+9', 'Abrir a conversa daquela posição'],
+  ['Esc', 'Sair das configurações'], ['Esc duas vezes', 'Parar a Emily'], ['Segurar Ctrl', 'Mostrar os atalhos da barra lateral'],
+];
+
+function atalhoAtual(id) {
+  const a = ATALHOS.find(x => x.id === id);
+  return (ESTADO.app?.atalhos || {})[id] || a?.padrao || '';
+}
+
+function comboDoEvento(e) {
+  let tecla = '';
+  if (/^Key[A-Z]$/.test(e.code)) tecla = e.code.slice(3);
+  else if (/^Digit\d$/.test(e.code)) tecla = e.code.slice(5);
+  else if (e.code === 'Space') tecla = 'Espaço';
+  else if (/^F([1-9]|1[0-2])$/.test(e.key)) tecla = e.key;
+  else if (/^Arrow(Up|Down|Left|Right)$/.test(e.key)) tecla = e.key;
+  else if (/^[,.;/\\\[\]'`=-]$/.test(e.key)) tecla = e.key;
+  if (!tecla) return '';
+  const combo = `${e.ctrlKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${tecla}`;
+  // Sem Ctrl/Alt só vale tecla F: senão digitar no chat dispararia atalho.
+  return (e.ctrlKey || e.altKey || /^(Shift\+)?F\d/.test(combo)) ? combo : '';
+}
+
+const rotuloCombo = c => String(c || '').replace('ArrowRight', '→').replace('ArrowLeft', '←')
+  .replace('ArrowUp', '↑').replace('ArrowDown', '↓');
+const kbdCombo = c => rotuloCombo(c).split('+').map(p => `<kbd>${esc(p)}</kbd>`).join('<span class="cfg-kbd-mais">+</span>');
+
+function cfgDesativada(texto) {
+  return `<div class="cfg-desativada">${svg(ICO.info, 'item-ico')}<div><strong>Desativada por enquanto</strong><p>${esc(texto)}</p></div></div>`;
+}
+
+const _bytes = n => {
+  n = Number(n) || 0;
+  if (n < 1024) return `${n} B`;
+  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return `${n.toLocaleString('pt-BR', { maximumFractionDigits: n < 10 ? 1 : 0 })} ${u[i]}`;
+};
+const _tokens = n => {
+  n = Number(n) || 0;
+  if (n >= 1e6) return `${(n / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mi`;
+  if (n >= 1e3) return `${(n / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mil`;
+  return String(n);
+};
+
+function _segAjuste(chave, atual, opcoes) {
+  return `<div class="cfg-seg" role="radiogroup">${opcoes.map(([v, r]) => `
+    <button type="button" role="radio" class="cfg-seg-op${v === atual ? ' ativa' : ''}" aria-checked="${v === atual}"
+            data-ajuste-opcao="${chave}" data-valor="${esc(JSON.stringify(v))}">${esc(r)}</button>`).join('')}</div>`;
+}
+const _linhaAjuste = (ico, tit, sub, controle, extra = '') => `
+  <div class="item${extra}">${svg(ico, 'item-ico')}
+    <div class="item-txt"><strong>${esc(tit)}</strong><small>${esc(sub)}</small></div>${controle}</div>`;
+const _chaveAjuste = (chave, tit, ligado, desligada = false) =>
+  `<button class="chave" role="switch" data-ajuste="${chave}" aria-label="${esc(tit)}" aria-checked="${!!ligado}"${desligada ? ' disabled' : ''}></button>`;
+const _faixaAjuste = (chave, min, max, passo, valor, rot) => `
+  <input type="range" class="vol-slider" data-ajuste-faixa="${chave}" min="${min}" max="${max}" step="${passo}" value="${valor}" aria-label="${esc(rot)}">
+  <span class="vol-valor" data-faixa-valor="${chave}">${String(valor).replace('.', ',')} px</span>`;
+
+function PAGINAS_NOVAS_CFG({ a, ap, pf, linhaChave, publico }) {
+  const iw = ap.inicio_windows || {};
+  const inicial = ((pf.nome || 'V')[0] || 'V').toUpperCase();
+  const ronova = ESTADO.tema === 'ronova';
+  const geral = secao('Geral', `
+    <div class="lista">
+      ${_linhaAjuste(ICO.raio, 'Abrir com o Windows', iw.disponivel ? 'A Emily abre sozinha quando você entra no Windows' : (iw.motivo || 'Indisponível neste PC'),
+        _chaveAjuste('abrir_com_windows', 'Abrir com o Windows', iw.ativo, !iw.disponivel))}
+      ${_linhaAjuste(ICO.olho, 'Abrir escondida', 'Ao abrir com o Windows, fica na bandeja em vez de mostrar a janela',
+        _chaveAjuste('iniciar_oculta', 'Abrir escondida', ap.iniciar_oculta))}
+    </div>
+    <h3 class="cfg-sub">Conversas</h3>
+    <div class="lista">
+      ${_linhaAjuste(ICO.arquivar, 'Arquivar conversas paradas', 'Fixadas, com tarefa pendente e a conversa aberta nunca saem da lista', '', ' cfg-item-col')}
+      <div class="item cfg-item-ctrl">${_segAjuste('arquivar_inativas_dias', Number(ap.arquivar_inativas_dias) || 0,
+        [[0, 'Nunca'], [7, '7 dias'], [14, '14 dias'], [30, '30 dias'], [90, '90 dias']])}</div>
+    </div>
+    <h3 class="cfg-sub">Perfil e entrada</h3>
+    <div class="lista"><div class="item">${svg(ICO.pessoa, 'item-ico')}<div class="item-txt"><strong>Trocar de perfil</strong><small>Volta à escolha entre perfil privado e espaço sem senha. Nada é apagado.</small></div><button class="btn-linha" id="cfg-sair-perfil" type="button">Sair</button></div><p class="secao-nota" id="cfg-sair-status" role="status" hidden></p></div>`,
+    '', '', 'geral');
+
+  const personalizacao = secao('Personalização', `
+    <div class="perf-foto">
+      <div class="perf-av" id="perf-av">${pf.avatar_usuario ? `<img src="${pf.avatar_usuario}" alt="">` : esc(inicial)}</div>
+      <div class="perf-foto-txt"><button class="btn-linha" id="perf-trocar-foto" type="button">Trocar foto</button>
+        <small>Sua foto aparece só no seu canto. O retrato da Emily não muda.</small></div>
+    </div>
+    <label class="campo"><span>Seu nome</span>
+      <input id="perf-nome" value="${esc(pf.nome || '')}" placeholder="Como a Emily te chama" spellcheck="false"></label>
+    <label class="campo"><span>Instruções personalizadas</span>
+      <textarea id="perf-pers" rows="5" placeholder="Ex.: fala mais curto, me chama de chefe, segura os palavrões quando eu tô no trabalho..." spellcheck="false">${esc(pf.personalidade_extra || '')}</textarea>
+      <small>Entra por cima do jeito dela, sem substituir a base. Salva quando você sai do campo.</small></label>
+    <p class="secao-nota" id="perf-status" role="status" aria-live="polite"></p>
+    ${publico ? `<div id="cfg-personalizacao">
+      <h3 class="cfg-sub">Estilo e consentimentos</h3>
+      <div class="cfg-exp-linhas"><label class="campo"><span>Estilo da Emily</span><select id="cfg-exp-estilo"></select></label><label class="campo"><span>Tamanho das respostas</span><select id="cfg-exp-tamanho"><option value="curtas">Mais curtas</option><option value="natural">Natural</option><option value="detalhadas">Mais detalhadas</option></select></label></div>
+      <label class="campo"><span>Instruções deste espaço</span><textarea id="cfg-exp-instrucoes" rows="4" maxlength="4000" placeholder="Como a Emily deve conversar com você"></textarea></label>
+      <div class="lista">
+        <div class="item">${svg(ICO.chat, 'item-ico')}<div class="item-txt"><strong>Memória comum e unificada</strong><small>Lembrar fatos e preferências somente deste perfil local</small></div><button class="chave" id="cfg-exp-memoria" role="switch" aria-label="Memória comum e unificada" aria-checked="true"></button></div>
+        <div class="item">${svg(ICO.raio, 'item-ico')}<div class="item-txt"><strong>Iniciativa experimental</strong><small>Pequenas ações úteis por conta própria, dentro dos consentimentos</small></div><button class="chave" id="cfg-exp-iniciativa" role="switch" aria-label="Iniciativa experimental" aria-checked="false"></button></div>
+        <div class="item">${svg(ICO.olho, 'item-ico')}<div class="item-txt"><strong>Ver e controlar a tela</strong><small>Capturas, mouse e teclado</small></div><button class="chave" id="cfg-exp-tela" role="switch" aria-label="Ver e controlar a tela" aria-checked="false"></button></div>
+        <div class="item">${svg(ICO.terminal, 'item-ico')}<div class="item-txt"><strong>Abrir e controlar programas</strong><small>Aplicativos e comandos autorizados</small></div><button class="chave" id="cfg-exp-programas" role="switch" aria-label="Abrir e controlar programas" aria-checked="false"></button></div>
+        <div class="item">${svg(ICO.pasta, 'item-ico')}<div class="item-txt"><strong>Acessar arquivos</strong><small>Dentro dos limites de segurança do programa</small></div><button class="chave" id="cfg-exp-arquivos" role="switch" aria-label="Acessar arquivos" aria-checked="false"></button></div>
+      </div>
+      <p class="secao-nota" id="cfg-exp-status" role="status" aria-live="polite"></p>
+    </div>` : ''}`, '', '', 'personalizacao');
+
+  const aparencia = secao('Aparência', `
+    <h3 class="cfg-sub cfg-sub-topo">Tema</h3>
+    ${htmlTemas(ESTADO.tema || 'padrao')}
+    <h3 class="cfg-sub">Cor de destaque</h3>
+    <div class="cfg-acentos" role="radiogroup" aria-label="Cor de destaque">${Object.entries(ACENTOS_COR).map(([id, [nome, cor]]) => `
+      <button type="button" role="radio" class="cfg-acento${(ap.ui_acento || '') === id ? ' ativa' : ''}" aria-checked="${(ap.ui_acento || '') === id}"
+              data-ajuste-opcao="ui_acento" data-valor="${esc(JSON.stringify(id))}" title="${esc(nome)}" style="--cor:${cor}"><span>${esc(nome)}</span></button>`).join('')}</div>
+    <p class="secao-nota" id="cfg-acento-nota"${ronova ? '' : ' hidden'}>O tema Ronova tem as cores dele. A cor de destaque vale no tema Emily.</p>
+    <h3 class="cfg-sub">Texto</h3>
+    <div class="lista">
+      ${_linhaAjuste(ICO.lapis, 'Fonte das conversas', 'A letra das mensagens no chat', _segAjuste('ui_fonte_chat', ap.ui_fonte_chat || 'padrao', [['padrao', 'Padrão'], ['serifa', 'Serifa'], ['mono', 'Mono']]))}
+      ${_linhaAjuste(ICO.chat, 'Tamanho do texto do chat', 'Padrão: 16 px', _faixaAjuste('ui_fonte_chat_px', 13, 21, 0.5, ap.ui_fonte_chat_px ?? 16, 'Tamanho do texto do chat'))}
+      ${_linhaAjuste(ICO.codigo, 'Tamanho do código', 'Padrão: 12,5 px', _faixaAjuste('ui_fonte_codigo_px', 11, 17, 0.5, ap.ui_fonte_codigo_px ?? 12.5, 'Tamanho do código'))}
+    </div>
+    <h3 class="cfg-sub">Movimento</h3>
+    <div class="lista">
+      ${_linhaAjuste(ICO.ondas, 'Reduzir animações', 'Tira transições e efeitos de movimento da interface', _chaveAjuste('ui_reduzir_animacoes', 'Reduzir animações', ap.ui_reduzir_animacoes))}
+    </div>`, '', '', 'aparencia');
+
+  const caixa = secao('Caixa de texto', `
+    <div class="lista">
+      ${_linhaAjuste(ICO.tecla, 'Enviar mensagem com', 'Com Ctrl+Enter, o Enter sozinho quebra a linha', _segAjuste('composer_enviar', ap.composer_enviar || 'enter', [['enter', 'Enter'], ['ctrl_enter', 'Ctrl+Enter']]))}
+      ${_linhaAjuste(ICO.raio, 'Mensagem durante uma tarefa', 'Complementar entra na tarefa atual. Fila espera ela terminar', _segAjuste('composer_durante_tarefa', ap.composer_durante_tarefa || 'complemento', [['complemento', 'Complementar'], ['fila', 'Fila']]))}
+      ${_linhaAjuste(ICO.check, 'Corretor ortográfico', 'Sublinha palavras erradas enquanto você digita', _chaveAjuste('composer_corretor', 'Corretor ortográfico', ap.composer_corretor))}
+    </div>`, 'A dica embaixo da caixa de texto muda junto com esses ajustes.', '', 'caixa');
+
+  const notificacoes = secao('Notificações', `
+    <div class="lista">
+      ${_linhaAjuste(ICO.check, 'Quando ela terminar de responder', 'Aviso do Windows com o começo da resposta', _chaveAjuste('notificar_fim_tarefa', 'Avisar quando terminar', ap.notificar_fim_tarefa))}
+      ${_linhaAjuste(ICO.escudo, 'Quando ela pedir permissão ou fizer uma pergunta', 'Pra você não deixar uma tarefa parada esperando', _chaveAjuste('notificar_aprovacao', 'Avisar aprovações', ap.notificar_aprovacao))}
+      ${_linhaAjuste(ICO.sino, 'Testar aviso', 'Manda um aviso de exemplo agora', '<button class="btn-linha" id="cfg-notif-teste" type="button">Testar</button>')}
+    </div>`, 'Os avisos só aparecem quando a janela da Emily não está em foco.', '', 'notificacoes');
+
+  const atalhos = secao('Atalhos de teclado', `
+    <div class="lista" id="cfg-atalhos"></div>
+    <div class="cfg-acoes-fim"><button class="btn-linha" id="cfg-atalhos-reset" type="button">Restaurar todos</button></div>
+    <h3 class="cfg-sub">Fixos</h3>
+    <div class="lista">${ATALHOS_FIXOS.map(([c, n]) => `<div class="item cfg-atalho"><div class="item-txt"><strong>${esc(n)}</strong></div><span class="cfg-kbd">${c.includes('+') && !c.includes('…') ? kbdCombo(c) : `<kbd>${esc(c)}</kbd>`}</span></div>`).join('')}</div>`,
+    'Clique em Trocar e aperte a combinação nova. Use Ctrl, Alt ou uma tecla F. Esc cancela.', '', 'atalhos');
+
+  const iniciativa = secao('Iniciativa', `
+    <div class="lista">
+      ${linhaChave('autonomia_experimental', ICO.raio, 'Autonomia experimental',
+        'Age por conta própria em coisas simples. Ordens explícitas suas dispensam confirmação repetida', a.autonomia_experimental)}
+      ${linhaChave('espiadinha', ICO.olho, 'Espiadinha', 'De vez em quando ela dá uma olhada na sua aba e comenta algo', a.espiadinha)}
+      ${a.pet_desktop_disponivel ? linhaChave('pet_desktop_ativo', ICO.pessoa, 'Emily na área de trabalho',
+        'Mostra a Emily animada; arraste para mover e clique com o botão direito para abrir o chat', a.pet_desktop_ativo) : ''}
+    </div>`, '', '', 'comportamento');
+
+  const dados = secao('Dados e armazenamento', `<div id="cfg-dados"><p class="secao-nota">Medindo o espaço…</p></div>`,
+    'Tudo fica neste computador. Apagar aqui não tem volta.', '', 'dados');
+  const uso = secao('Uso de tokens', `
+    ${_segAjuste('_uso_periodo', ESTADO.usoPeriodo || '7d', [['hoje', 'Hoje'], ['7d', '7 dias'], ['30d', '30 dias'], ['tudo', 'Tudo']])}
+    <div id="cfg-uso"><p class="secao-nota">Somando…</p></div>`,
+    'Conta só números de cada chamada ao modelo, nada do texto das conversas.', '', 'uso');
+  const navegador = secao('Navegador interno', `<div id="cfg-navdados"><p class="secao-nota">Medindo…</p></div>`,
+    'Limpar fecha o navegador interno. Ele reabre sozinho na próxima vez que a Emily precisar.', '', 'navegador');
+
+  return geral + personalizacao + aparencia + caixa + notificacoes + atalhos + iniciativa + dados + uso + navegador;
+}
+
+function _pintarAjustes() {
+  const ap = ESTADO.app || {};
+  $$('.config [data-ajuste]').forEach(ch => {
+    const v = ch.dataset.ajuste === 'abrir_com_windows' ? ap.inicio_windows?.ativo : ap[ch.dataset.ajuste];
+    ch.setAttribute('aria-checked', String(!!v));
+  });
+  $$('.config [data-ajuste-opcao]').forEach(b => {
+    if (b.dataset.ajusteOpcao.startsWith('_')) return;
+    const atual = ap[b.dataset.ajusteOpcao] ?? '';
+    const ativa = JSON.stringify(atual) === b.dataset.valor;
+    b.classList.toggle('ativa', ativa); b.setAttribute('aria-checked', String(ativa));
+  });
+  $$('.config [data-ajuste-faixa]').forEach(r => {
+    const chave = r.dataset.ajusteFaixa;
+    if (document.activeElement !== r && ap[chave] != null) r.value = ap[chave];
+    r.style.setProperty('--pct', `${(r.value - r.min) / (r.max - r.min) * 100}%`);
+    const rot = $(`[data-faixa-valor="${chave}"]`);
+    if (rot) rot.textContent = `${String(r.value).replace('.', ',')} px`;
+  });
+  const nota = $('#cfg-acento-nota');
+  if (nota) nota.hidden = ESTADO.tema !== 'ronova';
+}
+
+async function definirAjusteApp(chave, valor) {
+  const r = await tenta('app_ajuste_definir', chave, valor);
+  if (r?.estado) ESTADO.app = { ...ESTADO.app, ...r.estado };
+  if (!r?.ok) toast(r?.mensagem || 'Não consegui salvar esse ajuste', 'erro');
+  aplicarAjustesApp();
+  _pintarAjustes();
+  return !!r?.ok;
+}
+
+function desenharAtalhos() {
+  const box = $('#cfg-atalhos');
+  if (!box) return;
+  const proprios = ESTADO.app?.atalhos || {};
+  box.innerHTML = ATALHOS.map(a => `
+    <div class="item cfg-atalho" data-atalho="${a.id}">
+      <div class="item-txt"><strong>${esc(a.nome)}</strong>${proprios[a.id] ? `<small>Padrão: ${esc(rotuloCombo(a.padrao))}</small>` : ''}</div>
+      <span class="cfg-kbd">${kbdCombo(atalhoAtual(a.id))}</span>
+      <button class="btn-linha" type="button" data-atalho-trocar="${a.id}">Trocar</button>
+      ${proprios[a.id] ? `<button class="btn-linha" type="button" data-atalho-padrao="${a.id}">Padrão</button>` : ''}
+    </div>`).join('');
+  const salvar = async mapa => { if (await definirAjusteApp('atalhos', mapa)) desenharAtalhos(); };
+  $$('[data-atalho-padrao]', box).forEach(b => b.onclick = () => {
+    const mapa = { ...(ESTADO.app?.atalhos || {}) }; delete mapa[b.dataset.atalhoPadrao]; salvar(mapa);
+  });
+  $$('[data-atalho-trocar]', box).forEach(b => b.onclick = () => {
+    const id = b.dataset.atalhoTrocar;
+    const kbd = $(`[data-atalho="${id}"] .cfg-kbd`, box);
+    kbd.innerHTML = '<span class="cfg-kbd-ouvindo">Aperte a combinação…</span>';
+    ESTADO.gravandoAtalho = true;
+    const terminar = () => { ESTADO.gravandoAtalho = false; window.removeEventListener('keydown', ouvir, true); };
+    const ouvir = e => {
+      if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'Escape') { terminar(); desenharAtalhos(); return; }
+      const combo = comboDoEvento(e);
+      if (!combo) { kbd.innerHTML = '<span class="cfg-kbd-ouvindo">Use Ctrl, Alt ou uma tecla F</span>'; return; }
+      const outro = ATALHOS.find(x => x.id !== id && atalhoAtual(x.id) === combo);
+      if (outro) { kbd.innerHTML = `<span class="cfg-kbd-ouvindo">Já é de "${esc(outro.nome)}"</span>`; return; }
+      terminar();
+      const mapa = { ...(ESTADO.app?.atalhos || {}) };
+      if (combo === ATALHOS.find(x => x.id === id).padrao) delete mapa[id]; else mapa[id] = combo;
+      salvar(mapa);
+    };
+    window.addEventListener('keydown', ouvir, true);
+  });
+}
+
+async function carregarDadosCfg() {
+  const box = $('#cfg-dados');
+  if (!box) return;
+  const d = await tenta('dados_estado');
+  if (!box.isConnected) return;
+  if (!d?.ok) { box.innerHTML = '<p class="secao-nota">Não consegui medir agora.</p>'; return; }
+  const total = (d.itens || []).reduce((s, i) => s + (i.bytes || 0), 0);
+  box.innerHTML = `
+    <div class="cfg-numeros">
+      <div><strong>${_bytes(total)}</strong><small>no total</small></div>
+      <div><strong>${d.conversas}</strong><small>conversas</small></div>
+      <div><strong>${d.arquivadas}</strong><small>arquivadas</small></div>
+    </div>
+    <div class="lista">${(d.itens || []).map(i => `
+      <div class="item">${svg(ICO.disco, 'item-ico')}<div class="item-txt"><strong>${esc(i.nome)}</strong><small>${i.existe ? _bytes(i.bytes) : 'Vazio'}</small></div>
+        <span class="cfg-barra"><span style="width:${total ? Math.max(2, i.bytes / total * 100) : 0}%"></span></span></div>`).join('')}</div>
+    <h3 class="cfg-sub">Ações</h3>
+    <div class="lista">
+      ${_linhaAjuste(ICO.pasta, 'Abrir a pasta de dados', d.pasta || '', '<button class="btn-linha" type="button" data-dados="abrir">Abrir</button>')}
+      ${_linhaAjuste(ICO.baixar, 'Limpar downloads que não terminaram', 'Só arquivos parados há mais de 10 minutos', '<button class="btn-linha" type="button" data-dados="parciais">Limpar</button>')}
+      ${_linhaAjuste(ICO.arquivar, 'Apagar as conversas arquivadas', `${d.arquivadas} conversa(s). Uma tarefa em andamento fica`, `<button class="btn-linha perigo" type="button" data-dados="arquivadas"${d.arquivadas ? '' : ' disabled'}>Apagar</button>`)}
+      ${_linhaAjuste(ICO.cerebro, 'Apagar a memória sobre você', 'Esquece todos os fatos. As pessoas do Discord ficam', '<button class="btn-linha perigo" type="button" data-dados="memoria">Apagar</button>')}
+    </div>`;
+  $$('[data-dados]', box).forEach(b => b.onclick = async () => {
+    const acao = b.dataset.dados;
+    if (acao === 'abrir') { if (!await tenta('dados_abrir_pasta')) toast('Não consegui abrir a pasta', 'erro'); return; }
+    if (acao === 'arquivadas' && !confirm(`Apagar ${d.arquivadas} conversa(s) arquivada(s)? Não tem volta.`)) return;
+    if (acao === 'memoria' && !confirm('Apagar tudo que a Emily lembra sobre você? Não tem volta.')) return;
+    b.disabled = true;
+    const metodo = { parciais: 'dados_limpar_parciais', arquivadas: 'dados_apagar_arquivadas', memoria: 'dados_apagar_memoria' }[acao];
+    const r = await tenta(metodo);
+    if (!r?.ok) toast(r?.mensagem || 'Não consegui fazer isso', 'erro');
+    else toast({ parciais: `${r.removidos} arquivo(s) removido(s)`, arquivadas: `${r.apagadas} conversa(s) apagada(s)`,
+                 memoria: `${r.apagados} fato(s) esquecido(s)` }[acao]);
+    carregarDadosCfg();
+  });
+}
+
+async function carregarUsoCfg() {
+  const box = $('#cfg-uso');
+  if (!box) return;
+  const r = await tenta('uso_tokens', ESTADO.usoPeriodo || '7d');
+  if (!box.isConnected) return;
+  if (!r?.ok) { box.innerHTML = '<p class="secao-nota">Não consegui ler o registro agora.</p>'; return; }
+  const t = r.total || {};
+  const desde = r.registro_desde ? new Date(r.registro_desde * 1000).toLocaleDateString('pt-BR') : '';
+  box.innerHTML = `
+    <div class="cfg-numeros">
+      <div><strong>${_tokens(t.entrada)}</strong><small>tokens de entrada</small></div>
+      <div><strong>${_tokens(t.saida)}</strong><small>tokens de saída</small></div>
+      <div><strong>${_tokens(t.cache)}</strong><small>do cache</small></div>
+      <div><strong>${t.chamadas || 0}</strong><small>chamadas</small></div>
+    </div>
+    ${(r.modelos || []).length ? `<div class="cfg-tabela" role="table">
+      <div class="cfg-tabela-cab" role="row"><span>Modelo</span><span>Chamadas</span><span>Entrada</span><span>Saída</span><span>Cache</span></div>
+      ${r.modelos.map(m => `<div role="row"><span title="${esc(m.provedor)}">${esc(m.modelo)}</span><span>${m.chamadas}</span><span>${_tokens(m.entrada)}</span><span>${_tokens(m.saida)}</span><span>${_tokens(m.cache)}</span></div>`).join('')}
+    </div>` : '<p class="secao-nota">Nenhuma chamada nesse período.</p>'}
+    ${desde ? `<p class="secao-nota">O registro mais antigo é de ${esc(desde)}. Antes disso não há números guardados.</p>` : ''}`;
+}
+
+async function carregarNavegadorCfg() {
+  const box = $('#cfg-navdados');
+  if (!box) return;
+  const r = await tenta('navegador_interno_dados');
+  if (!box.isConnected) return;
+  const tam = r?.tamanhos || {};
+  const grupos = [['historico', 'Histórico', 'Páginas visitadas, sessões e favicons', ICO.volta],
+    ['cookies', 'Cookies e dados de sites', 'Desconecta das contas abertas no navegador interno', ICO.globo],
+    ['cache', 'Cache', 'Imagens e arquivos guardados pra abrir mais rápido', ICO.disco],
+    ['senhas', 'Senhas e preenchimento automático', 'Logins e formulários lembrados', ICO.escudo]];
+  box.innerHTML = `<div class="lista">${grupos.map(([id, nome, sub, ico]) => `
+      <label class="item clicavel">${svg(ico, 'item-ico')}<div class="item-txt"><strong>${esc(nome)}</strong><small>${esc(sub)} · ${_bytes(tam[id])}</small></div>
+        <input type="checkbox" class="cfg-check" data-nav-grupo="${id}"${id === 'cache' ? ' checked' : ''}></label>`).join('')}</div>
+    <div class="cfg-acoes-fim"><button class="btn-linha perigo" id="cfg-nav-limpar" type="button">Limpar selecionados</button></div>`;
+  $('#cfg-nav-limpar').onclick = async () => {
+    const escolhidos = $$('[data-nav-grupo]:checked', box).map(c => c.dataset.navGrupo);
+    if (!escolhidos.length) { toast('Escolha o que limpar', 'erro'); return; }
+    if (!confirm('Limpar os dados escolhidos do navegador interno? Não tem volta.')) return;
+    $('#cfg-nav-limpar').disabled = true;
+    const res = await tenta('navegador_interno_limpar', escolhidos);
+    if (res?.ok) toast(`Limpo. ${_bytes(res.liberado)} liberados`);
+    else toast(res?.erro || 'Não consegui limpar o navegador', 'erro');
+    carregarNavegadorCfg();
+  };
+}
+
+const CARREGAR_PAGINA_CFG = { dados: carregarDadosCfg, uso: carregarUsoCfg, navegador: carregarNavegadorCfg };
+
+function ligarPaginasNovas() {
+  $$('.config [data-ajuste]').forEach(ch => ch.onclick = () => {
+    if (ch.disabled) return;
+    definirAjusteApp(ch.dataset.ajuste, ch.getAttribute('aria-checked') !== 'true');
+  });
+  $$('.config [data-ajuste-opcao]').forEach(b => b.onclick = () => {
+    const valor = JSON.parse(b.dataset.valor);
+    if (b.dataset.ajusteOpcao === '_uso_periodo') {
+      ESTADO.usoPeriodo = valor;
+      $$('[data-ajuste-opcao="_uso_periodo"]').forEach(x => {
+        const ativa = x === b; x.classList.toggle('ativa', ativa); x.setAttribute('aria-checked', String(ativa));
+      });
+      carregarUsoCfg();
+      return;
+    }
+    definirAjusteApp(b.dataset.ajusteOpcao, valor);
+  });
+  $$('.config [data-ajuste-faixa]').forEach(r => {
+    const chave = r.dataset.ajusteFaixa;
+    r.oninput = () => {
+      // Prévia ao vivo; grava quando solta.
+      ESTADO.app = { ...ESTADO.app, [chave]: Number(r.value) };
+      aplicarAjustesApp(); _pintarAjustes();
+    };
+    r.onchange = () => definirAjusteApp(chave, Number(r.value));
+  });
+  // O tema também muda a nota da cor de destaque.
+  $$('.tema-opcao').forEach(b => b.addEventListener('click', () => setTimeout(_pintarAjustes, 0)));
+  _pintarAjustes();
+  desenharAtalhos();
+  const reset = $('#cfg-atalhos-reset');
+  if (reset) reset.onclick = async () => { if (await definirAjusteApp('atalhos', {})) desenharAtalhos(); };
+  const teste = $('#cfg-notif-teste');
+  if (teste) teste.onclick = async () => {
+    const ok = await tenta('notificar_windows', 'teste', 'Emily', 'Assim aparecem os avisos quando eu terminar ou precisar de você.');
+    toast(ok ? 'Aviso enviado' : 'O Windows não mostrou o aviso', ok ? 'ok' : 'erro');
+  };
+
+  // Perfil: salva ao sair do campo.
+  const nome = $('#perf-nome'), pers = $('#perf-pers');
+  const salvarPerfil = async () => {
+    const ok = await tenta('definir_perfil', nome.value.trim(), pers.value);
+    const st = $('#perf-status');
+    if (st) { st.textContent = ok ? 'Salvo.' : 'Não consegui salvar.'; st.style.color = ok ? 'var(--ok)' : 'var(--erro)'; }
+    if (ok && nome.value.trim()) { const pn = $('#perfil-nome'); if (pn) pn.textContent = nome.value.trim(); }
+  };
+  if (nome && pers) { nome.onchange = salvarPerfil; pers.onchange = salvarPerfil; }
+  const foto = $('#perf-trocar-foto');
+  if (foto) foto.onclick = async () => {
+    const uri = await tenta('escolher_avatar');
+    if (!uri) { toast('Não troquei a foto', 'erro'); return; }
+    $('#perf-av').innerHTML = `<img src="${uri}" alt="">`;
+    const pav = $('#perfil-av'); if (pav) pav.innerHTML = `<img src="${uri}" alt="">`;
+    toast('Foto atualizada');
+  };
+  CARREGAR_PAGINA_CFG[ESTADO.cfgPagina]?.();
+}
+
 async function montarConfig() {
   const corpo = $('#cfg-corpo');
   if (!corpo) return;
@@ -6406,9 +6908,14 @@ async function montarConfig() {
     tenta('listar_memoria'), tenta('sistema'),
     tenta('listar_pessoas_discord'),
     tenta('volume_voz'), tenta('discord_modelo'), tenta('ptt_tecla_estado'),
-    tenta('gateway_endpoint_estado'), tenta('visual_modelo_estado'),
+    // Conexão do celular está desativada (gateway antigo fora do ar): não consulta.
+    null, tenta('visual_modelo_estado'),
     tenta('permissoes_estado'), tenta('provedor_publico_estado'), tenta('navegador_extensao_pareamento'),
   ]);
+  const [perfilCfg, appCfg] = await Promise.all([tenta('estado_perfil'), tenta('app_ajustes_estado')]);
+  if (appCfg?.ok) { ESTADO.app = appCfg; aplicarAjustesApp(); }
+  const ap = ESTADO.app || {};
+  const pf = perfilCfg || {};
   /* As TVs são leitura de arquivo local (tvs_salvas.json): barata e não
      depende de rede. Vai em chamada separada pra a tela não esperar nada. */
   const tvs = await tenta('tv_dispositivos');
@@ -6445,44 +6952,7 @@ async function montarConfig() {
       <button class="btn-linha destaque" id="cfg-provedor-testar" type="button" disabled>Testar e salvar conexão</button>
       <p class="secao-nota" id="cfg-provedor-status" role="status" aria-live="polite"></p>
     </div>`, 'Os modelos disponíveis aparecem no seletor do chat depois que você salvar e reabrir a Emily. O Kimi continua disponível junto do provedor configurado. Chats e memórias deste espaço não mudam.', '', 'provedor') +
-    secao('Personalização e consentimentos', `<div id="cfg-personalizacao">
-      <p class="secao-nota">Estas escolhas valem somente para este espaço local. Desativar a memória impede o uso e a gravação de fatos, mas não apaga o que já existe.</p>
-      <div class="cfg-exp-linhas"><label class="campo"><span>Estilo da Emily</span><select id="cfg-exp-estilo"></select></label><label class="campo"><span>Tamanho das respostas</span><select id="cfg-exp-tamanho"><option value="curtas">Mais curtas</option><option value="natural">Natural</option><option value="detalhadas">Mais detalhadas</option></select></label></div>
-      <label class="campo"><span>Instruções personalizadas</span><textarea id="cfg-exp-instrucoes" rows="4" maxlength="4000" placeholder="Como a Emily deve conversar com você"></textarea></label>
-      <div class="lista">
-        <div class="item">${svg(ICO.chat, 'item-ico')}<div class="item-txt"><strong>Memória comum e unificada</strong><small>Lembrar fatos e preferências somente deste perfil local</small></div><button class="chave" id="cfg-exp-memoria" role="switch" aria-label="Memória comum e unificada" aria-checked="true"></button></div>
-        <div class="item">${svg(ICO.raio, 'item-ico')}<div class="item-txt"><strong>Iniciativa experimental</strong><small>Pequenas ações úteis por conta própria, dentro dos consentimentos</small></div><button class="chave" id="cfg-exp-iniciativa" role="switch" aria-label="Iniciativa experimental" aria-checked="false"></button></div>
-        <div class="item">${svg(ICO.olho, 'item-ico')}<div class="item-txt"><strong>Ver e controlar a tela</strong><small>Capturas, mouse e teclado</small></div><button class="chave" id="cfg-exp-tela" role="switch" aria-label="Ver e controlar a tela" aria-checked="false"></button></div>
-        <div class="item">${svg(ICO.terminal, 'item-ico')}<div class="item-txt"><strong>Abrir e controlar programas</strong><small>Aplicativos e comandos autorizados</small></div><button class="chave" id="cfg-exp-programas" role="switch" aria-label="Abrir e controlar programas" aria-checked="false"></button></div>
-        <div class="item">${svg(ICO.pasta, 'item-ico')}<div class="item-txt"><strong>Acessar arquivos</strong><small>Dentro dos limites de segurança do programa</small></div><button class="chave" id="cfg-exp-arquivos" role="switch" aria-label="Acessar arquivos" aria-checked="false"></button></div>
-      </div>
-      <button class="btn-linha destaque" id="cfg-exp-salvar" type="button">Salvar personalização</button><p class="secao-nota" id="cfg-exp-status" role="status" aria-live="polite"></p>
-    </div>`, 'Sem reiniciar para personalidade, memória e permissões. Suas conversas e dados permanecem neste espaço.', '', 'personalizacao') +
-    secao('Automação',
-      `<div class="lista">
-         ${linhaChave('monitor_discord', ICO.chat, (a.discord_cloud ? 'Acompanhar o Discord na nuvem' : 'Acompanhar o Discord neste PC'),
-           (a.discord_cloud ? (a.discord_cloud_erro ? 'A Oracle não respondeu agora (confira a internet). O botão aparece desligado por falta de resposta; abra as Configurações de novo para atualizar' : 'Chat, direct e voz funcionam pela Oracle, mesmo com este PC desligado') : 'Escuta e responde no servidor; ao ligar aqui, desliga no outro computador'), a.monitor_discord)}
-         ${linhaChave('autonomia_experimental', ICO.raio, 'Autonomia experimental',
-           'Age por conta própria em coisas simples; ordens explícitas do dono dispensam confirmação redundante',
-           a.autonomia_experimental)}
-         ${linhaChave('espiadinha', ICO.olho, 'Espiadinha',
-           'De vez em quando ela dá uma olhadinha na sua aba e comenta algo',
-           a.espiadinha)}
-         ${linhaChave('mudo', ICO.mudo, 'Voz muda',
-           'Ela continua respondendo por texto, sem falar', a.mudo)}
-         ${a.pet_desktop_disponivel ? linhaChave('pet_desktop_ativo', ICO.pessoa,
-           'Emily na área de trabalho',
-           'Mostra a Emily animada no Fedora; arraste para mover e clique com o botão direito para abrir o chat',
-           a.pet_desktop_ativo) : ''}
-         ${a.pet_desktop_disponivel ? `<div class="item">
-           ${svg(ICO.pessoa, 'item-ico')}
-           <div class="item-txt"><strong>Tamanho da Emily</strong><small>Ajuste a personagem flutuante neste computador</small></div>
-           <input type="range" class="vol-slider" id="cfg-pet-tamanho" min="50" max="130" step="5"
-                  value="${Math.max(50, Math.min(130, Number(a.pet_desktop_tamanho) || 100))}"
-                  aria-label="Tamanho da Emily na área de trabalho">
-           <span class="vol-valor" id="cfg-pet-tamanho-valor">${Math.max(50, Math.min(130, Number(a.pet_desktop_tamanho) || 100))}%</span>
-         </div>` : ''}
-       </div>`, '', '', 'automacao') +
+    PAGINAS_NOVAS_CFG({ a, ap, pf, linhaChave, publico: !!provedor?.disponivel }) +
     secaoPermissoes(perms || {}) +
     secao('Voz',
       `<div id="cfg-voz-fish" class="voz-fish" aria-live="polite"></div>
@@ -6500,6 +6970,8 @@ async function montarConfig() {
            'Equilibra falantes baixos e altos com loudnorm', a.audio_preprocess_normalize)}
          ${linhaChave('audio_preprocess_vad', ICO.corte, 'Cortar silêncio (Silero VAD)',
            'Remove trechos sem fala e reduz alucinações do Whisper', a.audio_preprocess_vad)}
+         ${linhaChave('mudo', ICO.mudo, 'Voz muda',
+           'Ela continua respondendo por texto, sem falar', a.mudo)}
          <div class="item">
            ${svg(ICO.voz, 'item-ico')}
            <div class="item-txt"><strong>Volume da voz</strong><small>Quão alta a Emily fala (afeta o Discord também)</small></div>
@@ -6519,12 +6991,12 @@ async function montarConfig() {
           <span class="sel-rot"></span>${svg(ICO.seta, 'sel-chev')}
         </button>
       </div>
-      <button class="btn-linha destaque" id="cfg-visual-salvar">Salvar agente visual</button>`,
-      'Escolha independente do chat. Vale para as decisões e a verificação do resultado. O modelo precisa aceitar imagens. A troca vale na próxima decisão.', '', 'visual') +
-    secao('Aparência', htmlTemas(ESTADO.tema || 'padrao'),
-      'O tema muda botões, cores, fundos e efeitos de toda a interface. O padrão é o laranja de sempre.', '', 'aparencia') +
-    secao('Modelo do Discord',
+      <button class="btn-linha destaque" id="cfg-visual-salvar" hidden>Salvar agente visual</button>`,
+      'Escolha independente do chat. Vale para as decisões e a verificação do resultado. O modelo precisa aceitar imagens. Salva assim que você escolhe e vale na próxima decisão.', '', 'visual') +
+    secao('Discord',
       `<div class="lista">
+         ${linhaChave('monitor_discord', ICO.chat, (a.discord_cloud ? 'Acompanhar o Discord na nuvem' : 'Acompanhar o Discord neste PC'),
+           'Escuta e responde no servidor; ao ligar aqui, desliga no outro computador', a.monitor_discord)}
          <div class="item">
            ${svg(ICO.chat, 'item-ico')}
            <div class="item-txt"><strong>Modelo das respostas no Discord</strong><small>Independente do cérebro do chat — troca sem mexer em código</small></div>
@@ -6555,37 +7027,13 @@ async function montarConfig() {
       <div id="cfg-mem-unificada" hidden></div>`,
       'O que ela lembra de você e de quem fala com ela no Discord.', '', 'memoria') +
     secao('Este computador', medidores(sis || {}), '', '', 'sistema') +
-    secao('Casa', `<div id="cfg-casa"><p class="secao-nota">Lendo a casa…</p></div>`,
-      'A Emily controla a lâmpada pela rede de casa, com a nuvem da Tuya de reserva. A tomada serve ao aparelho que você citar (ventilador, air fryer, PC...): peça pelo celular ou pelo Discord. Neste PC ela só aparece para leitura, porque o PC não liga nem corta a própria energia.',
-      `<button class="btn-linha tv-add" id="cfg-casa-atualizar" type="button" aria-label="Atualizar estado da casa">${svg(ICO.refazer)}<span>Atualizar</span></button>`, 'casa') +
     secao('TV',
       `<div id="cfg-tv"></div>
        <p class="secao-nota" id="cfg-tv-status" hidden></p>`,
       'A Emily controla Android TV pelo mesmo protocolo do celular — clique numa TV pra conectar. "Parear" é só na primeira vez: a TV mostra um código e você digita aqui.',
       `<button class="btn-linha tv-add" id="cfg-tv-add" type="button" aria-label="Adicionar TV">${svg('<path d="M12 5v14M5 12h14"/>')}<span>Adicionar</span></button>`, 'tv') +
-    secao('Conexão do celular', gateway?.disponivel ? (gateway.modo === 'oracle' ? `
-      <div class="lista cfg-gateway-card"><div class="item"><div class="item-txt"><strong>Emily na Oracle</strong><small id="cfg-gateway-status"></small></div></div>
-      <button class="btn-linha destaque" id="cfg-gateway-parear" type="button">Gerar código para dispositivo</button>
-      <p class="secao-nota" id="cfg-gateway-pair-code" role="status" aria-live="polite"></p></div>` : `
-      <div class="lista cfg-gateway-card">
-        <div class="item">
-          ${svg(ICO.monitor, 'item-ico')}
-          <div class="item-txt"><strong>Gateway do Fedora</strong><small id="cfg-gateway-status"></small></div>
-        </div>
-        <div class="cfg-gateway-controles">
-          <label class="campo"><span>Endereço público do ngrok</span>
-            <input id="cfg-gateway-url" type="url" spellcheck="false" autocomplete="off"
-              value="${esc(gateway.url || '')}" placeholder="https://seu-endereco.ngrok-free.dev">
-          </label>
-          <div class="cfg-gateway-acoes">
-            <button class="btn-linha destaque" id="cfg-gateway-salvar" type="button">Salvar e conectar</button>
-            <button class="btn-linha" id="cfg-gateway-reiniciar" type="button">Reiniciar gateway</button>
-          </div>
-          <p class="secao-nota" id="cfg-gateway-aviso" role="status" aria-live="polite"></p>
-        </div>
-      </div>`) : `<p class="secao-nota">Essa conexão é administrada no computador Fedora que hospeda o gateway.</p>`,
-      gateway?.modo === 'oracle' ? 'A conexão do PC é automática. Gere um código e informe no celular; ele vale por 10 minutos e pode ser usado uma vez.' : 'Troque o endereço quando mudar a conta ou o domínio no ngrok. O Cloud Endpoint precisa encaminhar para https://default.internal.', '', 'gateway') +
-    secao('Perfil e entrada', `<div class="lista"><div class="item">${svg(ICO.pessoa, 'item-ico')}<div class="item-txt"><strong>Trocar de perfil</strong><small>Volta à escolha entre perfil privado e espaço sem senha. Conversas, memórias e configurações não são apagadas.</small></div><button class="btn-linha" id="cfg-sair-perfil" type="button">Sair</button></div><p class="secao-nota" id="cfg-sair-status" role="status" hidden></p></div>`, 'Na próxima abertura, a Emily entra direto no último perfil escolhido. Sair limpa somente essa entrada automática.', '', 'entrada') +
+    secao('Casa', cfgDesativada('A lâmpada e a tomada dependiam do servidor da Oracle, que saiu do ar junto com o Fedora. O código continua aqui; a página volta quando a casa tiver um caminho novo.'), '', '', 'casa') +
+    secao('Conexão do celular', cfgDesativada('O gateway do Fedora e o servidor da Oracle foram desligados, então o celular não tem por onde chegar neste PC. A página volta quando houver uma ponte nova.'), '', '', 'gateway') +
     secao('Extensão do navegador', `<button class="btn-linha destaque" id="cfg-extensao-copiar" type="button">Copiar token da extensão</button>
       <p class="secao-nota" id="cfg-extensao-status" role="status"></p>`,
       'Cole o token no painel da extensão e clique em Salvar e reconectar. Ele é o mesmo a cada abertura neste PC.', '', 'extensao') +
@@ -6593,18 +7041,21 @@ async function montarConfig() {
       `<div id="cfg-atualizacao"><p class="secao-nota">Verificando…</p></div>`,
       'O código e os recursos da Emily são atualizados direto da pasta do projeto. Bibliotecas nativas novas ainda podem exigir recompilação.', '', 'atualizacao');
 
-  $('[data-cfg-abrir="provedor"]').hidden = !provedor?.disponivel;
-  if (ESTADO.cfgPagina === 'provedor' && !provedor?.disponivel) ESTADO.cfgPagina = 'aparencia';
-  $('[data-cfg-abrir="extensao"]').hidden = !extensao?.ok;
-  if (ESTADO.cfgPagina === 'extensao' && !extensao?.ok) ESTADO.cfgPagina = 'aparencia';
+  for (const [id, visivel] of [['provedor', !!provedor?.disponivel], ['extensao', !!extensao?.ok]]) {
+    const item = $(`[data-cfg-abrir="${id}"]`);
+    if (item) { item.hidden = !visivel; item.dataset.oculta = visivel ? '' : '1'; }
+    if (ESTADO.cfgPagina === id && !visivel) ESTADO.cfgPagina = 'geral';
+  }
+  ESTADO.cfgTextos = Object.fromEntries($$('.config .secao[data-cfg-secao]', corpo)
+    .map(sec => [sec.dataset.cfgSecao, _normCfg(sec.textContent)]));
   selecionarConfig(ESTADO.cfgPagina, { rolar: false });
+  filtrarNavegacaoConfig();
   ligarProvedorPublico(provedor || {});
-  ligarPersonalizacaoPublica(provedor || {});
+  if (provedor?.disponivel) ligarPersonalizacaoPublica(provedor);
+  ligarPaginasNovas();
   window.EmilyUsage?.render();
   ligarConfig();
-  atualizarGatewayEndpoint(gateway);
   desenharTv(tvs || []);
-  desenharCasa();
   desenharVozFish();
   desenharAtualizacao();
   ESTADO.pessoas = pessoas || [];
@@ -7756,7 +8207,7 @@ function ligarConfig() {
         ativo: m.provedorReal === escolhido?.provedor && m.id === escolhido?.id,
         acao: () => {
           escolhido = modelos.find(x => x.provedor === m.provedorReal && x.id === m.id);
-          atualizarNiveis();
+          atualizarNiveis().then(() => salvarVisual.click());
         },
       })),
     ], { classe: 'popover-modelos-chat' });
@@ -7765,7 +8216,7 @@ function ligarConfig() {
       icone: ICONES_RACIOCINIO[n.id] || ICO.cerebro,
       rotulo: n.nome, sub: DETALHES_RACIOCINIO[n.id] || '', selecionavel: true,
       ativo: n.id === raciocinio,
-      acao: () => { raciocinio = n.id; pintar(); },
+      acao: () => { raciocinio = n.id; pintar(); salvarVisual.click(); },
     })), { classe: 'popover-modelos-chat' });
     atualizarNiveis();
     salvarVisual.onclick = async () => {
@@ -8290,12 +8741,24 @@ function ligarTudo() {
   const t = $('#entrada');
   t.oninput = ajustarEntrada;
   t.onkeydown = e => {
-    if (e.key === 'Enter' && e.ctrlKey && !e.shiftKey && _emTarefaAqui() && !ESTADO.anexos.length && t.value.trim()) {
-      e.preventDefault();
-      if (enfileirarMensagem(t.value)) { t.value = ''; ajustarEntrada(); _atualizarBotaoEnviar(); }
-      return;
+    if (e.key === 'Enter' && !e.isComposing) {
+      // Configurações > Caixa de texto: qual combinação envia e o que a
+      // mensagem faz durante uma tarefa (complemento na hora ou fila).
+      const ctrlEnvia = ESTADO.app?.composer_enviar === 'ctrl_enter';
+      const envia = ctrlEnvia ? e.ctrlKey : (!e.shiftKey && !e.ctrlKey);
+      const filaAlt = ctrlEnvia ? (e.ctrlKey && e.shiftKey) : (e.ctrlKey && !e.shiftKey);
+      const padraoFila = ESTADO.app?.composer_durante_tarefa === 'fila';
+      const podeFila = _emTarefaAqui() && !ESTADO.anexos.length && t.value.trim();
+      const querFila = padraoFila ? (envia && !e.altKey) : filaAlt;
+      if (podeFila && querFila) {
+        e.preventDefault();
+        if (enfileirarMensagem(t.value)) { t.value = ''; ajustarEntrada(); _atualizarBotaoEnviar(); }
+        return;
+      }
+      // Fora de tarefa, a combinação da fila também envia (como antes).
+      if (envia || filaAlt) { e.preventDefault(); enviar(); return; }
+      return;   // Shift+Enter (ou Enter puro no modo Ctrl+Enter) quebra a linha
     }
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviar(); }
     // Esc duas vezes para: um toque solto não derruba a tarefa por engano.
     if (e.key === 'Escape' && ESTADO.ocupada && !$('#entrada').value.trim()) {
       e.preventDefault();
@@ -8347,7 +8810,12 @@ function ligarTudo() {
   $('#sel-modelo').onclick = (e) => { e.stopPropagation(); menuModelo(); };
   $('#sel-racio').onclick  = (e) => { e.stopPropagation(); menuRaciocinio(); };
   const perf = $('#perfil');
-  if (perf) perf.onclick = () => ESTADO.tela === 'perfil' ? voltarAoChat() : irPara('perfil');
+  // O perfil mora nas configurações (Personalização), junto do jeito dela.
+  if (perf) perf.onclick = () => {
+    if (ESTADO.tela === 'config' && ESTADO.cfgPagina === 'personalizacao') { voltarAoChat(); return; }
+    ESTADO.cfgPagina = 'personalizacao';
+    if (ESTADO.tela === 'config') selecionarConfig('personalizacao'); else irPara('config');
+  };
 }
 
 /* ── Redimensionar a barra lateral ────────────────────────────────
@@ -8572,7 +9040,7 @@ document.addEventListener('keydown', e => {
   const digitando = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)
     || document.activeElement?.isContentEditable;
 
-  if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); novaConversa(); return; }
+  if (ESTADO.gravandoAtalho) return;   // a tela de atalhos está ouvindo uma combinação
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); novaConversa(); return; }
   if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && !_naTelaCode
       && !['config', 'cloud'].includes(ESTADO.tela)) {
@@ -8580,23 +9048,10 @@ document.addEventListener('keydown', e => {
     if (cid) { e.preventDefault(); abrirConversa(cid); }
     return;
   }
-  if (e.ctrlKey && e.key.toLowerCase() === 'h' && e.shiftKey) { e.preventDefault(); voltarAoInicio(); return; }
-  if (e.ctrlKey && e.key.toLowerCase() === 'b') {
-    e.preventDefault();
-    if (ESTADO.tela !== 'config') $('#btn-sidebar').click();
-    return;
-  }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); irPara('code', { forcar: true }); return; }
-  if (e.ctrlKey && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
-    $(ESTADO.tela === 'config' ? '#cfg-busca' : '#busca')?.focus();
-    return;
-  }
-  if (e.ctrlKey && e.key === ',') { e.preventDefault(); irPara('config'); return; }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); irPara('cloud', { forcar: true }); return; }
-  if (e.ctrlKey && e.altKey && e.code === 'Space') { e.preventDefault(); Player.playPause(); return; }
-  if (e.ctrlKey && e.altKey && e.key === 'ArrowRight') { e.preventDefault(); Player.proxima({ manual: true }); return; }
-  if (e.ctrlKey && e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); Player.anterior(true); return; }
+  // Atalhos trocáveis (Configurações > Atalhos de teclado).
+  const combo = comboDoEvento(e);
+  const acao = combo && ATALHOS.find(x => atalhoAtual(x.id) === combo);
+  if (acao) { e.preventDefault(); acao.fazer(); return; }
   if (e.key === 'Escape' && !digitando) {
     if (ESTADO.tela === 'config') irPara(ESTADO.atual ? 'chat' : 'inicio');
     return;
@@ -8672,6 +9127,8 @@ async function iniciar() {
   if (window.EmilyEditor) await window.EmilyEditor.initialize();
   aplicarEstadoAgenteUI(await tenta('agente_ui_estado') || {});
   ESTADO.tema = aplicarTema(await tenta('tema_estado') || 'padrao');
+  const ajustesApp = await tenta('app_ajustes_estado');
+  if (ajustesApp?.ok) { ESTADO.app = ajustesApp; aplicarAjustesApp(); }
   irPara('inicio', { forcar: true });
   document.body.classList.remove('carregando');
   window.addEventListener('focus', sincronizarTurnoAtivo);

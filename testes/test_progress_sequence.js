@@ -23,7 +23,7 @@ for(let i=0;i<5;i++){
  w.progresso('resultado',{nome:'programacao_editar',ok:i!==2,resultado:i===2?'falhou':'alterado'});
 }
 let groups=w.document.querySelectorAll('.grupo-ferramentas');assert.equal(groups.length,1);assert.equal(groups[0].querySelectorAll('.passo').length,5);assert.ok(groups[0].classList.contains('falhou'));
-assert.ok(groups[0].querySelector('.grupo-detalhes').hidden);assert.equal(w.getComputedStyle(groups[0].querySelector('.grupo-linha .progresso-rot')).fontSize,'16px');
+assert.ok(groups[0].querySelector('.grupo-detalhes').hidden);assert.match(w.getComputedStyle(groups[0].querySelector('.grupo-linha .progresso-rot')).fontSize,/^(16px|var\(--fonte-chat-px, 16px\))$/);
 assert.equal(w.getComputedStyle(groups[0].querySelector('.grupo-detalhes .passo-ativo')).display,'none');
 w.progresso('fala',{texto:'Achei a causa; vou testar o **segundo seletor**.'});
 w.progresso('ferramenta',{nome:'programacao_editar',args:{arquivo:'web/app.js'}});

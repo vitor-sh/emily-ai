@@ -29,6 +29,7 @@ _thread: threading.Thread | None = None
 _lock = threading.Lock()
 _condicao = threading.Condition(_lock)
 _encerrando = False
+_limpando = False
 _falha_inicio = (0.0, "")
 _usuario_ativo = False
 _revisao_usuario = 0
@@ -1126,6 +1127,8 @@ def comando(operacao: str, *parametros, timeout: float = 30,
             _condicao.wait()
         if _encerrando:
             return {"ok": False, "erro": "A Emily está encerrando."}
+        if _limpando:
+            return {"ok": False, "erro": "Limpando os dados do navegador. Tente de novo em instantes."}
         if (origem == "agente" and revisao_ao_pedir != _revisao_usuario
                 and operacao not in SOMENTE_LEITURA):
             return {"ok": False, "erro": (
@@ -1155,6 +1158,116 @@ def ler() -> dict:
 
 def abrir(url: str, *, origem: str = "agente") -> dict:
     return comando("abrir", url, origem=origem)
+
+
+# O que cada opção de limpeza apaga, relativo ao perfil do Chromium. Só nomes
+# conhecidos do Chromium; nada fora da pasta do perfil é tocado.
+DADOS_LIMPAVEIS = {
+    "historico": ("Default/History", "Default/History-journal", "Default/Visited Links",
+                  "Default/Top Sites", "Default/Top Sites-journal", "Default/Shortcuts",
+                  "Default/Shortcuts-journal", "Default/Favicons", "Default/Favicons-journal",
+                  "Default/Sessions", "Default/Sessions_Encrypted", "Default/DIPS", "Default/DIPS-wal"),
+    "cookies": ("Default/Network/Cookies", "Default/Network/Cookies-journal",
+                "Default/Network/Trust Tokens", "Default/Network/Trust Tokens-journal",
+                "Default/Local Storage", "Default/Session Storage", "Default/IndexedDB",
+                "Default/Service Worker", "Default/WebStorage", "Default/File System",
+                "Default/Shared Dictionary", "Default/blob_storage"),
+    "cache": ("Default/Cache", "Default/Code Cache", "Default/GPUCache",
+              "Default/DawnGraphiteCache", "Default/DawnWebGPUCache",
+              "ShaderCache", "GrShaderCache", "GraphiteDawnCache"),
+    "senhas": ("Default/Login Data", "Default/Login Data-journal",
+               "Default/Login Data For Account", "Default/Login Data For Account-journal",
+               "Default/Web Data", "Default/Web Data-journal",
+               "Default/Account Web Data", "Default/Account Web Data-journal"),
+}
+
+
+def pasta_perfil() -> Path:
+    base = Path(pasta_dados()) if os.name == "nt" else Path.home() / ".local/share/emily"
+    return base / "navegador-interno"
+
+
+def _tamanho(caminho: Path) -> int:
+    if caminho.is_file():
+        return caminho.stat().st_size
+    total = 0
+    for raiz, _, arquivos in os.walk(caminho):
+        for nome in arquivos:
+            try:
+                total += os.path.getsize(os.path.join(raiz, nome))
+            except OSError:
+                pass
+    return total
+
+
+def dados_estado() -> dict:
+    perfil = pasta_perfil()
+    tamanhos = {}
+    for grupo, relativos in DADOS_LIMPAVEIS.items():
+        total = 0
+        for rel in relativos:
+            alvo = perfil / rel
+            try:
+                if alvo.exists():
+                    total += _tamanho(alvo)
+            except OSError:
+                pass
+        tamanhos[grupo] = total
+    with _condicao:
+        aberto = bool(_thread and _thread.is_alive())
+    return {"ok": True, "tamanhos": tamanhos, "aberto": aberto}
+
+
+def limpar_dados(grupos) -> dict:
+    """Fecha o Chromium (ele tranca esses arquivos), apaga o que foi pedido e
+    deixa o navegador reabrir sozinho na próxima ação."""
+    global _thread, _limpando
+    grupos = [g for g in (grupos or []) if g in DADOS_LIMPAVEIS]
+    if not grupos:
+        return {"ok": False, "erro": "Escolha o que limpar."}
+    with _condicao:
+        if _encerrando or _limpando:
+            return {"ok": False, "erro": "O navegador está ocupado agora."}
+        _limpando = True
+        thread = _thread
+        futuro: Future | None = None
+        if thread and thread.is_alive():
+            futuro = Future()
+            _fila.put(("fechar", (), futuro, "sistema"))
+    try:
+        if futuro is not None:
+            try:
+                futuro.result(timeout=8)
+                thread.join(timeout=8)
+            except TimeoutError:
+                pass
+            if thread.is_alive():
+                return {"ok": False, "erro": "O navegador não fechou a tempo. Tente de novo."}
+        with _condicao:
+            if _thread is thread:
+                _thread = None
+        perfil = pasta_perfil()
+        liberado, falhas = 0, []
+        for grupo in grupos:
+            for rel in DADOS_LIMPAVEIS[grupo]:
+                alvo = perfil / rel
+                if not alvo.exists():
+                    continue
+                try:
+                    tamanho = _tamanho(alvo)
+                    if alvo.is_dir():
+                        shutil.rmtree(alvo)
+                    else:
+                        alvo.unlink()
+                    liberado += tamanho
+                except OSError:
+                    falhas.append(rel)
+        return {"ok": not falhas, "liberado": liberado, "falhas": falhas[:5],
+                **({"erro": "Alguns arquivos estavam em uso e ficaram."} if falhas else {})}
+    finally:
+        with _condicao:
+            _limpando = False
+            _condicao.notify_all()
 
 
 def encerrar() -> None:
