@@ -2,8 +2,8 @@
 
 Guia de manutenção da Emily para Windows 11 (branch `port-windows`). Explica de
 onde vem o código que roda, como testar, compilar e instalar, e quais erros já
-custaram caro. Atualizado em 10/12/2026, versão 1.1.72 (a primeira publicada da
-fonte única).
+custaram caro. Atualizado em 12/12/2026, versão 1.1.74. A 1.1.72 foi a primeira
+publicada da fonte única.
 
 `WINDOWS_BUILD.md` descreve o build antigo, feito a partir de um ZIP gerado no
 Fedora. Ele continua valendo para os pré-requisitos e o funcionamento do
@@ -292,9 +292,28 @@ Antes do push, rode aqui as três partes dos testes. Se uma delas falhar, o CI
 para antes de criar a release:
 
 ```powershell
-.venv-build\Scripts\python testar_windows.py -x -q <arquivos do portão>
+$env:PYTHONUTF8 = '1'
+python testar_windows.py -x -q <arquivos do portão>
 node testes\test_progress_sequence.js   # e os outros da etapa "Testes da interface"
 ```
+
+O `.venv-build` não existe mais nesta máquina. O Python do sistema não tem
+`discord.py`, `discord-ext-voice-recv` nem `fish-audio-sdk`, e sem eles uns 15
+testes de voz falham com `ModuleNotFoundError`, embora passem no CI. Para rodar
+o portão inteiro aqui, instale esses pacotes numa pasta à parte e aponte o
+`PYTHONPATH` para ela:
+
+```powershell
+python -m pip install --target "$env:TEMP\emily-test-deps" discord.py==2.7.1 discord-ext-voice-recv==0.5.2a179
+python -m pip install --target "$env:TEMP\emily-test-deps" --no-deps fish-audio-sdk==1.3.0
+$env:PYTHONPATH = "$env:TEMP\emily-test-deps"
+```
+
+Os testes de node precisam do `jsdom`. O `NODE_PATH` pode apontar para o
+`node_modules` de `%USERPROFILE%\.local\share\emily\programacao\_runtime-node\*`.
+
+O número da versão é o `run_number` do workflow, não um campo do código. Uma
+execução que falha também gasta um número.
 
 Releases: em 10/12/2026 ficaram só a 1.1.72 e as duas anteriores (1.1.70 e
 1.1.69), para voltar atrás se for preciso. As tags de todas as versões
