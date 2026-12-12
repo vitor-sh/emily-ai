@@ -184,3 +184,29 @@ def test_aviso_de_reconexao_mostra_o_teto_real():
         rec.espera = monkeypatch_espera
     assert avisos[0] == (1, 18)
     assert avisos[-1] == (0, 18)
+
+
+def test_timeout_http_do_gateway_kiro_acompanha_a_ociosidade(monkeypatch):
+    """Regressão de 11/12: o httpx cortava o stream mudo em 60 s com ReadTimeout.
+
+    Subir só a ociosidade da Emily não bastava; 14 quedas custaram 37 min numa
+    tarefa de 57 min, e cada uma jogava fora o raciocínio já feito.
+    """
+    monkeypatch.delenv("EMILY_STREAM_IDLE_TIMEOUT", raising=False)
+    monkeypatch.delenv("EMILY_STREAM_IDLE_TIMEOUT_KIRO", raising=False)
+    pedidos = []
+
+    class Cliente:
+        def with_options(self, **kw):
+            pedidos.append(kw)
+            return self
+
+    rec = RecuperacaoRede(900)
+    marca = llm._recuperacao_http.set(rec)
+    try:
+        llm._cliente_para_tentativa(Cliente(), True, "http://127.0.0.1:20135/v1", 300)
+        llm._cliente_para_tentativa(Cliente(), True, "http://localhost:20128/v1", 300)
+        llm._cliente_para_tentativa(Cliente(), False, "http://127.0.0.1:20135/v1", 300)
+    finally:
+        llm._recuperacao_http.reset(marca)
+    assert [p["timeout"] for p in pedidos] == [300, 60, 90]

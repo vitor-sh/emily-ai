@@ -201,7 +201,7 @@ def test_cache_usa_chave_estavel_em_rota_compativel_e_nao_vaza_cid(monkeypatch):
         return iter(())
 
     cliente = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=criar)))
-    monkeypatch.setattr(llm, "_cliente_para_tentativa", lambda cliente, stream: cliente)
+    monkeypatch.setattr(llm, "_cliente_para_tentativa", lambda cliente, stream, *_a: cliente)
     monkeypatch.setitem(llm.PROVEDORES_CONFIG, "openai", SimpleNamespace(tipo="omniroute_codex"))
     compativel = llm.ProvedorOpenAI("openai", "http://localhost:20128/v1", "CHAVE")
     outro = llm.ProvedorOpenAI("outro", "https://provedor.example/v1", "CHAVE")
@@ -304,7 +304,7 @@ def test_turno_sem_teto_acumulado_ainda_mede_uso_do_stream(monkeypatch):
     monkeypatch.setitem(llm.PROVEDORES_CONFIG, "openai", NS(tipo="omniroute_codex", rpm=60))
     provedor = llm.ProvedorOpenAI("openai", "http://localhost:20128/v1", "teste")
     monkeypatch.setitem(llm.PROVEDORES, "openai", provedor)
-    monkeypatch.setattr(llm, "_cliente_para_tentativa", lambda cliente, stream: cliente)
+    monkeypatch.setattr(llm, "_cliente_para_tentativa", lambda cliente, stream, *_a: cliente)
     consumos = []
     monkeypatch.setattr(llm, "_evento_execucao", lambda tipo, *args, **kw:
                         consumos.append(kw) if tipo == "model_tokens" else None)

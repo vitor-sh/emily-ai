@@ -36,6 +36,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 from dotenv import load_dotenv
@@ -47,7 +48,7 @@ from recuperacao_rede import Cancelado, IteradorCancelavel, RecuperacaoRede
 _recuperacao_http = ContextVar("emily_recuperacao_http", default=None)
 
 
-def _cliente_para_tentativa(cliente, stream):
+def _cliente_para_tentativa(cliente, stream, base_url: str = "", timeout: float = 0.0):
     recuperacao = _recuperacao_http.get()
     if recuperacao is None:
         return cliente
@@ -56,6 +57,12 @@ def _cliente_para_tentativa(cliente, stream):
         raise ErroTransporte("episódio de reconexão encerrado")
     # O SDK costuma fazer retries próprios. O orçamento pertence à Emily.
     limite = 60.0 if stream else 90.0
+    if stream and (base_url or "").rstrip("/") == _URL_GATEWAY_KIRO:
+        # Este é o timeout de leitura do httpx, que corta o stream mudo antes
+        # do limite de ociosidade da Emily. 11/12: com 60 s aqui, o gateway
+        # do Kiro, mudo enquanto o modelo pensa, caía em ReadTimeout a cada
+        # passo longo, mesmo depois de a ociosidade ter subido para 300 s.
+        limite = _ociosidade_stream(SimpleNamespace(base_url=base_url, timeout=timeout))
     if hasattr(cliente, "with_options"):
         return cliente.with_options(max_retries=0, timeout=min(restante, limite))
     return cliente
@@ -995,7 +1002,8 @@ class ProvedorOpenAI(Provedor):
         obrigar_ferramenta: bool = False,
         proibir_ferramenta: bool = False,
     ) -> RespostaLLM:
-        cliente = _cliente_para_tentativa(self._obter_cliente(), stream)
+        cliente = _cliente_para_tentativa(self._obter_cliente(), stream,
+                                         self.base_url or "", self.timeout)
         corpo = {
             "model": modelo,
             "messages": self._montar_mensagens(mensagens),
@@ -1764,7 +1772,8 @@ class ProvedorAnthropic(Provedor):
         obrigar_ferramenta: bool = False,
         proibir_ferramenta: bool = False,
     ) -> RespostaLLM:
-        cliente = _cliente_para_tentativa(self._obter_cliente(), stream)
+        cliente = _cliente_para_tentativa(self._obter_cliente(), stream,
+                                         self.base_url or "", self.timeout)
         system, msgs = self._montar(mensagens)
         corpo = {"model": modelo, "max_tokens": max_tokens or 4096, "messages": msgs}
         if ferramentas:
@@ -2132,9 +2141,9 @@ def _ociosidade_stream(cfg: Optional[ProvedorConfig]) -> float:
     limite acompanha o timeout do provedor; um gateway travado ainda cai.
     """
     padrao = float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT", "60"))
-    if cfg is not None and (cfg.base_url or "").rstrip("/") == _URL_GATEWAY_KIRO:
+    if (getattr(cfg, "base_url", "") or "").rstrip("/") == _URL_GATEWAY_KIRO:
         return max(padrao, float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT_KIRO", "")
-                                 or max(300.0, cfg.timeout or 0)))
+                                 or max(300.0, getattr(cfg, "timeout", 0) or 0)))
     return padrao
 
 
