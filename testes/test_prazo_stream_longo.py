@@ -136,3 +136,51 @@ def test_interface_mostra_o_erro_e_o_motivo_da_pausa(monkeypatch):
     fases = [d["fase"] for e, d in enviados if e == "progresso"]
     assert fases == ["erro_conexao", "tarefa_pausada"]
     assert janela._turno_parado is True
+
+
+def _cfg(base_url, timeout=300.0):
+    return llm.ProvedorConfig(
+        id="omniroute", nome_exibicao="Kiro", base_url=base_url, env_chave="X",
+        env_chave_opcional=False, modelo_padrao="kr/claude-opus-5.5",
+        modelos_csv=["kr/claude-opus-5.5"], timeout=timeout, rpm=60, tipo="openai")
+
+
+def test_gateway_kiro_espera_a_ferramenta_inteira(monkeypatch):
+    """Regressão de 11/12: o gateway só repassa a ferramenta quando ela termina.
+
+    Patches grandes deixavam o stream mudo por 70 a 170 s; com 60 s a Emily
+    cortava e pedia de novo 17 vezes até parar a tarefa por "falha de conexão".
+    """
+    monkeypatch.delenv("EMILY_STREAM_IDLE_TIMEOUT", raising=False)
+    monkeypatch.delenv("EMILY_STREAM_IDLE_TIMEOUT_KIRO", raising=False)
+    assert llm._ociosidade_stream(_cfg("http://127.0.0.1:20135/v1")) == 300
+    assert llm._ociosidade_stream(_cfg("http://127.0.0.1:20135/v1/", timeout=600)) == 600
+    assert llm._ociosidade_stream(_cfg("http://localhost:20128/v1")) == 60
+    assert llm._ociosidade_stream(None) == 60
+    monkeypatch.setenv("EMILY_STREAM_IDLE_TIMEOUT_KIRO", "420")
+    assert llm._ociosidade_stream(_cfg("http://127.0.0.1:20135/v1")) == 420
+
+
+def test_aviso_de_reconexao_mostra_o_teto_real():
+    """O chat mostrava "tentativa 13/3": o 3 era o padrão, o teto real vem do episódio."""
+    avisos = []
+    rec = RecuperacaoRede(60, max_tentativas=18)
+
+    def cai():
+        raise ConnectionError("caiu")
+        yield  # noqa: unreachable - gerador
+
+    def volta():
+        return iter([_pedaco("ok")])
+
+    fluxo = llm.FluxoComFerramentas(cai())
+    fluxo.configurar_reconexao(volta, avisar=lambda t, lim: avisos.append((t, lim)),
+                               recuperacao=rec, timeout_leitura=5)
+    monkeypatch_espera = rec.espera
+    rec.espera = lambda _s: True
+    try:
+        assert fluxo.quer_ferramenta() is False
+    finally:
+        rec.espera = monkeypatch_espera
+    assert avisos[0] == (1, 18)
+    assert avisos[-1] == (0, 18)

@@ -1423,6 +1423,12 @@ class FluxoComFerramentas:
         except (TypeError, ValueError):
             return
 
+    def _limite_efetivo(self) -> int:
+        """O teto que de fato corta as reabertas, para o aviso não mostrar 6/3."""
+        if self._recuperacao is not None:
+            return self._recuperacao.max_tentativas
+        return self._limite_reconexoes
+
     def _tool_call_incompleta(self) -> bool:
         """Fim sem finish_reason com JSON incompleto indica corte de transporte."""
         if self._finish_reason is not None or not self._parciais:
@@ -1454,7 +1460,7 @@ class FluxoComFerramentas:
                 raise ErroTransporte(f"stream interrompido: {erro}") from erro
             self._reconexoes += 1
             if self._avisar_reconexao:
-                self._avisar_reconexao(self._reconexoes, self._limite_reconexoes)
+                self._avisar_reconexao(self._reconexoes, self._limite_efetivo())
             self._stream.fechar()
             fechar_pools_http()
             espera = _espera_backoff(self._reconexoes - 1)
@@ -1496,7 +1502,7 @@ class FluxoComFerramentas:
                 if self._aguardando_retorno:
                     self._aguardando_retorno = False
                     if self._avisar_reconexao:
-                        self._avisar_reconexao(0, self._limite_reconexoes)
+                        self._avisar_reconexao(0, self._limite_efetivo())
                 break
             except StopIteration:
                 if self._tool_call_incompleta():
@@ -2113,6 +2119,25 @@ def _instanciar_provedor(cfg: ProvedorConfig) -> Provedor:
     )
 
 
+_URL_GATEWAY_KIRO = "http://127.0.0.1:20135/v1"
+
+
+def _ociosidade_stream(cfg: Optional[ProvedorConfig]) -> float:
+    """Quanto o stream pode ficar sem dados antes de a Emily reabrir a geração.
+
+    O gateway local do Kiro só repassa a chamada de ferramenta quando ela
+    termina: enquanto o modelo escreve um patch grande, o stream fica mudo por
+    minutos (11/12: 70 a 170 s). Com 60 s a Emily cortava, pedia de novo e o
+    modelo recomeçava do zero, até esgotar as tentativas. Para esse gateway o
+    limite acompanha o timeout do provedor; um gateway travado ainda cai.
+    """
+    padrao = float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT", "60"))
+    if cfg is not None and (cfg.base_url or "").rstrip("/") == _URL_GATEWAY_KIRO:
+        return max(padrao, float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT_KIRO", "")
+                                 or max(300.0, cfg.timeout or 0)))
+    return padrao
+
+
 def _provedores_perfil_privado() -> Dict[str, ProvedorConfig]:
     # O login já abriu a configuração original em memória. A integração local
     # contém apenas parâmetros do provedor e lê a chave do cofre do Windows.
@@ -2140,7 +2165,7 @@ def _provedores_perfil_privado() -> Dict[str, ProvedorConfig]:
                 key_var = "EMILY_KIRO_GATEWAY_KEY"
                 os.environ[key_var] = gateway_key
                 configs["omniroute"] = replace(
-                    kiro, base_url="http://127.0.0.1:20135/v1",
+                    kiro, base_url=_URL_GATEWAY_KIRO,
                     env_chave=key_var, env_chave_opcional=False,
                 )
     return configs
@@ -3573,7 +3598,7 @@ def chamar(
                     resultado.configurar_reconexao(
                         _reabrir_stream, on_retry, recuperacao=recuperacao,
                         cancelamento=cancelamento,
-                        timeout_leitura=float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT", "60")))
+                        timeout_leitura=_ociosidade_stream(_cfg_prov_atual))
                 if (tentativa or (ultimo_erro is not None and _indice_modelo)) and on_retry:
                     on_retry(0, tentativas_do_modelo)
                 _evento_execucao("model_response", f"{_provedor_id}:{modelo_final}", inicio,
@@ -3597,7 +3622,7 @@ def chamar(
                     resultado = FluxoTextoRecuperavel(
                         resultado, _reabrir_texto, recuperacao,
                         cancelamento=cancelamento, avisar=on_retry,
-                        timeout_leitura=float(os.getenv("EMILY_STREAM_IDLE_TIMEOUT", "60")))
+                        timeout_leitura=_ociosidade_stream(_cfg_prov_atual))
                 return resultado
 
             except ErroConfiguracao as e:

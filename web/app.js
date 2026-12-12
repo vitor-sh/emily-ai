@@ -3640,17 +3640,25 @@ function progresso(fase, dados = {}) {
       painel.dataset.tentativa = String(dados.tentativa || 1);
       painel.dataset.limite = String(dados.limite || 3);
     }
-    const el = document.createElement('div');
-    el.className = 'passo fala passo-conexao';
     const msg = fase === 'reconectando'
       ? `Reconectando ${dados.servico === 'voz' ? 'a voz' : dados.servico === 'ferramenta' ? 'a consulta' : 'ao serviço de IA'} · tentativa ${dados.tentativa || 1}/${dados.limite || 3}`
       : fase === 'reconectado' ? 'Conexão restabelecida; continuando'
       : (dados.mensagem || 'A tarefa foi interrompida');
+    // Uma série de quedas e retornos seguidos ocupa uma linha só, atualizada no
+    // lugar. Antes, cada tentativa empilhava duas linhas no chat.
+    const ultimo = passos.lastElementChild;
+    const reaproveitar = !fase.startsWith('erro_') && ultimo?.classList?.contains?.('passo-conexao')
+      && !ultimo.classList.contains('passo-conexao-erro') && ultimo.dataset?.servico === (dados.servico || 'ia');
+    const el = reaproveitar ? ultimo : document.createElement('div');
+    el.className = 'passo fala passo-conexao' + (fase.startsWith('erro_') ? ' passo-conexao-erro' : '');
+    el.dataset.servico = dados.servico || 'ia';
     el.innerHTML = `<span class="passo-fala-marca">${svg(fase === 'erro_modelo' ? ICO.x : ICO.wifi)}</span>` +
       `<div class="passo-txt"><small>${dados.servico === 'voz' ? 'Voz' : dados.servico === 'ferramenta' ? 'Ferramenta' : 'Conexão'}</small><span class="passo-nota"></span></div>`;
     $('.passo-nota', el).textContent = msg;
-    passos.appendChild(el);
-    painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
+    if (!reaproveitar) {
+      passos.appendChild(el);
+      painel.dataset.notas = String(Number(painel.dataset.notas || 0) + 1);
+    }
     _atualizarResumoProgresso(painel);
     _rolarProgressoPara(passos, el);
   } else if (fase === 'ferramenta') {

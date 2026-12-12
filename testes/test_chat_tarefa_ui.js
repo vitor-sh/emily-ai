@@ -42,6 +42,20 @@ let grupo = w.$('.grupo-ferramentas');
 assert.equal(grupo.querySelector('.progresso-rot').textContent, 'Explorou');
 assert.equal(grupo.querySelector('.grupo-resumo').textContent, '2 arquivos · 1 busca', 'arquivos repetidos contam uma vez');
 
+// Quedas e retornos seguidos ocupam uma linha só; um erro abre linha própria.
+const conexoesAntes = w.$$('.passo-conexao').length;
+for (let i = 1; i <= 4; i++) {
+  w.progresso('reconectando', { tentativa: i, limite: 18 });
+  w.progresso('reconectado', { tentativa: 0, limite: 18 });
+}
+assert.equal(w.$$('.passo-conexao').length, conexoesAntes + 1, 'reconexões não empilham linhas');
+w.progresso('reconectando', { tentativa: 5, limite: 18 });
+assert.match(w.$$('.passo-conexao').at(-1).textContent, /tentativa 5\/18/);
+w.progresso('erro_conexao', { mensagem: 'A conexão caiu' });
+assert.equal(w.$$('.passo-conexao').length, conexoesAntes + 2, 'o erro fica visível em linha própria');
+w.progresso('reconectando', { tentativa: 1, limite: 18 });
+assert.equal(w.$$('.passo-conexao').length, conexoesAntes + 3, 'o erro não é sobrescrito');
+
 // Comando: o rótulo mostra o comando, o detalhe traz "$ comando" e a saída.
 w.progresso('ferramenta', { nome: 'executar_terminal', args: { comando: 'pytest -q' } });
 passo = w.$$('.passo[data-nome="executar_terminal"]').at(-1);
