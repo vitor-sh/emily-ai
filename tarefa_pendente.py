@@ -182,6 +182,70 @@ def meta_do_registro(registro):
         return {}
 
 
+TRILHA_TOKENS = 20000
+TRILHA_RESULTADO_TOKENS = 1500
+AVISO_INTERROMPIDO = (
+    'O trabalho acima foi interrompido (queda de conexão, erro, reinício ou parada) e '
+    'está reconstruído do checkpoint. Processos em segundo plano podem continuar '
+    'rodando; uma ferramenta sem resultado pode ter executado em parte. Confira o '
+    'estado atual antes de repetir uma ação e continue da última etapa confirmada.')
+
+
+def trilha(arquivo, limite_tokens=TRILHA_TOKENS):
+    """Chamadas e resultados reais do turno interrompido, como o rollout do Codex.
+
+    Devolve os blocos completos mais recentes que cabem no orçamento, com cada
+    resultado longo encurtado no meio. O texto integral continua no arquivo.
+    """
+    if not isinstance(arquivo, str) or not re.fullmatch(r'[0-9a-f]{64}', arquivo):
+        return []
+    try:
+        mensagens = json.loads((contexto_chat.ROOT / (arquivo + '.json')).read_text(
+            encoding='utf-8'))['messages']
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    if not isinstance(mensagens, list):
+        return []
+    from saida_ferramentas import normalizar_pares, truncar_meio
+
+    inicio = 0
+    for i, m in enumerate(mensagens):
+        if not isinstance(m, dict):
+            continue
+        if m.get('role') == 'user' or (
+                m.get('role') == 'system' and str(m.get('content') or '').startswith(MARKER)):
+            inicio = i + 1
+    passos = []
+    for m in mensagens[inicio:]:
+        if not isinstance(m, dict):
+            continue
+        if m.get('role') == 'assistant' and m.get('tool_calls'):
+            passos.append({'role': 'assistant', 'content': m.get('content') or '',
+                           'tool_calls': m['tool_calls']})
+        elif m.get('role') == 'tool' and m.get('tool_call_id'):
+            texto = m.get('content')
+            texto = texto if isinstance(texto, str) else json.dumps(texto, ensure_ascii=False)
+            passos.append({'role': 'tool', 'tool_call_id': m['tool_call_id'],
+                           'content': truncar_meio(texto, TRILHA_RESULTADO_TOKENS)})
+    passos = normalizar_pares(passos)
+    blocos = []
+    for m in passos:
+        if m['role'] == 'assistant' or not blocos:
+            blocos.append([])
+        blocos[-1].append(m)
+    escolhidos, usados = [], 0
+    for bloco in reversed(blocos):
+        custo = contexto_chat.estimate(bloco)
+        if usados + custo > limite_tokens:
+            break
+        escolhidos.insert(0, bloco)
+        usados += custo
+    saida = [m for bloco in escolhidos for m in bloco]
+    if saida and saida[0]['role'] != 'assistant':
+        return []
+    return saida
+
+
 def recuperar_sessao_anterior(meta):
     """Migra a retomada antiga que perdeu a sessão no último checkpoint."""
     if meta.get("sessoes_programacao"):

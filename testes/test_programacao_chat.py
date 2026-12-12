@@ -148,7 +148,8 @@ def test_terminal_policy_not_bypassed(project):
 
 def test_automatic_publication_only_self_project_after_verified_apply(project,monkeypatch):
     sid,work=session(project);edit(sid);run(sid)
-    folder,data=p.load(sid);data.pop('publicar_automaticamente');p.save(folder/'session.json',data)
+    # No Windows o padrão é não publicar sozinho; aqui a sessão pede publicação.
+    folder,data=p.load(sid);data['publicar_automaticamente']=True;p.save(folder/'session.json',data)
     launches=[]
     def launch(folder,data,command,purpose):
         assert project.joinpath('sample.py').read_text()=='value = 2\n'

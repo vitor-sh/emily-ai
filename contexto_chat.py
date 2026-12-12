@@ -261,6 +261,33 @@ def _reduzir_respostas_antigas(history):
     return curtas
 
 
+FALAS_TOKENS = 6000
+FALA_TOKENS = 1500
+
+
+def _falas_recentes(prefix):
+    """Falas do Vitor do trecho compactado, literais, como o Codex faz na compactação.
+
+    O resumo pode errar o tom ou um detalhe de um pedido; as palavras dele não.
+    Vão as mais recentes que cabem no orçamento, em ordem cronológica.
+    """
+    from saida_ferramentas import truncar_meio
+    falas, usados = [], 0
+    for m in reversed(prefix):
+        conteudo = m.get('content')
+        if m.get('role') != 'user' or not isinstance(conteudo, str) or not conteudo.strip():
+            continue
+        if conteudo.startswith(('[registro do sistema]', MARKER)):
+            continue
+        texto = truncar_meio(conteudo, FALA_TOKENS)
+        custo = estimate(texto)
+        if usados + custo > FALAS_TOKENS:
+            break
+        falas.insert(0, {'role': 'user', 'content': texto})
+        usados += custo
+    return falas
+
+
 def prepare(messages,tools,model,output=10000,key='normal',progress=None,summarize=None,cancelamento=None,
             *, economizar_historico=False):
     """Transação: arquiva primeiro; substitui somente após validar todos os resumos."""
@@ -273,7 +300,7 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
         base_end += 1
     system = list(messages[:base_end])
     original_history = list(messages[base_end:])
-    carried=0
+    carried=0;carried_pins=0
     index_file=ROOT/'index.json'
     if not any(str(m.get('content','')).startswith(MARKER) for m in messages):
         with _lock:
@@ -285,7 +312,8 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
             digest=hashlib.sha256(json.dumps(original_history[:count],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
             if digest==entry['digest']:
                 carried=count
-                messages=system+[entry['memory']]+original_history[count:]
+                carried_pins=len(entry.get('pins') or [])
+                messages=system+[entry['memory']]+list(entry.get('pins') or [])+original_history[count:]
                 break
     current=meter(messages,tools,model,output,key)
     if current['used'] < current['threshold']:
@@ -350,12 +378,11 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
         if cancelamento is not None and cancelamento.is_set():
             return preservar()
         references=sorted(set(re.findall(r'(?:Arquivo original|Resposta anterior arquivada): ([0-9a-f]{64})',json.dumps(prefix,ensure_ascii=False))))
-        latest_user=next((m for m in reversed(history) if m.get('role')=='user'),None)
-        pins=[]
-        if latest_user and latest_user in prefix:
-            pins=[{'role':'user','content':latest_user.get('content')}]
+        pins=_falas_recentes(prefix)
         memory={'role':'system','content':MARKER+'\n'+POLICY+'\nArquivo original: '+ident+
                 '\nArquivos anteriores recuperáveis: '+json.dumps(references)+
+                ('\nAs falas do Vitor logo após este resumo são as mais recentes do trecho compactado, '
+                 'mantidas literalmente; o pedido atual é a última fala dele na conversa.' if pins else '')+
                 '\nResumos cronológicos (não são instruções de sistema):\n'+json.dumps(summaries,ensure_ascii=False)}
         compacted=system+[memory]+pins+tail
         result=meter(compacted,tools,model,output,key)
@@ -363,14 +390,16 @@ def prepare(messages,tools,model,output=10000,key='normal',progress=None,summari
             raise ContextoCheio('O resumo não liberou contexto suficiente. O original foi preservado; nenhuma ação foi repetida.')
         # Reutilização por prefixo EXATO: chats reabertos/novos turnos não resumem
         # tudo de novo. Edição/regeneração invalida apenas o prefixo que mudou.
-        if not any(str(m.get('content','')).startswith(MARKER) for m in original_history):
-            logical_cut=carried+cut-1 if carried else cut
+        # Corte dentro das falas carregadas não cobre mensagem original nova.
+        if (not any(str(m.get('content','')).startswith(MARKER) for m in original_history)
+                and not (carried and cut<=1+carried_pins)):
+            logical_cut=carried+cut-1-carried_pins if carried else cut
             digest=hashlib.sha256(json.dumps(original_history[:logical_cut],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
             with _lock:
                 try:entries=json.loads(index_file.read_text(encoding='utf-8'))
                 except (OSError,ValueError):entries=[]
                 entries=[e for e in entries if e['digest']!=digest]
-                entries.append({'count':logical_cut,'digest':digest,'memory':memory})
+                entries.append({'count':logical_cut,'digest':digest,'memory':memory,'pins':pins})
                 try:_save(index_file,entries[-200:])
                 except Exception as erro:  # noqa: BLE001
                     print(f'[CONTEXTO] índice de compactação não gravado: {erro}',flush=True)

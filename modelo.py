@@ -5688,6 +5688,13 @@ def conversar_com_ferramentas(
             motor._contexto_execucao["implementacao_solicitada"] = implementacao_pedida
             orcamento.retomar(meta_pendente.get("continuidade"), meta_pendente.get("ciclo_ferramentas", ()))
             motor.restaurar_efeitos(meta_pendente.get("efeitos_confirmados_ou_incertos"))
+            # Como o Codex reconstrói o histórico pelo rollout: as chamadas e os
+            # resultados reais do trecho parado voltam ao contexto, em vez de só
+            # uma lista resumida, para o modelo continuar sem reler tudo.
+            trilha_parada = tarefa_pendente.trilha(arquivo_do_checkpoint)
+            if trilha_parada:
+                turno.extend(trilha_parada)
+                turno.append({"role": "system", "content": tarefa_pendente.AVISO_INTERROMPIDO})
             if orcamento.inventario_repetido:
                 print("[MODELO] Retomada com histórico de varreduras da tarefa.")
         if not turno_codigo and any(meta_pendente.get(chave) for chave in (

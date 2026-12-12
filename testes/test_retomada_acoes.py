@@ -56,8 +56,10 @@ def test_registro_antigo_sem_acoes_continua_restaurando(tmp_path, monkeypatch):
 def test_checagem_de_rumo_nao_finge_ser_o_vitor():
     fonte = (Path(__file__).resolve().parent.parent / "modelo.py").read_text(encoding="utf-8")
     assert "volta == 14" not in fonte
-    trecho = fonte[fonte.index("Checagem automática de rumo") - 300:fonte.index("Checagem automática de rumo")]
-    assert '"role": "system"' in trecho
+    inicio = fonte.index("Checagem automática de rumo")
+    trecho = fonte[inicio:inicio + 1500]
+    assert 'turno.append({"role": "system", "content": recado})' in trecho
+    assert '"role": "user", "content": recado' not in trecho
 
 
 def test_checkpoint_gravado_antes_de_executar():

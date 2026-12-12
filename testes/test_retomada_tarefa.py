@@ -118,7 +118,7 @@ def test_nova_conversa_pessoal_nao_herda_retentativa_contextual(monkeypatch):
 
     monkeypatch.setattr(modelo, "_pedido_pendente_para_retentativa",
                         lambda *_a: pedido_antigo)
-    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda _extra="": [])
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda _extra="", **_k: [])
     monkeypatch.setattr(modelo, "_promessa_pendente_consumir", lambda: None)
     monkeypatch.setattr(modelo, "_registrar_memoria_unificada", lambda *_a, **_k: None)
     monkeypatch.setattr(modelo, "_memoria_unificada_ativa", lambda: True)
@@ -195,7 +195,7 @@ def test_continue_reabre_ferramenta_autorizada_sem_repetir_por_inferencia(monkey
     monkeypatch.setattr(ferramentas, "executar_estruturado", lambda _n, _a, contexto=None:
                         contextos.append(contexto) or ferramentas.ResultadoFerramenta(
                             "Pasta criada", ok=True, mudou=True))
-    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a: [
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a, **_k: [
         {"role": "system", "content": "Teste"}])
     monkeypatch.setattr(modelo, "_emitir_fala", lambda *_a, **_kw: None)
     monkeypatch.setattr(modelo, "_falar_aviso", lambda *_a, **_kw: None)
@@ -257,7 +257,7 @@ def test_retry_com_vocativo_nao_forca_ferramenta_por_palavra(monkeypatch, frase)
     monkeypatch.setattr(ferramentas, "executar_estruturado", lambda nome, _args, contexto=None:
                         execucoes.append((nome, contexto)) or ferramentas.ResultadoFerramenta(
                             "Navegador aberto, página carregada", ok=True, mudou=True))
-    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a: [
+    monkeypatch.setattr(modelo, "_mensagens_para_turno", lambda *_a, **_k: [
         {"role": "system", "content": "Teste"}])
     monkeypatch.setattr(modelo, "_emitir_fala", lambda *_a, **_kw: None)
     monkeypatch.setattr(modelo, "_falar_aviso", lambda *_a, **_kw: None)
